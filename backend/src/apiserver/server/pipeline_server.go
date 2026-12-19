@@ -203,10 +203,11 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 			}
 		}
 		return nil, nil, util.NewInternalServerError(err, "error downloading the pipeline spec from %v", pipelineURL.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, nil, util.NewInvalidInputError("error fetching pipeline spec from %v - request returned %v", pipelineURL.String(), resp.Status)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, util.NewInvalidInputError("error fetching pipeline spec from %v - request returned %v", pipelineURL.String(), resp.Status)
+	}
 	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
 	if err != nil {
 		return nil, nil, err
@@ -622,10 +623,11 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 			}
 		}
 		return nil, util.NewInternalServerError(err, "Failed to create a pipeline version due error downloading the pipeline spec from %v", pipelineUrl.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, util.NewInvalidInputError("Failed to fetch pipeline spec with url: %v. Request returned %v", pipelineUrl.String(), resp.Status)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, util.NewInvalidInputError("Failed to fetch pipeline spec with url: %v. Request returned %v", pipelineUrl.String(), resp.Status)
+	}
 	pipelineFileName := path.Base(pipelineUrl.String())
 	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
 	if err != nil {
