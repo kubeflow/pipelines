@@ -196,6 +196,10 @@
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
 
+* Fix `kfp run create --watch` and `kfp run get --watch` stopping on a `PAUSED`
+  run and reporting it as finished. A paused run can be resumed, so watching
+  now continues until the run reaches a terminal state.
+
 # 2.15.2
 
 ## Bug fixes and other changes
