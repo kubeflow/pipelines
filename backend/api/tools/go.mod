@@ -25,6 +25,8 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ini/ini v1.67.0 // indirect
 	github.com/go-openapi/analysis v1.0.2 // indirect
+	github.com/go-openapi/codegen v0.0.11 // indirect
+	github.com/go-openapi/codegen/formatting/enable/gofumpt v0.0.11 // indirect
 	github.com/go-openapi/codegen/mangling v0.0.11 // indirect
 	github.com/go-openapi/codescan v0.36.9 // indirect
 	github.com/go-openapi/core/json v0.0.5 // indirect
@@ -49,7 +51,7 @@ require (
 	github.com/go-openapi/swag/typeutils v0.29.3 // indirect
 	github.com/go-openapi/swag/yamlutils v0.29.3 // indirect
 	github.com/go-openapi/validate v1.0.4 // indirect
-	github.com/go-swagger/go-swagger v0.36.8 // indirect
+	github.com/go-swagger/go-swagger v0.37.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
@@ -93,7 +95,7 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/tools v0.54.0 // indirect
-	gopkg.in/yaml.v2 v2.4.0 // indirect
+	mvdan.cc/gofumpt v0.12.0 // indirect
 )
 
 tool (
