@@ -237,8 +237,8 @@ github.com/go-openapi/swag/loading v0.29.3 h1:vQR/DlDXYSTacBh7sDLX8GGKLa34K9XP0Z
 github.com/go-openapi/swag/loading v0.29.3/go.mod h1:UTHC1ElgJgd6hyDWLKsQQQ+ctOpbGou9Li0bU6YXWOA=
 github.com/go-openapi/swag/mangling v0.29.3 h1:bZYiYi7nn+G1Ou7YFKJi63HL2upZWYaE+2cuUThp6N0=
 github.com/go-openapi/swag/mangling v0.29.3/go.mod h1:4QdO0G7O0URCr2YNDE8n243Xn2sQuTUO3BtJDIQHy0k=
-github.com/go-openapi/swag/netutils v0.29.3 h1:w5qCxSl4HEoVoMa2pxzr10Y0K5FZ+T5Gyg9bCNXyWE8=
-github.com/go-openapi/swag/netutils v0.29.3/go.mod h1:EADoBrxE4M4SGwfe0KIOtBhr7cEbc3Ilm6tOmtND8So=
+github.com/go-openapi/swag/netutils v0.30.1 h1:BbFL0AnsG8YxgcVXzo8ojzQL203NONJryITftG1xlNQ=
+github.com/go-openapi/swag/netutils v0.30.1/go.mod h1:FkStaATLxWhl0E9PbAm/oIdw/k2H93+Z8UcByO55htQ=
 github.com/go-openapi/swag/pools v0.29.3 h1:EPno+8co2WEVgXxplC1DDLVHKZ5KJIWBVTz2wf7psgc=
 github.com/go-openapi/swag/pools v0.29.3/go.mod h1:sha8gSzKH7U9rGlVpkKQzlicApUrxNsCzxGxzcFWpbs=
 github.com/go-openapi/swag/stringutils v0.29.3 h1:M3ZYfZ4TjQtWtEqPq6uw1g2N74hb/EnD5SK6Uj1264U=
@@ -249,8 +249,8 @@ github.com/go-openapi/swag/yamlutils v0.29.3 h1:9BhUEKQ87xMfDo6T9HPIdWW9oa4A6S/S
 github.com/go-openapi/swag/yamlutils v0.29.3/go.mod h1:6QCYkEw0MIl5erPgiYKdrr7NDEU5Hvg1DsHBrL/wuA8=
 github.com/go-openapi/testify/enable/yaml/v2 v2.8.1 h1:BIMg/qqur4MXPPHLE3nftDfHdXrw5GwZEsNEw7zraYA=
 github.com/go-openapi/testify/enable/yaml/v2 v2.8.1/go.mod h1:74sM7nseyEwJFZ9yRNI77kCQAM5h8nZ4TmXI86voDHs=
-github.com/go-openapi/testify/v2 v2.8.1 h1:zk3S6KaDY1iQW91vsOJc25Ql1xm5bhPrZKdnL930bRQ=
-github.com/go-openapi/testify/v2 v2.8.1/go.mod h1:4gUN8jC+RqOE2qjW/vDmfyTvl5BCht4qL7oca0odrak=
+github.com/go-openapi/testify/v2 v2.9.0 h1:X2gpUXz8bLQdeaXm+SHwbdl5T/YoecPEM3YQYmSXL0A=
+github.com/go-openapi/testify/v2 v2.9.0/go.mod h1:4gUN8jC+RqOE2qjW/vDmfyTvl5BCht4qL7oca0odrak=
 github.com/go-openapi/validate v1.0.4 h1:rP4itZrB/h71et0KXgyQ7sH6NQilx8stD7m5k/bp8+8=
 github.com/go-openapi/validate v1.0.4/go.mod h1:Zev6oMvBeB3RydSUl0Nklg5ZacOeS8IU8G8iw0SPFbI=
 github.com/go-sql-driver/mysql v1.11.0 h1:0dFnuu2mR7g+8Smo/rL18y1WnTLgVrHttzSahf20Gb4=
