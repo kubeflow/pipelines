@@ -117,7 +117,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@storybook/addon-links": "^11.0.3",
-    "@storybook/react-vite": "^11.0.3",
+    "@storybook/react-vite": "^11.0.7",
     "@tailwindcss/cli": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
