@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/kubernetes"
@@ -209,7 +210,8 @@ func TestReadRunLog_AuthorizedOverPlainHTTP(t *testing.T) {
 	req := httptest.NewRequest("GET", "/apis/v2/runs/"+run.UUID+"/nodes/node-1/log", nil)
 	req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
 
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr := server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 }
 
 type logTestKubernetesCore struct {
@@ -357,27 +359,33 @@ func TestRunLogArchiveContextDatabaseFailure(t *testing.T) {
 			viper.Set(common.MultiUserMode, multi)
 			clients, manager, run := initWithOneTimeRun(t)
 			server := NewRunLogServer(manager)
-			read := func(id string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+			read := func(id, path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
 				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
 				req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
 				response := httptest.NewRecorder()
 				server.ReadRunLog(response, req)
 				return response
 			}
-			missing := read("missing-run")
+			missing := read("missing-run", "/log?archive_context=true")
 			require.NoError(t, clients.Close())
 			assert.Equal(t, http.StatusForbidden, missing.Code)
 			assert.Empty(t, missing.Header().Get("X-KFP-Log-Source"))
 
 			// Multi-user requests read the run during authorization. Standalone
 			// requests reach the archive-context lookup before reading it.
-			outage := read(run.UUID)
+			outage := read(run.UUID, "/log?archive_context=true")
 			assert.Equal(t, http.StatusInternalServerError, outage.Code)
 			assert.Empty(t, outage.Header().Get("X-KFP-Log-Source"))
 			assert.Equal(t, "private, no-store", outage.Header().Get("Cache-Control"))
 			assert.NotContains(t, outage.Body.String(), "database is closed")
 			assert.NotContains(t, outage.Body.String(), run.UUID)
+			if !multi {
+				plain := read(run.UUID, "/log")
+				require.Equal(t, http.StatusInternalServerError, plain.Code)
+				assert.NotContains(t, plain.Body.String(), "database is closed")
+				assert.Contains(t, plain.Body.String(), "failed to read run logs")
+			}
 		})
 	}
 }
@@ -508,14 +516,16 @@ func TestRunLogScopeLookup(t *testing.T) {
 	// A legacy run inherits its experiment namespace without loading tasks.
 	exec("UPDATE experiments SET Namespace = 'tenant-a' WHERE UUID = ?", run.ExperimentId)
 	exec("UPDATE run_details SET Namespace = '', Name = 'allowed-workflow' WHERE UUID = ?", run.UUID)
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr := server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 	exec("UPDATE experiments SET Namespace = '' WHERE UUID = ?", run.ExperimentId)
 	check(http.StatusForbidden)
 	// Older records may store the scope as a resource reference.
 	exec(`INSERT INTO resource_references
 		(ResourceUUID, ResourceType, ReferenceUUID, ReferenceName, ReferenceType, Relationship, Payload)
 		VALUES (?, 'Run', 'tenant-a', '', 'Namespace', 'Owner', '{"ReferenceType":"Namespace","ReferenceUUID":"tenant-a"}')`, run.UUID)
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr = server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 	exec("UPDATE run_details SET Name = '' WHERE UUID = ?", run.UUID)
 	check(http.StatusForbidden)
 	assert.Len(t, sar.requests, 3)
@@ -570,8 +580,34 @@ func TestRunLogAuthorizationOutage(t *testing.T) {
 
 // Capture glog in a child process without redirecting the whole test suite's stderr.
 func TestRunLogDatabaseDiagnostics(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunLogArchiveContextDatabaseFailure$", "-logtostderr")
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	require.Contains(t, string(output), "database is closed")
+	for _, tc := range []struct {
+		name, pattern, cause string
+		count                int
+	}{
+		{"standalone", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=false$", "database is closed", 2},
+		{"multi_user", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=true$", "database is closed", 1},
+		{"review_timeout", "^TestRunLogAuthorizationOutage$/^timeout$", "context deadline exceeded", 1},
+		{"missing_run", "^TestRunLogAuthorizationOutage$/^timeout$", "Run log denied: NotFound", 1},
+		{"pod_ownership", "^TestReadRunLog_PodNotFromRun$", "Run log denied: PermissionDenied", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+tc.pattern, "-logtostderr")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			count := 0
+			for _, line := range strings.Split(string(output), "\n") {
+				denied := strings.Contains(line, "Run log denied:")
+				if denied {
+					require.True(t, strings.HasPrefix(line, "I"), line)
+					for _, private := range []string{"user@google.com", "missing-run", "victim-pod", "ns1"} {
+						require.NotContains(t, line, private)
+					}
+				}
+				if (denied || strings.Contains(line, "Failed to read run log. Error:")) && strings.Contains(line, tc.cause) {
+					count++
+				}
+			}
+			require.Equal(t, tc.count, count, "%s", output)
+		})
+	}
 }

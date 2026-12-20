@@ -264,8 +264,23 @@ spec:
     command: ["sh", "-c", "while :; do yes live-a-growing | head -n 64; sleep 1; done"]
 YAML
   kubectl -n logs-a wait --for=condition=Ready pod/growing --timeout=120s
-  kubectl -n logs-a logs growing -c main --tail=1 | grep -qx live-a-growing
-  node test/frontend-integration-test/log-load/gates.mjs "$standalone_port" "$multi_port" "$tmp" "$archive_port" >&3
+  for attempt in {1..15}; do
+    if kubectl -n logs-a logs growing -c main --tail=1 | grep -qx live-a-growing; then
+      break
+    fi
+    if (( attempt == 15 )); then
+      echo "Growing pod did not produce the expected logs" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  node test/frontend-integration-test/log-load/gates.mjs "$standalone_port" "$multi_port" "$tmp" "$archive_port" | tee "$tmp/gates.jsonl" >&3
+  for mode in standalone multi; do
+    if ! grep -Fxq "{\"mode\":\"$mode\",\"rollback\":\"passed\"}" "$tmp/gates.jsonl"; then
+      echo "Missing rollback result for $mode" >&2
+      exit 1
+    fi
+  done
 else
   node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3
 fi

@@ -167,10 +167,17 @@ clears required files before its one retry. Other downloads keep their previous
 behavior. Each minute and at exit, check the attempt's received bytes, average
 bytes per second and seconds since progress. The timer starts before the first
 response and also covers extraction after the last byte.
-Pipeline E2E jobs, including both nested runners, cap the full Deploy KFP step
-at 45 minutes, including image preparation and installation retries. Even an
-active download must fit within this budget. Use the last phase message to
-locate a stall.
+
+Pipeline E2E jobs (including both nested runners) and API Server tests cap
+the full Deploy KFP step at 45 minutes, including image preparation and
+installation retries. Even an active download must fit within this budget.
+The limit leaves the test steps' time budgets unchanged.
+
+If API deployment fails or times out, the next step spends up to one minute
+reporting disk usage, extracted image size, and Kubernetes node and pod status.
+Compare these with the last download progress line to distinguish a slow
+transfer from a cluster startup failure. Cancelling the workflow skips
+these diagnostics.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
@@ -294,6 +301,10 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - Positive E2E pipeline waits report image-pull failures after two minutes of continuously observed `ErrImagePull`/`ImagePullBackOff` for a pod/container/image. Reports preserve registry error details and supplement them with pod events. Recovery, pod replacement, and observation gaps reset the grace period; negative fixtures opt out. This does not change product runtime behavior or extend test timeouts.
 - For workflow-only changes, verify referenced working directories, Docker contexts/files, scripts, and local action paths exist.
 - The KFP Manifests suite also checks the rendered profile-controller NetworkPolicy for the base multi-user install and the plain, platform-agnostic, and PostgreSQL multi-user overlays. These selector/namespace/port assertions run through `manifests/kustomize/hack/test.sh`; they do not verify live CNI enforcement or override additive allowances from other policies.
+- When the CI Check reader reports a changed total or a duplicate across
+  pages, it has already retried that collection three times. Check whether
+  jobs are still registering before rerunning the gate. See the
+  [pagination policy](ci-passed.md) for retry limits and validation rules.
 - CI Check publishes the `ci-passed` status from trusted base-branch code. It derives workflow expectations from the current PR base SHA, parsing upstream YAML as data with the shared pinned PyYAML dependency. The MLMD upgrade lane is paused only when every job has an explicit checked-in false condition; changing a repository variable cannot change gate requirements. Successful statuses record a fingerprint of their validated base branch and SHA, and recovery revisits green statuses with a missing or different base stamp. Queued and running evidence reports pending; actual failures and evidence errors remain red, and missing workflows fail after a bounded registration grace. The finalizer uses the structured check reader for fresh external-check assessment before and after green publication; successful preparation is required, and no separate checker repeats discovery. Changed explanations refresh the status and run link, while identical state and bounded explanation do not consume another status. Scheduled recovery can use a validated latest-workflow failure without rereading policy or every check; only full assessment can publish success. Base-push revocation batches status discovery and individually revalidates stale-green candidates before writing. See [the merge-gate contract](ci-passed.md) for evidence requirements, trigger-inventory updates, and rollout validation.
 - `.github/workflows/ci-passed-stale-revoke.yml` runs on every push to `master` or `main` and flips a stale `ci-passed` success to failure the moment the base advances, before the 15-minute sweep. It is a second writer of the `ci-passed` status but only ever writes `failure`; CI Check remains the sole writer of `success`. It reuses the publisher's freshness stamp, resolves the live triggering branch tip and skips when the tip has already moved past the triggering push, and serializes its jobs with a concurrency group. Permissions are `contents: read`, `pull-requests: read`, `statuses: write`; it never touches labels.
 - `.github/actions/arm64-smoke` validates the standalone `env/platform-agnostic` installation on a native ARM64 Kind node after master image publication and in the path-filtered `arm64-presubmit.yml` workflow. Its image records must cover all nine KFP images from the checked-out source SHA. Published records reference immutable shared AMD64/ARM64 OCI indexes from the same workflow attempt; presubmit records reference the nine Kind-loaded `:ci` images, whose Linux ARM64 architecture is inspected before loading. The multi-user profile-controller image is built and architecture-checked but is not deployed by this standalone smoke. The overlay changes five control-plane image references and the API server's driver/launcher settings; local mode also makes the viewer controller use its loaded image. The smoke submits a cache-disabled container pipeline through the v2 API, requires a successful run, and records successful driver, launcher initialization, and launcher-executed main containers on verified ARM64 nodes. It uploads deployment, run, workflow, pod, and log evidence. The broad functional suites continue to run on AMD64; this ARM lane supplies targeted native execution coverage. Kind node cache keys include `runner.arch` to prevent cross-architecture restores.
@@ -649,7 +660,9 @@ release-2.18 branch scan workflow. It resolves both branch heads and uses the
 shared source-derived inventory: all Kustomize environment and legacy metadata
 profiles, configured executor/cache images where present, UI/controller
 TensorBoard defaults, and pinned
-cluster prerequisites. Prerequisites and legacy/runtime roles remain separately
+cluster prerequisites. Kustomize Components are rendered through the profiles
+that include them, directly or through a base, not built alone; a Component
+that no profile includes fails the inventory after its inputs are saved. Prerequisites and legacy/runtime roles remain separately
 identified. Arbitrary workloads, operator overrides and non-default TensorBoard
 menu choices are outside this inventory. It scans each distinct external image
 on Linux AMD64, retaining both JSON and SARIF reports from
@@ -732,8 +745,13 @@ token Secrets can precede it in reconciliation output. The workflow is registere
 in the trigger inventory and the CI Check completion subscription.
 
 Linux AMD64 scan jobs use the checkout's release OSV tooling and retain raw JSON,
-SARIF, immutable image identities and advisory-alias comparisons. Success means
-complete evidence, not zero findings, applicability exemptions or release approval.
+SARIF, immutable image identities and advisory-alias comparisons. If an Alpine
+advisory lists the same package only for other numbered Alpine releases, the
+comparison keeps the advisory, warns once per package, advisory and scanned
+release on each side, and treats fixability as unknown. Check the raw report
+for the missing release before drawing conclusions about available fixes.
+Release qualification independently rejects this incomplete evidence. A green
+comparison provides no release exemption.
 
 OSV archive verification accepts classic Docker config IDs and containerd
 manifest/index IDs only when SHA-256-verified archived descriptors bind the

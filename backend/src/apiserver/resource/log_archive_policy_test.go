@@ -91,7 +91,7 @@ func TestArchiveNativeContextValidation(t *testing.T) {
 			if tc.imported {
 				run.ImportedFrom = "source"
 			}
-			identity, err := manager.runLogArchiveContext(run)
+			identity, err := manager.runLogArchiveContext(t.Context(), run)
 			if tc.allowed {
 				require.NoError(t, err)
 				require.Equal(t, &RunLogArchiveContext{RunID: "run-a", Namespace: "tenant-a", WorkflowName: "workflow-a", ArchiveOnly: tc.imported}, identity)
@@ -269,7 +269,7 @@ func TestArchiveContextResolvesLegacyNamespace(t *testing.T) {
 				_, err = clients.DB().Exec(`INSERT INTO resource_references (ResourceUUID,ResourceType,ReferenceUUID,ReferenceName,ReferenceType,Relationship,Payload) VALUES (?,?,?,?,?,?,?)`, ref.ResourceUUID, ref.ResourceType, ref.ReferenceUUID, "", ref.ReferenceType, ref.Relationship, string(payload))
 				require.NoError(t, err)
 			}
-			identity, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+			identity, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 			if mode == "unresolved" {
 				require.Error(t, err)
 				require.Nil(t, identity)
@@ -404,7 +404,7 @@ func TestImportedArchiveOnlyLogs(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, "IMPORTED_SHARED_STORAGE_LOG\n", dst.String())
 					require.Equal(t, []string{key}, objects.getFileReaderPaths)
-					scope, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+					scope, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 					require.NoError(t, err)
 					require.True(t, scope.ArchiveOnly)
 					require.Equal(t, "workflow-a", scope.WorkflowName)
@@ -427,9 +427,25 @@ func TestStandaloneNativeLogContextRetainsLegacyReader(t *testing.T) {
 	_, err := clients.DB().Exec(`UPDATE run_details SET Namespace = '', Name = '' WHERE UUID = ?`, run.UUID)
 	require.NoError(t, err)
 	manager.k8sCoreClient = nil
-	scope, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+	scope, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 	require.NoError(t, err)
 	require.False(t, scope.ArchiveOnly)
 	require.Equal(t, run.UUID, scope.RunID)
 	require.Empty(t, scope.WorkflowName)
+}
+
+func TestLogPoolBudget(t *testing.T) {
+	for _, tc := range []struct{ pool, limit int }{{1, 1}, {2, 1}, {7, 3}, {16, 8}, {100, 8}} {
+		r := &ResourceManager{}
+		r.SetLogPoolBudget(tc.pool)
+		for range tc.limit {
+			require.True(t, r.acquireLogLookup())
+		}
+		require.False(t, r.acquireLogLookup())
+		for range tc.limit {
+			r.releaseLogLookup()
+		}
+		require.True(t, r.acquireLogLookup())
+		r.releaseLogLookup()
+	}
 }

@@ -91,6 +91,18 @@ def json_envelope(image_id, findings=False):
     return report
 
 
+def incomplete_alpine_envelope(image_id: str) -> dict:
+    envelope = json_envelope(image_id, findings=True)
+    package = envelope['report']['results'][0]['packages'][0]
+    package['package'].update(name='busybox', ecosystem='Alpine:v3.24')
+    advisory = package['vulnerabilities'][0]
+    advisory['id'] = 'ALPINE-CVE-2025-60876'
+    advisory['affected'][0]['package'].update(
+        name='busybox', ecosystem='Alpine:v3.25'
+    )
+    return envelope
+
+
 class OsvImageScanTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -238,7 +250,14 @@ class OsvImageScanTest(unittest.TestCase):
                     osv.validate_report(report, self.image_id)
 
     def invoke(
-        self, code=0, report=None, write=True, report_format='sarif', stderr=''
+        self,
+        code=0,
+        report=None,
+        write=True,
+        report_format='sarif',
+        stderr='',
+        *,
+        comparison_only=False,
     ):
         def run(command, **kwargs):
             if command[0] == 'docker':
@@ -275,7 +294,11 @@ class OsvImageScanTest(unittest.TestCase):
             mock.patch.object(osv.subprocess, 'run', side_effect=run),
         ):
             osv.scan_image(
-                self.image_id, 'linux/amd64', self.root, report_format
+                self.image_id,
+                'linux/amd64',
+                self.root,
+                report_format,
+                comparison_only=comparison_only,
             )
 
     def test_scan_preserves_sarif_and_checksums(self):
@@ -298,6 +321,23 @@ class OsvImageScanTest(unittest.TestCase):
                     self.invoke(code=code, write=write)
         with self.assertRaises(ValueError):
             self.invoke(report={})
+
+    def test_comparison_does_not_relax_saved_release_evidence(self) -> None:
+        raw = incomplete_alpine_envelope(self.image_id)['report']
+        self.invoke(
+            code=1, report=raw, report_format='json', comparison_only=True
+        )
+        saved = json.loads((self.root / 'scan.json').read_text())
+        self.assertEqual(saved['report'], raw)
+        osv.validate_report(saved, self.image_id, 'json', comparison_only=True)
+        with self.assertRaisesRegex(
+            ValueError, 'scanned package and ecosystem'
+        ):
+            osv.validate_report(saved, self.image_id, 'json')
+        with self.assertRaisesRegex(
+            ValueError, 'scanned package and ecosystem'
+        ):
+            self.invoke(code=1, report=raw, report_format='json')
 
     def test_json_scanning_preserves_complete_report_and_requires_inventory(
         self,

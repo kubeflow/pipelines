@@ -81,6 +81,8 @@ def verify(checks=None, runs=None, jobs=None, errors=None, responses=None):
         'responses': responses or {},
     }
     script = f"""
+const delays = [];
+require('node:timers/promises').setTimeout = async ms => delays.push(ms);
 const {{verifyCheckRuns}} = require({json.dumps(str(MODULE))});
 const fixture = {json.dumps(fixture)};
 const requests = [];
@@ -88,7 +90,7 @@ function route(field) {{
   return async options => {{
     requests.push({{field, options}});
     if (fixture.errors[field]) throw new Error(fixture.errors[field]);
-    if (fixture.responses[field]) return fixture.responses[field][options.page - 1];
+    if (fixture.responses[field]) return fixture.responses[field].shift();
     const values = fixture[field];
     return {{data: {{total_count: values.length,
       [field]: values.slice((options.page - 1) * 100, options.page * 100)}}}};
@@ -100,7 +102,7 @@ const github = {{rest: {{
     listJobsForWorkflowRunAttempt: route('jobs')}},
 }}}};
 verifyCheckRuns({{github, owner: 'owner', repo: 'repo', sha: 'head'}})
-  .then(result => console.log(JSON.stringify({{...result, requests}})));
+  .then(result => console.log(JSON.stringify({{...result, requests, delays}})));
 """
     result = subprocess.run(
         ['node'],
@@ -540,6 +542,7 @@ class CheckRunsTest(unittest.TestCase):
                     runs=[run(run_attempt=2)],
                     errors={field: 'unavailable'},
                 )
+                self.assertEqual(result['delays'], [])
                 self.assertEqual(result['state'], 'failure')
                 self.assertTrue(
                     any('Cannot verify' in r for r in result['reasons'])
@@ -557,22 +560,92 @@ class CheckRunsTest(unittest.TestCase):
             with self.subTest(response=response):
                 result = verify(responses={'check_runs': [response]})
                 self.assertEqual(result['state'], 'failure')
+                self.assertEqual(self.check_pages(result), [1])
 
-    def test_changed_total_between_pages_fails_closed(self):
-        pages = [
-            {
-                'data': {
-                    'total_count': 101,
-                    'check_runs': [
-                        external(id=i + 1, name=f'DCO {i}') for i in range(100)
-                    ],
-                }
-            },
-            {'data': {'total_count': 102, 'check_runs': [external(id=101)]}},
+    @staticmethod
+    def check_pages(result: dict) -> list[int]:
+        return [
+            request['options']['page']
+            for request in result['requests']
+            if request['field'] == 'check_runs'
         ]
-        self.assertEqual(
-            verify(responses={'check_runs': pages})['state'], 'failure'
+
+    @staticmethod
+    def shifting_pages(duplicate: bool) -> list[dict]:
+        first = [external(id=i + 1, name=f'DCO {i}') for i in range(100)]
+        second = (
+            [first[-1]] if duplicate else [external(id=101), external(id=102)]
         )
+        return [
+            {'data': {'total_count': 101, 'check_runs': first}},
+            {'data': {'total_count': 100 + len(second), 'check_runs': second}},
+        ]
+
+    def test_invalid_page_fails_before_retrying_drift(self) -> None:
+        first = [external(id=i + 1, name=f'DCO {i}') for i in range(100)]
+        for initial_total in (101, 102):
+            for ids in [(100, 100), (100, None), (101, 0), (101, 101)]:
+                with self.subTest(initial_total=initial_total, ids=ids):
+                    second = [external(id=value) for value in ids]
+                    pages = [
+                        {
+                            'data': {
+                                'total_count': initial_total,
+                                'check_runs': first,
+                            }
+                        },
+                        {'data': {'total_count': 102, 'check_runs': second}},
+                        # A clean retry must never mask a malformed page.
+                        {
+                            'data': {
+                                'total_count': 1,
+                                'check_runs': [external()],
+                            }
+                        },
+                    ]
+                    result = verify(runs=[], responses={'check_runs': pages})
+                    self.assertEqual(result['state'], 'failure')
+                    self.assertIn(
+                        'missing or duplicate record ID', result['reasons'][0]
+                    )
+                    self.assertEqual(self.check_pages(result), [1, 2])
+                    self.assertEqual(result['delays'], [])
+
+    def test_restart_changed_collection_uses_only_fresh_checks(self) -> None:
+        for duplicate, fresh, expected in [
+            (False, external(), 'success'),
+            (True, external(status='queued', conclusion=None), 'pending'),
+            (False, external(conclusion='failure'), 'failure'),
+        ]:
+            with self.subTest(expected=expected):
+                pages = self.shifting_pages(duplicate)
+                pages.append(
+                    {'data': {'total_count': 1, 'check_runs': [fresh]}}
+                )
+                result = verify(runs=[], responses={'check_runs': pages})
+                self.assertEqual(self.check_pages(result), [1, 2, 1])
+                self.assertEqual(result['state'], expected)
+                self.assertEqual(
+                    sum(
+                        r['field'] == 'workflow_runs'
+                        for r in result['requests']
+                    ),
+                    1,
+                )
+
+    def test_persistent_page_drift_fails_closed_after_three_retries(
+        self,
+    ) -> None:
+        for duplicate in (True, False):
+            with self.subTest(duplicate=duplicate):
+                pages = self.shifting_pages(duplicate)
+                result = verify(responses={'check_runs': pages * 4})
+                self.assertEqual(self.check_pages(result), [1, 2] * 4)
+                self.assertEqual(len(result['delays']), 3)
+                for delay, base in zip(result['delays'], (250, 500, 1000)):
+                    self.assertGreaterEqual(delay, base)
+                    self.assertLess(delay, 2 * base)
+                self.assertEqual(result['state'], 'failure')
 
     def test_current_attempt_job_metadata_must_match(self):
         for fields in [

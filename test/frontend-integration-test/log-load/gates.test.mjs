@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { openFollow, verifyFinite } from './gates.mjs';
+import { openFollow, refillFollows, verifyFinite } from './gates.mjs';
 import { bridge, serveUI } from './isolated-ui.mjs';
 
 test('closing the control pipe stops a UI that never reports readiness', async (t) => {
@@ -73,4 +73,31 @@ test('follow startup time includes waiting for response headers', async (t) => {
     openFollow('http://fixture', 'a', 'growing', AbortSignal.timeout(1000)),
     /Slow first record/,
   );
+});
+
+test('recovery detects a retained slot in the other tenant', async (t) => {
+  let tenantB = 0;
+  const server = createServer((req, res) => {
+    const tenant = req.headers['kubeflow-userid'].split('@')[0];
+    if (tenant === 'b' && ++tenantB === 4) res.statusCode = 429;
+    res.end('live-' + tenant + '-live-pod');
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const api = 'http://127.0.0.1:' + server.address().port;
+  await assert.rejects(refillFollows(api, 4, AbortSignal.timeout(5000)), /run-b/);
+  assert.equal(tenantB, 4);
+});
+
+test('recovery limits tenant B to the remaining global slots', async (t) => {
+  const counts = { a: 0, b: 0 };
+  const server = createServer((req, res) => {
+    const tenant = req.headers['kubeflow-userid'].split('@')[0];
+    counts[tenant]++;
+    res.end('live-' + tenant + '-live-pod');
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  await refillFollows('http://127.0.0.1:' + server.address().port, 10, AbortSignal.timeout(5000));
+  assert.deepEqual(counts, { a: 10, b: 6 });
 });

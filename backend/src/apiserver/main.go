@@ -384,7 +384,11 @@ func main() {
 
 	go startRPCServer(resourceManager, tlsCfg)
 	// This is blocking
-	startHTTPProxy(resourceManager, *usePipelinesKubernetesStorage, tlsCfg, func(net.Listener) {
+	runLogServer := server.NewRunLogServer(clientManager.LogResourceManager())
+	if err := runLogServer.ConfigureAdmission(viper.GetViper()); err != nil {
+		glog.Fatalf("Invalid log admission settings: %v", err)
+	}
+	startHTTPProxy(resourceManager, runLogServer, *usePipelinesKubernetesStorage, tlsCfg, func(net.Listener) {
 		clientManager.RunPipelineRefBackfill(backgroundCtx)
 	}, &wg)
 	backgroundCancel()
@@ -525,7 +529,7 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 	glog.Info("RPC server started")
 }
 
-func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKubernetesStorage bool, tlsCfg *tls.Config, runBackfill func(net.Listener), wg *sync.WaitGroup) {
+func startHTTPProxy(resourceManager *resource.ResourceManager, runLogServer *server.RunLogServer, usePipelinesKubernetesStorage bool, tlsCfg *tls.Config, runBackfill func(net.Listener), wg *sync.WaitGroup) {
 	glog.Info("Starting Http Proxy")
 
 	ctx := context.Background()
@@ -551,7 +555,7 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 	registerGatewayServices(register)
 
 	sharedPipelineUploadServer := server.NewPipelineUploadServer(resourceManager, &server.PipelineUploadServerOptions{CollectMetrics: *collectMetricsFlag})
-	runLogServer := server.NewRunLogServer(resourceManager)
+
 	runArtifactServer := server.NewRunArtifactServer(resourceManager)
 
 	transferServer := server.NewTransferServer(resourceManager)

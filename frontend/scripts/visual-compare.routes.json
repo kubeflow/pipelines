@@ -84,9 +84,14 @@
   },
   {
     "name": "run-task",
+    "fitGraph": true,
     "path": "/runs/details/e0115ac1-0479-4194-a22d-01e65e09a32b?task=mock-task-consumer",
     "waitForSelector": "text=Input Artifacts",
-    "waitForSelectors": ["text=mock-dataset", "pre:has-text('/mock-run/mock-dataset')"],
+    "waitForSelectors": [
+      ".react-flow__node.selected[data-id=\"task.convert-csv-to-apache-parquet\"]",
+      "text=mock-dataset",
+      "pre:has-text('/mock-run/mock-dataset')"
+    ],
     "failOnRequestErrors": ["/apis/v2/runs/", "/apis/v2beta1/runs/", "/artifacts/get"],
     "failOnPageErrors": true
   },

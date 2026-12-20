@@ -3,10 +3,13 @@ inventory."""
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -240,20 +243,185 @@ def extract_images(rendered):
     return images
 
 
-def profile_paths(source):
+KUSTOMIZATION_FILES = (
+    'kustomization.yaml',
+    'kustomization.yml',
+    'Kustomization',
+)
+
+
+def kustomization_directories(source: str | os.PathLike[str]) -> list[str]:
     source = Path(source)
     return sorted(
         {
             str(path.parent.relative_to(source))
             for root in ('manifests/kustomize/env', LEGACY.rstrip('/'))
-            for filename in (
-                'kustomization.yaml',
-                'kustomization.yml',
-                'Kustomization',
-            )
+            for filename in KUSTOMIZATION_FILES
             for path in (source / root).rglob(filename)
         }
     )
+
+
+class _KustomizationLoader(yaml.SafeLoader):
+    """Expand merge keys and read `=` and dates as strings, as kustomize does.
+
+    The YAML 1.1 safe loader cannot construct `=`, which the legacy
+    metadata overlay uses as a replacement delimiter, and it turns a
+    path such as `2026-12-16` into a date.
+    """
+
+
+for _tag in ('tag:yaml.org,2002:value', 'tag:yaml.org,2002:timestamp'):
+    _KustomizationLoader.add_constructor(
+        _tag, _KustomizationLoader.construct_yaml_str
+    )
+
+
+def _read_inside(source: Path, path: Path) -> str:
+    """Read a kustomization file that resolves inside the source checkout.
+
+    The saved text becomes uploaded evidence, so a symlink must not copy
+    a file from elsewhere on the machine into it.
+    """
+    if not path.resolve().is_relative_to(source.resolve()):
+        raise ValueError(
+            f'Kustomization {path.relative_to(source)} resolves outside '
+            'the source checkout'
+        )
+    return path.read_text()
+
+
+# Fields the inventory reads. kustomize matches field names in any case.
+_FIELDS = ('kind', 'resources', 'bases', 'components')
+
+
+def _kustomization(path: str, text: str) -> dict[str, Any]:
+    """Return the fields of a kustomization, keyed in lower case.
+
+    kustomize keeps only one of two spellings of a field, such as
+    `components` and `Components`, by an ordering the inventory does not
+    reproduce, so a second spelling of a field it reads is rejected.
+    """
+    document = yaml.load(text, Loader=_KustomizationLoader) or {}
+    if not isinstance(document, dict):
+        raise ValueError(f'Invalid kustomization {path}; expected a mapping')
+    fields = {}
+    for key, value in document.items():
+        name = str(key).lower()
+        if name in fields and name in _FIELDS:
+            raise ValueError(
+                f'Ambiguous kustomization field {name} in {path}; '
+                'spell each field once'
+            )
+        fields[name] = value
+    return fields
+
+
+def _documents(kustomizations: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    return {
+        str(Path(path).parent): _kustomization(path, text)
+        for path, text in kustomizations.items()
+    }
+
+
+def _references(directory: str, document: dict[str, Any]) -> list[str]:
+    """Return the local paths a kustomization loads, relative to source."""
+    paths = []
+    for field in ('resources', 'bases', 'components'):
+        for entry in document.get(field) or []:
+            if not isinstance(entry, str):
+                continue
+            path = os.path.normpath(os.path.join(directory, entry))
+            if not os.path.isabs(path) and path.split(os.sep)[0] != '..':
+                paths.append(path)
+    return paths
+
+
+def kustomization_dependencies(
+    source: str | os.PathLike[str], kustomizations: Mapping[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read the local kustomizations the catalog loads from outside itself.
+
+    A profile can include a Component through a base such as
+    `manifests/kustomize/base/installs/generic`, so the inventory keeps
+    every local kustomization the catalog reaches. kustomize follows
+    symlinks, so each symlinked directory reference is also returned
+    with the directory it resolves to.
+    """
+    source = Path(source)
+    root = source.resolve()
+    documents = _documents(kustomizations)
+    dependencies, aliases = {}, {}
+    pending = list(documents)
+    while pending:
+        directory = pending.pop()
+        for path in _references(directory, documents[directory]):
+            real = os.path.relpath((source / path).resolve(), root)
+            files = [
+                source / real / name
+                for name in KUSTOMIZATION_FILES
+                if (source / real / name).is_file()
+            ]
+            if real.split(os.sep)[0] == '..' or not files:
+                continue
+            if real != path:
+                aliases[path] = real
+            if real in documents:
+                continue
+            for file in files:
+                name = str(file.relative_to(source))
+                dependencies[name] = _read_inside(source, file)
+            first = str(files[0].relative_to(source))
+            documents[real] = _kustomization(first, dependencies[first])
+            pending.append(real)
+    return dependencies, aliases
+
+
+def _profiles(
+    kustomizations: Mapping[str, str],
+    dependencies: Mapping[str, str],
+    aliases: Mapping[str, str],
+) -> tuple[list[str], list[str]]:
+    """Return the build roots and the Components that none of them load."""
+    catalog = _documents(kustomizations)
+    documents = {**_documents(dependencies), **catalog}
+    components = {
+        directory
+        for directory, document in catalog.items()
+        if document.get('kind') == 'Component'
+    }
+    profiles = sorted(set(catalog) - components)
+    reached, pending = set(profiles), list(profiles)
+    while pending:
+        directory = pending.pop()
+        for path in _references(directory, documents[directory]):
+            path = aliases.get(path, path)
+            if path in documents and path not in reached:
+                reached.add(path)
+                pending.append(path)
+    return profiles, sorted(components - reached)
+
+
+def build_profiles(
+    kustomizations: Mapping[str, str],
+    dependencies: Mapping[str, str],
+    aliases: Mapping[str, str],
+) -> list[str]:
+    """Return the kustomization directories to build, without Components.
+
+    A Component can patch resources that only the including overlay
+    provides, so kustomize cannot build it alone. Its images are
+    rendered through the profiles that load it, directly or through
+    bases and other Components; an unloaded Component fails.
+    """
+    profiles, unincluded = _profiles(kustomizations, dependencies, aliases)
+    if unincluded:
+        raise ValueError(
+            'Kustomize Component not included by any inventoried profile: '
+            + ', '.join(unincluded)
+            + '; include it from a profile or update the inventory parser'
+        )
+    return profiles
 
 
 def _match(pattern, text, label):
@@ -422,24 +590,28 @@ def capture(source, kustomize, output):
         sources.update(
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
-    profiles = profile_paths(source)
     kustomizations = {
-        str(path.relative_to(source)): path.read_text()
-        for profile in profiles
-        for path in (source / profile).iterdir()
-        if path.name
-        in ('kustomization.yaml', 'kustomization.yml', 'Kustomization')
+        str(path.relative_to(source)): _read_inside(source, path)
+        for directory in kustomization_directories(source)
+        for path in (source / directory).iterdir()
+        if path.name in KUSTOMIZATION_FILES
     }
+    dependencies, aliases = kustomization_dependencies(source, kustomizations)
+    profiles, _ = _profiles(kustomizations, dependencies, aliases)
     _, prerequisites = _pins(sources)
     catalog = {
         'sources': sources,
         'kustomizations': kustomizations,
+        'dependencies': dependencies,
+        'aliases': aliases,
         'profiles': profiles,
         'prerequisites': prerequisites,
     }
     (output / 'inputs.json').write_text(json.dumps(catalog, sort_keys=True))
     renders = {}
     try:
+        # Check after saving the inputs so the failure can be replayed.
+        build_profiles(kustomizations, dependencies, aliases)
         for profile in profiles:
             renders[profile] = subprocess.check_output(
                 [
@@ -507,10 +679,11 @@ def discover(output):
         'manifests/kustomize/env/platform-agnostic-multi-user',
     } <= set(profiles):
         raise ValueError('Missing standard profiles; collect fresh inventory')
-    expected_profiles = sorted(
-        {str(Path(path).parent) for path in inputs['kustomizations']}
-    )
-    if profiles != expected_profiles:
+    if profiles != build_profiles(
+        inputs['kustomizations'],
+        inputs.get('dependencies', {}),
+        inputs.get('aliases', {}),
+    ):
         raise ValueError(
             'Profile catalog differs from source kustomizations; collect fresh inventory'
         )

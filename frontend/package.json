@@ -5,7 +5,7 @@
   "private": true,
   "packageManager": "npm@11.17.0",
   "engines": {
-    "node": "26.15.0"
+    "node": "26.15.1"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -35,7 +35,7 @@
     "react-virtualized-auto-sizer": "^2.0.4",
     "recharts": "^3.11.3",
     "runtypes": "^7.0.5",
-    "ts-proto": "^2.24.3",
+    "ts-proto": "^2.25.0",
     "typestyle": "^2.4.0",
     "url": "^0.11.4"
   },
