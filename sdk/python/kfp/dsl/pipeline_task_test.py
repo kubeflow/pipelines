@@ -581,6 +581,21 @@ class PipelineTaskTest(parameterized.TestCase):
             task.set_retry(**kwargs)
         self.assertIsNone(task._task_spec.retry_policy)
 
+    @parameterized.parameters(None, True, 1.5, 2.0, '2', 'abc')
+    def test_set_retry_non_integer_num_retries_raise(self, num_retries):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            'num_retries must be a non-negative integer',
+        ):
+            task.set_retry(num_retries=num_retries)
+        self.assertIsNone(task._task_spec.retry_policy)
+
     def test_set_retry_zero_values_allowed(self):
         task = pipeline_task.PipelineTask(
             component_spec=structures.ComponentSpec.from_yaml_documents(

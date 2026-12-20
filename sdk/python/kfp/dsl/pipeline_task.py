@@ -942,10 +942,16 @@ class PipelineTask:
             Self return to allow chained setting calls.
 
         Raises:
-            ValueError: If ``num_retries`` or ``backoff_factor`` is negative,
-                or ``policy`` is invalid.
+            ValueError: If ``num_retries`` is not a non-negative integer,
+                ``backoff_factor`` is negative, or ``policy`` is invalid.
         """
-        if isinstance(num_retries, (int, float)) and num_retries < 0:
+        # bool is a subclass of int, so reject it before the integer check.
+        if isinstance(num_retries, bool) or not isinstance(num_retries, int):
+            raise ValueError(
+                'num_retries must be a non-negative integer, '
+                f'got {num_retries!r}.'
+            )
+        if num_retries < 0:
             raise ValueError(
                 f'num_retries must be non-negative, got {num_retries}.'
             )
