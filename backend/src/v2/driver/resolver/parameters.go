@@ -461,16 +461,6 @@ func resolveInputParameter(
 			val := runtimeValue.GetConstant()
 			valStr := val.GetStringValue()
 			var v *structpb.Value
-			if substituted, found := substituteWorkspacePath(val); found {
-				ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{
-					ParameterKey: "",
-					Value:        substituted,
-					Producer: &apiv2.IOProducer{
-						TaskName: opts.ParentTask.GetName(),
-					},
-				}
-				return ioParameter, apiv2.IOType_RUNTIME_VALUE_INPUT, nil
-			}
 			switch valStr {
 			case "{{$.pipeline_job_name}}":
 				v = structpb.NewStringValue(opts.RunDisplayName)
@@ -490,17 +480,58 @@ func resolveInputParameter(
 				}
 				v = structpb.NewStringValue(opts.ParentTask.GetTaskId())
 			default:
-				v = val
+				v, _ = substituteWorkspacePath(val)
 			}
 			// When a constant runtime value is a pipeline channel, then we expect the source value to be found
 			// via the pipeline channel's key within this task's inputs.
-			isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(v.GetStringValue())
-			if isMatch && isPipelineChannel {
+			resolveChannel := func(paramName string) (*apiv2.PipelineTask_InputOutputs_IOParameter, apiv2.IOType, error) {
 				channelParamSpec, ok := opts.Task.Inputs.GetParameters()[paramName]
 				if !ok {
-					return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, fmt.Errorf("pipeline channel %s not found in task %s", v.GetStringValue(), opts.TaskName)
+					return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, fmt.Errorf("pipeline channel %s not found in task %s", paramName, opts.TaskName)
 				}
-				return resolveInputParameter(opts, channelParamSpec, inputParams, index)
+				resolved, ioType, err := resolveInputParameter(opts, channelParamSpec, inputParams, index)
+				if err != nil {
+					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: %w", paramName, opts.TaskName, err)
+				}
+				selector := channelParamSpec.GetParameterExpressionSelector()
+				if selector == "" {
+					return resolved, ioType, nil
+				}
+				expr, err := expression.New()
+				if err != nil {
+					return nil, ioType, err
+				}
+				selected, err := expr.Select(resolved.GetValue(), selector)
+				if err != nil {
+					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: evaluation of parameter expression selector %q failed: %w", paramName, opts.TaskName, selector, err)
+				}
+				// Build a new parameter, since resolved belongs to the run.
+				return &apiv2.PipelineTask_InputOutputs_IOParameter{
+					Value:        selected,
+					Type:         resolved.GetType(),
+					ParameterKey: resolved.GetParameterKey(),
+					Producer:     resolved.GetProducer(),
+				}, ioType, nil
+			}
+			valStr = v.GetStringValue()
+			isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(valStr)
+			if isMatch && isPipelineChannel && valStr == "{{$.inputs.parameters['"+paramName+"']}}" {
+				// The whole constant is one channel, so keep the channel value's type.
+				return resolveChannel(paramName)
+			}
+			// Otherwise the constant is a template (e.g. an f-string), so splice each channel's text into it.
+			interpolated, err := common.ReplacePipelineChannels(valStr, func(paramName string) (string, error) {
+				resolved, _, err := resolveChannel(paramName)
+				if err != nil {
+					return "", err
+				}
+				return util.PBValueToText(resolved.GetValue())
+			})
+			if err != nil {
+				return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, err
+			}
+			if interpolated != valStr {
+				v = structpb.NewStringValue(interpolated)
 			}
 
 			ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{
