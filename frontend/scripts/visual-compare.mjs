@@ -458,6 +458,7 @@ export async function captureScreenshots({
               { timeout: 60000 },
             );
             await page.locator('[data-testid="DagCanvas"] .react-flow__controls-fitview').click();
+            await page.mouse.move(0, 0);
           }
           if (waitForTimeoutMs) {
             await page.waitForTimeout(waitForTimeoutMs);
@@ -493,7 +494,6 @@ export async function captureScreenshots({
           } catch (error) {
             result.error += '; screenshot cleanup failed: ' + String(error);
           }
-
           console.error(`Failed to capture ${url}: ${result.error}`);
         } else {
           console.log(`Captured ${url} -> ${filePath}`);
@@ -808,7 +808,6 @@ export function runDiff({
         mismatchedPixels,
         error: null,
       });
-
       console.log(`${fileName}: ${mismatchedPixels} pixels differ`);
     } catch (error) {
       results.push({
@@ -819,7 +818,6 @@ export function runDiff({
         mismatchedPixels: 0,
         error: String(error),
       });
-
       console.error(`Failed to diff ${fileName}: ${error}`);
     }
   }
@@ -836,7 +834,6 @@ export function runDiff({
   }
 
   writeReport({ reportPath, baselineDir, currentDir, diffDir, results });
-
   console.log(`Report written to ${reportPath}`);
 
   if (results.some((result) => result.error) || (failOnDiff && mismatchFound)) {

@@ -23,6 +23,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -553,5 +554,117 @@ func TestCopyLogFromArchive_PreservesNonWrapperJSONLogs(t *testing.T) {
 		}
 		require.NoError(t, scanner.Err())
 		assert.Equal(t, expectedEntries, gotEntries)
+	})
+}
+
+type archiveWriter struct {
+	output bytes.Buffer
+	writes int
+	first  string
+	failAt int
+}
+
+func (w *archiveWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == w.failAt {
+		return 0, io.ErrClosedPipe
+	}
+	if w.writes == 1 {
+		w.first = string(p)
+	}
+	return w.output.Write(p)
+}
+
+func TestCopyLogFromArchiveReaderBatchesWrites(t *testing.T) {
+	input := "first\n" + strings.Repeat("next\n", 20000)
+	dst := &archiveWriter{}
+	err := NewLogArchive("", "").CopyLogFromArchiveReader(strings.NewReader(input), dst, ExtractLogOptions{LogFormat: LogFormatText})
+	require.NoError(t, err)
+	require.Equal(t, input, dst.output.String())
+	assert.LessOrEqual(t, dst.writes, 5)
+	assert.Equal(t, "first\n", dst.first)
+}
+
+func TestCopyLogFromArchiveReaderWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		lines, failAt int
+	}{
+		{"first record", 1, 1},
+		{"full buffer", 20000, 2},
+		{"final flush", 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := &archiveWriter{failAt: tc.failAt}
+			input := "first\n" + strings.Repeat("next\n", tc.lines)
+			err := NewLogArchive("", "").CopyLogFromArchiveReader(strings.NewReader(input), dst, ExtractLogOptions{LogFormat: LogFormatText})
+			require.ErrorContains(t, err, io.ErrClosedPipe.Error())
+			assert.Equal(t, tc.failAt, dst.writes)
+		})
+	}
+}
+
+func TestCopyLogFromArchiveReaderStopsOnSourceError(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("first\nsecond\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	var dst bytes.Buffer
+	err := NewLogArchive("", "").CopyLogFromArchiveReader(src, &dst, ExtractLogOptions{LogFormat: LogFormatText})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, "first\nsecond\n", dst.String())
+}
+
+func TestCopyLogFromArchiveReaderSourceErrorTakesPrecedence(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("first\nsecond\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	dst := &archiveWriter{failAt: 2}
+	err := NewLogArchive("", "").CopyLogFromArchiveReader(src, dst, ExtractLogOptions{LogFormat: LogFormatText})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, 2, dst.writes)
+}
+
+func TestCopyLogFromArchiveReaderMixedRecords(t *testing.T) {
+	const stamp = "2026-12-10T00:00:00.123Z"
+	input := strings.Join([]string{
+		"plain café",
+		stamp + " message",
+		stamp + " stdout F complete",
+		stamp + " stderr P partial",
+		stamp + " stdout F outer stderr F nested",
+		stamp + "\tstderr\tF\ttabs",
+		"  {\"log\":\"wrapped\"}",
+		"{\"msg\":\"embedded stdout F text\"}",
+		"202x-12-10T00:00:00Z invalid",
+		"last",
+	}, "\n")
+	want := "plain café\nmessage\ncomplete\npartial\nnested\ntabs\nwrapped\n{\"msg\":\"embedded stdout F text\"}\n202x-12-10T00:00:00Z invalid\nlast\n"
+	for _, src := range [][]byte{[]byte(input), compressInput(t, input), compressTarInput(t, "main.log", input)} {
+		var dst bytes.Buffer
+		err := NewLogArchive("", "").CopyLogFromArchiveReader(bytes.NewReader(src), &dst, ExtractLogOptions{LogFormat: LogFormatText})
+		require.NoError(t, err)
+		require.Equal(t, want, dst.String())
+	}
+}
+
+// Check the shortcut against the original prefix expressions in their
+// original order. Scanner supplies one line without the trailing newline.
+func FuzzSplitTextRecord(f *testing.F) {
+	for _, seed := range []string{"plain", "2026-12-10T00:00:00Z message", "2026-12-10T00:00:00Z stderr P partial", "2026-12-10Tx stdout F outer stderr F inner", "2026-12-10Tx\tstdout F tabs", "  {\"log\":\"wrapped\"}"} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, line []byte) {
+		if len(line) > 4096 || bytes.ContainsRune(line, '\n') {
+			t.Skip()
+		}
+		msg, stamp := splitTextRecord(line)
+		if msg == nil {
+			return
+		}
+		wantMsg, wantStamp := line, []byte(nil)
+		if match := crioLogPrefixExp.FindSubmatch(line); len(match) == 4 {
+			wantMsg, wantStamp = match[3], match[1]
+		} else if match := k8sLogPrefixExp.FindSubmatch(line); len(match) == 3 {
+			wantMsg, wantStamp = match[2], match[1]
+		}
+		if !bytes.Equal(msg, wantMsg) || !bytes.Equal(stamp, wantStamp) {
+			t.Fatalf("unexpected prefix split for %q", line)
+		}
 	})
 }

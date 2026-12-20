@@ -4,7 +4,7 @@ import '@xyflow/react/dist/style.css';
 import { StyledEngineProvider, ThemeProvider } from '@mui/material/styles';
 import { createRoot } from 'react-dom/client';
 import { config as aceConfig } from 'ace-builds';
-import { cssRule } from 'typestyle';
+import { cssRule, forceRenderStyles } from 'typestyle';
 import { fonts, theme } from 'src/Css';
 import { Viewer, type ViewerState } from './Viewer';
 import './viewer.css';
@@ -19,6 +19,9 @@ cssRule('html, body, #root', {
   height: '100%',
   width: '100%',
 });
+
+// DagCanvas reads the root font size on its first render.
+forceRenderStyles();
 
 // The shared inspector can display JSON schemas; offline read-only views need no worker.
 aceConfig.setDefaultValue('session', 'useWorker', false);

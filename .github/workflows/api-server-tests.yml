@@ -133,6 +133,8 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
+        id: deploy
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           pipeline_store: database
@@ -142,6 +144,11 @@ jobs:
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
+
+      - name: Diagnose failed API deployment
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Run Tests
         uses: ./.github/actions/test-and-report
@@ -219,6 +226,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         id: deploy
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
@@ -233,6 +241,11 @@ jobs:
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
+
+      - name: Diagnose failed API deployment
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Configure Cluster CA Cert for TLS-Enabled Tests
         shell: bash
@@ -353,6 +366,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         id: deploy
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
@@ -364,6 +378,11 @@ jobs:
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
+
+      - name: Diagnose failed API deployment
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Configure native test shard
         id: configure
@@ -440,6 +459,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         id: deploy
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
@@ -451,6 +471,11 @@ jobs:
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
+
+      - name: Diagnose failed API deployment
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Prepare custom schedule service account
         id: schedule-account

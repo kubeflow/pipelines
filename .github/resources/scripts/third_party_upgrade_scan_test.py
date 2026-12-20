@@ -13,8 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -204,6 +206,33 @@ class ImageUpgradeScanTest(unittest.TestCase):
         importlib.util.find_spec('kfpr'),
         'Requires release tooling on PYTHONPATH',
     )
+    def test_incomplete_alpine_release_warns_and_keeps_advisory(self) -> None:
+        identifier = 'ALPINE-CVE-2025-60876'
+        raw = report([(identifier, [])])
+        item = raw['results'][0]['packages'][0]
+        item['package'].update(name='busybox', ecosystem='Alpine:v3.24')
+        affected = item['vulnerabilities'][0]['affected']
+        affected[0]['package'].update(name='busybox', ecosystem='Alpine:v3.25')
+        complete = copy.deepcopy(affected[0])
+        complete['package']['ecosystem'] = 'Alpine:v3.24'
+        raw['results'][0]['packages'].append(item)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            comparison = scan.compare_reports(report([]), raw)
+        self.assertEqual(comparison['new_in_candidate'], [[identifier]])
+        self.assertEqual(comparison['candidate_occurrences'], 2)
+        self.assertEqual(output.getvalue().count('::warning::'), 1)
+        for detail in ('candidate', identifier, 'busybox', 'Alpine:v3.24'):
+            self.assertIn(detail, output.getvalue())
+        affected.append(complete)
+        with contextlib.redirect_stdout(io.StringIO()) as clean:
+            scan.compare_reports(raw, raw)
+        self.assertNotIn('::warning::', clean.getvalue())
+
+    @unittest.skipUnless(
+        importlib.util.find_spec('kfpr'),
+        'Requires release tooling on PYTHONPATH',
+    )
     def test_transitive_aliases_deduplicate_across_both_reports(self):
         old = report([('GO-1', ['CVE-1']), ('GO-1', ['CVE-1']), ('OLD', [])])
         new = report([('GHSA-1', ['CVE-1', 'ALIAS']), ('NEW', [])])
@@ -245,7 +274,10 @@ class ImageUpgradeScanTest(unittest.TestCase):
         ]
         envelopes = []
 
-        def scanner(actual, platform, output, report_format):
+        def scanner(
+            actual, platform, output, report_format, *, comparison_only
+        ):
+            self.assertTrue(comparison_only)
             self.assertEqual(actual, image_id)
             self.assertEqual(platform, 'linux/amd64')
             envelope = {'format': report_format, 'report': report([])}
@@ -284,8 +316,12 @@ class ImageUpgradeScanTest(unittest.TestCase):
             self.assertEqual(
                 validate.call_args_list,
                 [
-                    mock.call(envelopes[0], image_id, 'json'),
-                    mock.call(envelopes[1], image_id, 'sarif'),
+                    mock.call(
+                        envelopes[0], image_id, 'json', comparison_only=True
+                    ),
+                    mock.call(
+                        envelopes[1], image_id, 'sarif', comparison_only=True
+                    ),
                 ],
             )
 
@@ -316,7 +352,10 @@ class ImageUpgradeScanTest(unittest.TestCase):
             }
         ]
 
-        def scanner(actual, platform, output, report_format):
+        def scanner(
+            actual, platform, output, report_format, *, comparison_only
+        ):
+            self.assertTrue(comparison_only)
             self.assertEqual(actual, image_id)
             (output / 'scan.json').write_text(
                 json.dumps({'format': report_format, 'report': report([])})

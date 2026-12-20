@@ -55,6 +55,25 @@ describe('Run Details log scheduling', () => {
     await check;
   });
 
+  it('caps shared artifact delays and keeps pod reads independent', async () => {
+    vi.useFakeTimers();
+    const scheduler = logReads(new QueryClient());
+    const signal = new AbortController().signal;
+    await expect(
+      scheduler.run(signal, async (_, check) => {
+        check('ns');
+        throw new RateLimitError('limited', '3600', true);
+      }),
+    ).rejects.toThrow('limited');
+    const other = () => scheduler.run(signal, async (_, check) => check('other'));
+    await expect(other()).rejects.toThrow('busy');
+    await expect(scheduler.run(signal, async () => 'pod')).resolves.toBe('pod');
+    await vi.advanceTimersByTimeAsync(300_000);
+    await expect(other()).rejects.toThrow('busy');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(other()).resolves.toBeUndefined();
+  });
+
   it('applies HTTP-date backoff to queued requests only in the same client', async () => {
     vi.useFakeTimers();
     const client = new QueryClient();

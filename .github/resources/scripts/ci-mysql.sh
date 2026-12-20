@@ -34,8 +34,26 @@ retry_ci_mysql_init() {
      {op:"add", path:"/spec/template/spec/containers/0/volumeMounts/0/subPath",
       value:("ci-retry-" + .metadata.uid)}]') || return 1
   echo "::warning::MySQL initialization blocked by MY-010457. Retrying once on a fresh CI subdirectory."
-  "${kube[@]}" patch deployment mysql --request-timeout=15s --type=json -p "$patch" || return 1
-  "${kube[@]}" rollout status deployment/mysql --timeout=120s
+  "${kube[@]}" patch deployment mysql --request-timeout=15s --type=json -p "$patch"
+}
+
+# Print diagnostics on stderr and return the codes seen on this attempt.
+mysql_abort_codes() {
+  local reported=$1 log line code
+  shift
+  # Report distinct codes only for the container that aborted. MY-010338
+  # (missing error-message file) is also emitted by healthy fixtures.
+  for log in "$@"; do
+    [[ $log == *'[ERROR] [MY-010119]'* ]] || continue
+    while IFS= read -r line; do
+      [[ $line =~ \[ERROR\][[:space:]]+\[(MY-[0-9]+)\] ]] || continue
+      code=${BASH_REMATCH[1]}
+      [[ $code != MY-010338 && $reported != *" $code "* ]] || continue
+      reported+="$code "
+      echo "MySQL startup aborted with error code: $code" >&2
+    done <<< "$log"
+  done
+  printf '%s' "$reported"
 }
 
 # Both standalone fixtures use the mysql container and an empty root
@@ -44,7 +62,8 @@ mysql_connection=(--protocol=TCP --host=127.0.0.1 --port=3306 --user=root)
 
 wait_for_mysql_tcp() {
   local namespace="$1" target="$2" wait_seconds="$3" result deadline
-  local bootstrap=${4:-} previous current log line code reported=" "
+  local retry_allowed=yes timeout_context=""
+  local bootstrap=${4:-} previous current reported=" "
   deadline=$((SECONDS + wait_seconds))
   while (( SECONDS < deadline )); do
     if result=$(timeout -k 2s 8s kubectl -n "$namespace" exec "$target" -c mysql -- mysql --no-defaults "${mysql_connection[@]}" \
@@ -60,27 +79,25 @@ wait_for_mysql_tcp() {
       # terminated container may be the only one with the initialization error.
       previous=$("${logs[@]}" --previous 2>/dev/null) || previous=""
       current=$("${logs[@]}" 2>/dev/null) || current=""
-      # Report distinct codes only for the container that aborted. MY-010338
-      # (missing error-message file) is also emitted by healthy fixtures.
-      for log in "$previous" "$current"; do
-        [[ $log == *'[ERROR] [MY-010119]'* ]] || continue
-        while IFS= read -r line; do
-          [[ $line =~ \[ERROR\][[:space:]]+\[(MY-[0-9]+)\] ]] || continue
-          code=${BASH_REMATCH[1]}
-          [[ $code != MY-010338 && $reported != *" $code "* ]] || continue
-          reported+="$code "
-          echo "MySQL startup aborted with error code: $code" >&2
-        done <<< "$log"
-      done
-      if [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
+      reported=$(mysql_abort_codes "$reported" "$previous" "$current")
+      if [[ $retry_allowed == yes ]] && [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
         retry_ci_mysql_init "$bootstrap" || return 1
-        bootstrap=""
+        retry_allowed=no
+        reported=" "
+        if ! kubectl --context "$bootstrap" -n "$namespace" rollout status deployment/mysql --timeout=120s; then
+          # Capture replacement diagnostics even when readiness never succeeds.
+          previous=$("${logs[@]}" --previous 2>/dev/null) || previous=""
+          current=$("${logs[@]}" 2>/dev/null) || current=""
+          mysql_abort_codes "$reported" "$previous" "$current" >/dev/null
+          return 1
+        fi
+        timeout_context=" after recovery"
         deadline=$((SECONDS + wait_seconds))
         continue
       fi
     fi
     sleep 2
   done
-  echo "MySQL did not accept the TCP readiness query within $wait_seconds seconds" >&2
+  echo "MySQL did not accept the TCP readiness query within $wait_seconds seconds$timeout_context" >&2
   return 1
 }

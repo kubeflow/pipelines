@@ -42,6 +42,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
 // getTestSQLite returns an isolated in-memory sqlite DB for each test.
@@ -1177,4 +1178,48 @@ func TestBackfillPipelineRefs_RestartsAfterPartialCommit(t *testing.T) {
 	applied, err = migrationApplied(db, backfillPipelineRefsMigration)
 	require.NoError(t, err)
 	require.True(t, applied)
+}
+
+func TestLogClientParameters(t *testing.T) {
+	setConfig(t, map[string]interface{}{clientQPS: 12, clientBurst: 25})
+	defaults := kubernetesClientParameters()
+	check := func(prefix string, qps float64, burst int) {
+		t.Helper()
+		got, err := logClientParameters(prefix, defaults)
+		require.NoError(t, err)
+		assert.Equal(t, util.ClientParameters{QPS: qps, Burst: burst}, got)
+	}
+	check("KFP_LOG_POD_CLIENT", 12, 25)
+	check("KFP_LOG_SAR_CLIENT", 12, 25)
+
+	setConfig(t, map[string]interface{}{
+		"KFP_LOG_POD_CLIENT_QPS":   "30.5",
+		"KFP_LOG_SAR_CLIENT_BURST": "40",
+	})
+	check("KFP_LOG_POD_CLIENT", 30.5, 25)
+	check("KFP_LOG_SAR_CLIENT", 12, 40)
+
+	setConfig(t, map[string]interface{}{
+		"KFP_LOG_POD_CLIENT_BURST": 32,
+		"KFP_LOG_SAR_CLIENT_QPS":   20,
+	})
+	check("KFP_LOG_POD_CLIENT", 30.5, 32)
+	check("KFP_LOG_SAR_CLIENT", 20, 40)
+	assert.Equal(t, defaults, kubernetesClientParameters())
+}
+
+func TestLogClientParametersInvalid(t *testing.T) {
+	for suffix, values := range map[string][]string{
+		"QPS":   {"", "bad", "0", "-1", "NaN", "Inf", "1e50", "1e-60"},
+		"BURST": {"", "bad", "0", "-1", "1.5"},
+	} {
+		for _, value := range values {
+			key := "KFP_LOG_POD_CLIENT_" + suffix
+			t.Run(key+"="+value, func(t *testing.T) {
+				setConfig(t, map[string]interface{}{key: value})
+				_, err := logClientParameters("KFP_LOG_POD_CLIENT", kubernetesClientParameters())
+				require.ErrorContains(t, err, key)
+			})
+		}
+	}
 }

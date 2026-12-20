@@ -33,6 +33,7 @@ class LogReadScheduler {
   private readonly waiting = new Set<() => void>();
   // Pod API throttling applies across the client. Artifact services can only
   // defer reads in their own namespace (empty for standalone deployments).
+  private sharedArtifactResumeAt = 0;
   private readonly resumeAt = new Map<string | undefined, number>();
 
   private async acquire(signal: AbortSignal) {
@@ -59,18 +60,26 @@ class LogReadScheduler {
   async run<T>(
     parent: AbortSignal,
     read: (signal: AbortSignal, checkCooldown: (artifactNamespace?: string) => void) => Promise<T>,
+    terminal = false,
   ): Promise<T> {
     const deadline = new AbortController();
-    const signal = AbortSignal.any([parent, deadline.signal]);
+    parent.throwIfAborted();
+    const cancel = () => deadline.abort(parent.reason);
+    parent.addEventListener('abort', cancel, { once: true });
+    const signal = deadline.signal;
     const timer = setTimeout(
       () => deadline.abort(new Error('Log read timed out. Retry later.')),
-      30_000,
+      terminal ? 120_000 : 30_000,
     );
     let scope: string | undefined;
     const checkCooldown = (artifactNamespace?: string) => {
       scope = artifactNamespace;
       const now = Date.now();
-      if (now < (this.resumeAt.get(undefined) ?? 0) || now < (this.resumeAt.get(scope) ?? 0)) {
+      if (
+        (scope !== undefined && now < this.sharedArtifactResumeAt) ||
+        now < (this.resumeAt.get(undefined) ?? 0) ||
+        now < (this.resumeAt.get(scope) ?? 0)
+      ) {
         throw new Error('Log service busy. Retry later.');
       }
     };
@@ -87,13 +96,15 @@ class LogReadScheduler {
         for (const [key, until] of this.resumeAt) {
           if (until <= now) this.resumeAt.delete(key);
         }
-        this.resumeAt.set(
-          scope,
-          Math.max(this.resumeAt.get(scope) ?? 0, error.retryAt + 250 + Math.random() * 1000),
-        );
+        const until = error.retryAt + 250 + Math.random() * 1000;
+        if (scope !== undefined && error.sharedArtifacts) {
+          this.sharedArtifactResumeAt = Math.max(this.sharedArtifactResumeAt, until);
+        }
+        this.resumeAt.set(scope, Math.max(this.resumeAt.get(scope) ?? 0, until));
       }
       throw error;
     } finally {
+      parent.removeEventListener('abort', cancel);
       clearTimeout(timer);
       if (acquired) {
         // Transfer the slot directly so a newly arriving read cannot jump the queue.

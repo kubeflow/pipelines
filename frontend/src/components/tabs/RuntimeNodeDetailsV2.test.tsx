@@ -349,6 +349,114 @@ describe('RuntimeNodeDetailsV2', () => {
     });
 
     it.each(['Logs', 'System Logs'])(
+      'gives terminal %s 120 seconds and retains the live output on timeout',
+      async (tab) => {
+        vi.useFakeTimers();
+        const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
+        const view = renderTask(task);
+        const fetch = vi
+          .spyOn(window, 'fetch')
+          .mockResolvedValueOnce(new Response('live output'))
+          .mockImplementationOnce(
+            (_url, init) =>
+              new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+              }),
+          )
+          .mockResolvedValueOnce(new Response('final output'));
+        fireEvent.click(screen.getByText(tab));
+        await act(async () => vi.advanceTimersByTimeAsync(120));
+        expect(screen.getByText('live output')).toBeVisible();
+
+        view.rerender(taskView({ ...task, state: PipelineTaskTaskState.SUCCEEDED }));
+        await act(async () => vi.advanceTimersByTimeAsync(119_000));
+        expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(false);
+        expect(screen.getByText('live output')).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(1_100));
+        expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+        expect(screen.getByText('live output')).toBeVisible();
+        expect(screen.getByText(/Showing the last successful read/)).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await act(async () => vi.advanceTimersByTimeAsync(120));
+        expect(screen.getByText('final output')).toBeVisible();
+        expect(screen.queryByText(/Showing the last successful read/)).toBeNull();
+      },
+    );
+
+    it('preserves the driver initialization warning after a failed terminal read', async () => {
+      const task = createTask({
+        state: PipelineTaskTaskState.RUNNING,
+        pods: [{ name: 'driver-pod', type: PipelineTaskTaskPodType.DRIVER }],
+      });
+      vi.spyOn(Apis, 'getPodLogs')
+        .mockResolvedValueOnce('driver output')
+        .mockRejectedValueOnce(new Error('unavailable'));
+      const view = renderTask(task);
+      fireEvent.click(screen.getByText('Logs'));
+      expect(await screen.findByText('driver output')).toBeVisible();
+      view.rerender(taskView({ ...task, state: PipelineTaskTaskState.FAILED }));
+      expect(
+        await screen.findByText(
+          /Could not refresh logs.*driver initialization logs.*not component executor output/,
+        ),
+      ).toBeVisible();
+      expect(screen.getByText('driver output')).toBeVisible();
+    });
+
+    it.each(['Logs', 'System Logs'])(
+      'does not retain %s after a different source fails',
+      async (tab) => {
+        const task = createSystemLogsTask();
+        const view = renderTask(task);
+        vi.spyOn(window, 'fetch')
+          .mockResolvedValueOnce(new Response('previous output'))
+          .mockRejectedValueOnce(new Error('unavailable'));
+        fireEvent.click(screen.getByText(tab));
+        expect(await screen.findByText('previous output')).toBeVisible();
+        view.rerender(
+          taskView(
+            createSystemLogsTask('s3://pipeline-root/retry.txt', {
+              pods: [{ name: 'retry', type: PipelineTaskTaskPodType.EXECUTOR }],
+            }),
+          ),
+        );
+        expect(await screen.findByText(/Failed to retrieve (pod|system) logs/)).toBeVisible();
+        expect(screen.queryByText('previous output')).toBeNull();
+      },
+    );
+
+    it('keeps a throttle when the deadline interrupts its response body', async () => {
+      const controller = new AbortController();
+      const throttle = new RateLimitError('busy', '60');
+      vi.spyOn(Apis, 'readFile').mockImplementationOnce(async () => {
+        controller.abort();
+        throw throttle;
+      });
+      await expect(getDriverLogsInfo(driverLogUri, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+        throttle,
+      );
+    });
+
+    it.each(['Logs', 'System Logs'])('keeps %s visible after a refresh timeout', async (tab) => {
+      vi.useFakeTimers();
+      renderTask(createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING }));
+      vi.spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response('last complete output'))
+        .mockImplementation(
+          (_url, init) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            }),
+        );
+      fireEvent.click(screen.getByText(tab));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(42_000));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      expect(screen.getByText(/Showing the last successful read/)).toBeVisible();
+    });
+
+    it.each(['Logs', 'System Logs'])(
       'keeps the last complete %s visible through throttled refreshes',
       async (tab) => {
         vi.useFakeTimers();

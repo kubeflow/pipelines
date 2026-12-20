@@ -81,12 +81,18 @@ export class LogSourceUnavailableError extends Error {}
 export class RateLimitError extends Error {
   readonly retryAt: number;
 
-  constructor(message: string, retryAfter: string | null) {
+  constructor(
+    message: string,
+    retryAfter: string | null,
+    readonly sharedArtifacts = false,
+  ) {
     super(message || 'Too many requests. Retry later.');
     const now = Date.now();
     const value = retryAfter?.trim() || '';
     const until = /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value);
-    this.retryAt = Number.isFinite(until) ? Math.max(until, now) : now + 10_000;
+    this.retryAt = Number.isFinite(until)
+      ? Math.min(now + 300_000, Math.max(until, now))
+      : now + 10_000;
   }
 }
 
@@ -94,7 +100,11 @@ async function readResponseText(response: Response): Promise<string> {
   // The status and retry delay remain authoritative even if the error body is interrupted.
   if (response.status === 429) {
     const message = await response.text().catch(() => '');
-    throw new RateLimitError(message, response.headers.get('Retry-After'));
+    throw new RateLimitError(
+      message,
+      response.headers.get('Retry-After'),
+      response.headers.get('X-KFP-Artifact-Limit') === 'shared',
+    );
   }
   return response.text();
 }
@@ -265,7 +275,7 @@ export class Apis {
       peek,
       isDownload: false,
     });
-    return this._fetch(query, undefined, undefined, { signal });
+    return this._fetch(query, undefined, undefined, { signal }, true);
   }
 
   /** Reads only the registered artifact's bounded, producer-generated preview. */
@@ -520,10 +530,11 @@ export class Apis {
     apisPrefix?: string,
     query?: string,
     init?: RequestInit,
+    detectThrottle = false,
   ): Promise<string> {
     init = Object.assign(init || {}, { credentials: 'same-origin' });
     const response = await fetch((apisPrefix || '') + path + (query ? '?' + query : ''), init);
-    const responseText = await readResponseText(response);
+    const responseText = await (detectThrottle ? readResponseText(response) : response.text());
     if (response.ok) {
       return responseText;
     } else {

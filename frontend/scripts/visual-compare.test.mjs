@@ -61,6 +61,7 @@ function fakeBrowser({ events = [], closeEvents = [], missingSelectors = [] } = 
       const fitButton = { click: vi.fn() };
       const page = {
         fitButton,
+        mouse: { move: vi.fn() },
         locator: vi.fn(() => fitButton),
         waitForFunction: vi.fn(),
         fields,
@@ -213,9 +214,14 @@ describe('route-specific baseline assertions', () => {
     expect(pages[0].waitForFunction.mock.invocationCallOrder[0]).toBeLessThan(
       pages[0].fitButton.click.mock.invocationCallOrder[0],
     );
+    expect(pages[0].mouse.move).toHaveBeenCalledWith(0, 0);
     expect(pages[0].fitButton.click.mock.invocationCallOrder[0]).toBeLessThan(
+      pages[0].mouse.move.mock.invocationCallOrder[0],
+    );
+    expect(pages[0].mouse.move.mock.invocationCallOrder[0]).toBeLessThan(
       pages[0].screenshot.mock.invocationCallOrder[0],
     );
+    expect(pages[1].mouse.move).not.toHaveBeenCalled();
     expect(results[0].fitGraph).toBe(true);
     expect(pages[1].fitButton.click).not.toHaveBeenCalled();
 
@@ -809,21 +815,24 @@ it('records cleanup failures and proceeds with later routes', async () => {
   expect(manifest.results[0].error).toContain('cleanup failed');
 });
 
-it.each(['text=Input Artifacts', 'text=mock-dataset', "pre:has-text('/mock-run/mock-dataset')"])(
-  'rejects the default run-task tab without %s',
-  async (selector) => {
-    saveRoutes([baselineRoutes.find((route) => route.name === 'run-task')]);
-    const { browserType, pages } = fakeBrowser({ missingSelectors: [selector] });
-    await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
-      '1 screenshot capture(s) failed',
-    );
-    expect(pages[0].screenshot).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  '.react-flow__node.selected[data-id="task.convert-csv-to-apache-parquet"]',
+  'text=Input Artifacts',
+  'text=mock-dataset',
+  "pre:has-text('/mock-run/mock-dataset')",
+])('rejects the default run-task tab without %s', async (selector) => {
+  saveRoutes([baselineRoutes.find((route) => route.name === 'run-task')]);
+  const { browserType, pages } = fakeBrowser({ missingSelectors: [selector] });
+  await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
+    '1 screenshot capture(s) failed',
+  );
+  expect(pages[0].screenshot).not.toHaveBeenCalled();
+});
 
-it('requires the loaded consumer detail and fails on task API and page errors', async () => {
+it('fails the default run-task capture on a task API error', async () => {
   const task = baselineRoutes.find((route) => route.name === 'run-task');
 
+  expect(task.fitGraph).toBe(true);
   expect(task.failOnPageErrors).toBe(true);
   saveRoutes([task]);
   const { browserType } = fakeBrowser({
