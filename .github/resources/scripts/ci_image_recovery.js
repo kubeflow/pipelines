@@ -309,12 +309,14 @@ const annotationRoute = endpoint('/check-runs/{check_run_id}/annotations');
 function imageFailureSteps(steps, path) {
   if (!Array.isArray(steps)) return false;
   const failed = steps.filter((step) => step.conclusion === 'failure');
-  if (!failed.some((step) => STEPS.has(step.name))) return false;
+  const recognized = (step) => STEPS.has(step.name) ||
+    (path === '.github/workflows/upgrade-test.yml' && step.name === 'Download and verify the target images');
+  if (!failed.some(recognized)) return false;
   // The Python client workflow explicitly exits 1 after collecting deployment logs.
   const diagnostic = path === '.github/workflows/kfp-sdk-client-tests.yml' &&
     failed.some((step) => step.name === 'Deploy') &&
     steps.some((step) => step.name === 'Run tests' && step.conclusion === 'skipped');
-  return failed.every((step) => STEPS.has(step.name) || (diagnostic && step.name === 'Collect failed logs'));
+  return failed.every((step) => recognized(step) || (diagnostic && step.name === 'Collect failed logs'));
 }
 
 async function signalsFor({ github, context, core, consumer, producer, pr, release }) {
