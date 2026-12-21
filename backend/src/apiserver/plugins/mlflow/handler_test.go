@@ -174,7 +174,7 @@ func TestOnBeforeRunCreation_Success(t *testing.T) {
 	run := testPendingRun("kfp-run-1", "my-run")
 	cfg := testResolvedConfig(server.URL)
 	cfg.Config.Settings.DefaultExperimentName = "Configured-Default"
-	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{Disabled: false})
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{SuppressAutomaticLogging: true})
 	require.NoError(t, err)
 	require.NotNil(t, output)
 	assert.Equal(t, apiv2.PluginState_PLUGIN_SUCCEEDED, output.State)
@@ -203,6 +203,7 @@ func TestOnBeforeRunCreation_Success(t *testing.T) {
 	assert.Equal(t, "exp-42", rtCfg.ExperimentID)
 	assert.Equal(t, "kubernetes", rtCfg.AuthType)
 	assert.False(t, rtCfg.InjectUserEnvVars, "InjectUserEnvVars should default to false")
+	assert.True(t, rtCfg.SuppressAutomaticLogging)
 }
 
 func TestOnBeforeRunCreation_BasicAuthInjectsCredentialEnvVars(t *testing.T) {

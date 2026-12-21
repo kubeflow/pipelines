@@ -104,7 +104,7 @@ func (h *MLflowHandler) OnTaskEnd(ctx context.Context, info *plugins.TaskInfo) e
 	hasParams := len(info.Parameters) > 0
 	hasTags := len(info.Tags) > 0
 
-	if hasMetrics || hasParams || hasTags {
+	if !h.runtimeCfg.SuppressAutomaticLogging && (hasMetrics || hasParams || hasTags) {
 		req := commonmlflow.LogBatchRequest{
 			RunID:   resolvedRunID,
 			Metrics: mapToMetrics(info.ScalarMetrics),

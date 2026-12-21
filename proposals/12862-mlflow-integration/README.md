@@ -710,6 +710,27 @@ type MLflowPluginSettings struct {
 }
 ```
 
+Custom-only logging is enabled per run through `plugins_input.mlflow.suppressAutomaticLogging`. When `true`, KFP still creates and finalizes the parent and
+nested task runs and, when `injectUserEnvVars` is also `true`, injects `MLFLOW_TRACKING_URI`,
+`MLFLOW_EXPERIMENT_ID`, `MLFLOW_RUN_ID`, and applicable workspace/authentication context. KFP skips only its automatic
+task `log-batch` request, so component code owns its metrics, parameters, and tags. Run lifecycle updates and the
+essential parent-child run linkage remain enabled. The setting defaults to `false`.
+
+For example, submit a run with `{"mlflow":{"suppressAutomaticLogging":true}}` in `plugins_input`. The existing
+`plugins_input.mlflow.disabled` remains a complete opt-out: it disables MLflow integration, run creation, and
+environment injection for that run.
+
+For example, a component can write its own metric to the injected task run:
+
+```python
+from mlflow import MlflowClient
+import os
+
+MlflowClient().log_metric(
+    run_id=os.environ["MLFLOW_RUN_ID"], key="my_custom_metric", value=0.91
+)
+```
+
 For secret-based auth, `credentialSecretRef` configures only the Secret keys. The Secret name is fixed to
 `kfp-mlflow-credentials` in the run namespace so the API server RBAC can remain scoped to a single Secret
 (`resourceNames: ["kfp-mlflow-credentials"]`).

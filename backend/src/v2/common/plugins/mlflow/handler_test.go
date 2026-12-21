@@ -284,6 +284,47 @@ func TestOnTaskEnd_NestedRunIDFromApplyCustomProperties_Success(t *testing.T) {
 	assert.Equal(t, testFormattedTags(), capturedLogBatchBody["tags"])
 }
 
+func TestOnTaskEnd_SuppressAutomaticLogging_UpdatesRunWithoutLogBatch(t *testing.T) {
+	setupSAToken(t)
+	var updateCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/update":
+			updateCalls++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"test-run-id"}}}`))
+		case "/api/2.0/mlflow/runs/log-batch":
+			t.Fatalf("custom-only logging must not call log-batch")
+		case "/api/2.0/mlflow/runs/search":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"runs":[]}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	handler, err := NewMLflowTaskHandler(&commonmlflow.MLflowRuntimeConfig{
+		Endpoint:                 server.URL,
+		ParentRunID:              "test-parent-run-id",
+		ExperimentID:             "test-exp",
+		AuthType:                 "kubernetes",
+		Timeout:                  "10s",
+		InjectUserEnvVars:        true,
+		SuppressAutomaticLogging: true,
+	})
+	require.NoError(t, err)
+	handler.nestedRunID = "test-run-id"
+
+	err = handler.OnTaskEnd(context.Background(), taskInfoEnd)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, updateCalls)
+	envVars, err := handler.RetrieveUserContainerEnvVars()
+	require.NoError(t, err)
+	assert.NotEmpty(t, envVars)
+}
+
 func TestOnTaskEnd_MissingRunID_Failure(t *testing.T) {
 	serverURL := setupTestEnvWithServer(t, defaultMLflowHandlerFunc(t))
 	runtimeCfg := &commonmlflow.MLflowRuntimeConfig{
