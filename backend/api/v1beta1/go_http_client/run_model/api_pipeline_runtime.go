@@ -9,7 +9,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// APIPipelineRuntime api pipeline runtime
+// APIPipelineRuntime API pipeline runtime
 //
 // swagger:model apiPipelineRuntime
 type APIPipelineRuntime struct {
@@ -23,12 +23,12 @@ type APIPipelineRuntime struct {
 	WorkflowManifest string `json:"workflow_manifest,omitempty"`
 }
 
-// Validate validates this api pipeline runtime
+// Validate validates this API pipeline runtime
 func (m *APIPipelineRuntime) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api pipeline runtime based on context it is used
+// ContextValidate validates this API pipeline runtime based on context it is used
 func (m *APIPipelineRuntime) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

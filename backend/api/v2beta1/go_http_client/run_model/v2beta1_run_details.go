@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
 // V2beta1RunDetails Runtime details of a run.
@@ -48,8 +49,8 @@ func (m *V2beta1RunDetails) validateTaskDetails(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.TaskDetails); i++ {
-		if typeutils.IsZero(m.TaskDetails[i]) { // not required
-			continue
+		if m.TaskDetails[i] == nil {
+			return validate.Required("task_details"+"."+strconv.Itoa(i), "body", m.TaskDetails[i])
 		}
 
 		if m.TaskDetails[i] != nil {
@@ -93,7 +94,7 @@ func (m *V2beta1RunDetails) contextValidateTaskDetails(ctx context.Context, form
 		if m.TaskDetails[i] != nil {
 
 			if typeutils.IsZero(m.TaskDetails[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.TaskDetails[i].ContextValidate(ctx, formats); err != nil {

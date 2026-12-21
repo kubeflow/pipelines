@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/runtime"
 	cr "github.com/go-openapi/runtime/client"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v1beta1/go_http_client/run_model"
 )
 
@@ -145,7 +146,7 @@ func (o *RunServiceReportRunMetricsV1Params) WithRunID(runID string) *RunService
 	return o
 }
 
-// SetRunID adds the runId to the run service report run metrics v1 params.
+// SetRunID adds the runID to the run service report run metrics v1 params.
 func (o *RunServiceReportRunMetricsV1Params) SetRunID(runID string) {
 	o.RunID = runID
 }

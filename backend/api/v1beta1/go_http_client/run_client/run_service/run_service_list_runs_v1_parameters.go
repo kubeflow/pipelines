@@ -210,7 +210,7 @@ func (o *RunServiceListRunsV1Params) WithResourceReferenceKeyID(resourceReferenc
 	return o
 }
 
-// SetResourceReferenceKeyID adds the resourceReferenceKeyId to the run service list runs v1 params.
+// SetResourceReferenceKeyID adds the resourceReferenceKeyID to the run service list runs v1 params.
 func (o *RunServiceListRunsV1Params) SetResourceReferenceKeyID(resourceReferenceKeyID *string) {
 	o.ResourceReferenceKeyID = resourceReferenceKeyID
 }

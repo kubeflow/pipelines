@@ -55,28 +55,28 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// PipelineServiceCreatePipelineV1 creates a pipeline.
+	// PipelineServiceCreatePipelineV1 creates a pipeline dot.
 	PipelineServiceCreatePipelineV1(params *PipelineServiceCreatePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineV1OK, error)
 
-	// PipelineServiceCreatePipelineV1Context creates a pipeline.
+	// PipelineServiceCreatePipelineV1Context creates a pipeline dot.
 	PipelineServiceCreatePipelineV1Context(ctx context.Context, params *PipelineServiceCreatePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineV1OK, error)
 
-	// PipelineServiceCreatePipelineVersionV1 adds a pipeline version to the specified pipeline.
+	// PipelineServiceCreatePipelineVersionV1 adds a pipeline version to the specified pipeline dot.
 	PipelineServiceCreatePipelineVersionV1(params *PipelineServiceCreatePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionV1OK, error)
 
-	// PipelineServiceCreatePipelineVersionV1Context adds a pipeline version to the specified pipeline.
+	// PipelineServiceCreatePipelineVersionV1Context adds a pipeline version to the specified pipeline dot.
 	PipelineServiceCreatePipelineVersionV1Context(ctx context.Context, params *PipelineServiceCreatePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionV1OK, error)
 
-	// PipelineServiceDeletePipelineV1 deletes a pipeline and its pipeline versions.
+	// PipelineServiceDeletePipelineV1 deletes a pipeline and its pipeline versions dot.
 	PipelineServiceDeletePipelineV1(params *PipelineServiceDeletePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineV1OK, error)
 
-	// PipelineServiceDeletePipelineV1Context deletes a pipeline and its pipeline versions.
+	// PipelineServiceDeletePipelineV1Context deletes a pipeline and its pipeline versions dot.
 	PipelineServiceDeletePipelineV1Context(ctx context.Context, params *PipelineServiceDeletePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineV1OK, error)
 
-	// PipelineServiceDeletePipelineVersionV1 deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipeline s default version changes to the pipeline s most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service api ipynb notebook to learn more about creating a run using a pipeline version https github com kubeflow pipelines blob master tools benchmarks run service api ipynb.
+	// PipelineServiceDeletePipelineVersionV1 deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipelines default version changes to the pipelines most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service API ipynb notebook to learn more about creating a run using a pipeline version HTTPS github com kubeflow pipelines blob master tools benchmarks run service API ipynb dot.
 	PipelineServiceDeletePipelineVersionV1(params *PipelineServiceDeletePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionV1OK, error)
 
-	// PipelineServiceDeletePipelineVersionV1Context deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipeline s default version changes to the pipeline s most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service api ipynb notebook to learn more about creating a run using a pipeline version https github com kubeflow pipelines blob master tools benchmarks run service api ipynb.
+	// PipelineServiceDeletePipelineVersionV1Context deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipelines default version changes to the pipelines most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service API ipynb notebook to learn more about creating a run using a pipeline version HTTPS github com kubeflow pipelines blob master tools benchmarks run service API ipynb dot.
 	PipelineServiceDeletePipelineVersionV1Context(ctx context.Context, params *PipelineServiceDeletePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionV1OK, error)
 
 	// PipelineServiceGetPipelineByNameV1 finds a pipeline by name and namespace.
@@ -85,52 +85,52 @@ type ClientService interface {
 	// PipelineServiceGetPipelineByNameV1Context finds a pipeline by name and namespace.
 	PipelineServiceGetPipelineByNameV1Context(ctx context.Context, params *PipelineServiceGetPipelineByNameV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineByNameV1OK, error)
 
-	// PipelineServiceGetPipelineV1 finds a specific pipeline by ID.
+	// PipelineServiceGetPipelineV1 finds a specific pipeline by ID dot.
 	PipelineServiceGetPipelineV1(params *PipelineServiceGetPipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineV1OK, error)
 
-	// PipelineServiceGetPipelineV1Context finds a specific pipeline by ID.
+	// PipelineServiceGetPipelineV1Context finds a specific pipeline by ID dot.
 	PipelineServiceGetPipelineV1Context(ctx context.Context, params *PipelineServiceGetPipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineV1OK, error)
 
-	// PipelineServiceGetPipelineVersionTemplate returns a y a m l template that contains the specified pipeline version s description parameters and metadata.
+	// PipelineServiceGetPipelineVersionTemplate returns a yaml template that contains the specified pipeline versions description parameters and metadata dot.
 	PipelineServiceGetPipelineVersionTemplate(params *PipelineServiceGetPipelineVersionTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionTemplateOK, error)
 
-	// PipelineServiceGetPipelineVersionTemplateContext returns a y a m l template that contains the specified pipeline version s description parameters and metadata.
+	// PipelineServiceGetPipelineVersionTemplateContext returns a yaml template that contains the specified pipeline versions description parameters and metadata dot.
 	PipelineServiceGetPipelineVersionTemplateContext(ctx context.Context, params *PipelineServiceGetPipelineVersionTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionTemplateOK, error)
 
-	// PipelineServiceGetPipelineVersionV1 gets a pipeline version by pipeline version ID.
+	// PipelineServiceGetPipelineVersionV1 gets a pipeline version by pipeline version ID dot.
 	PipelineServiceGetPipelineVersionV1(params *PipelineServiceGetPipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionV1OK, error)
 
-	// PipelineServiceGetPipelineVersionV1Context gets a pipeline version by pipeline version ID.
+	// PipelineServiceGetPipelineVersionV1Context gets a pipeline version by pipeline version ID dot.
 	PipelineServiceGetPipelineVersionV1Context(ctx context.Context, params *PipelineServiceGetPipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionV1OK, error)
 
-	// PipelineServiceGetTemplate returns a single y a m l template that contains the description parameters and metadata associated with the pipeline provided.
+	// PipelineServiceGetTemplate returns a single yaml template that contains the description parameters and metadata associated with the pipeline provided dot.
 	PipelineServiceGetTemplate(params *PipelineServiceGetTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetTemplateOK, error)
 
-	// PipelineServiceGetTemplateContext returns a single y a m l template that contains the description parameters and metadata associated with the pipeline provided.
+	// PipelineServiceGetTemplateContext returns a single yaml template that contains the description parameters and metadata associated with the pipeline provided dot.
 	PipelineServiceGetTemplateContext(ctx context.Context, params *PipelineServiceGetTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetTemplateOK, error)
 
-	// PipelineServiceListPipelineVersionsV1 lists all pipeline versions of a given pipeline.
+	// PipelineServiceListPipelineVersionsV1 lists all pipeline versions of a given pipeline dot.
 	PipelineServiceListPipelineVersionsV1(params *PipelineServiceListPipelineVersionsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsV1OK, error)
 
-	// PipelineServiceListPipelineVersionsV1Context lists all pipeline versions of a given pipeline.
+	// PipelineServiceListPipelineVersionsV1Context lists all pipeline versions of a given pipeline dot.
 	PipelineServiceListPipelineVersionsV1Context(ctx context.Context, params *PipelineServiceListPipelineVersionsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsV1OK, error)
 
-	// PipelineServiceListPipelinesV1 finds all pipelines.
+	// PipelineServiceListPipelinesV1 finds all pipelines dot.
 	PipelineServiceListPipelinesV1(params *PipelineServiceListPipelinesV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesV1OK, error)
 
-	// PipelineServiceListPipelinesV1Context finds all pipelines.
+	// PipelineServiceListPipelinesV1Context finds all pipelines dot.
 	PipelineServiceListPipelinesV1Context(ctx context.Context, params *PipelineServiceListPipelinesV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesV1OK, error)
 
-	// PipelineServiceUpdatePipelineDefaultVersionV1 update the default pipeline version of a specific pipeline.
+	// PipelineServiceUpdatePipelineDefaultVersionV1 update the default pipeline version of a specific pipeline dot.
 	PipelineServiceUpdatePipelineDefaultVersionV1(params *PipelineServiceUpdatePipelineDefaultVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineDefaultVersionV1OK, error)
 
-	// PipelineServiceUpdatePipelineDefaultVersionV1Context update the default pipeline version of a specific pipeline.
+	// PipelineServiceUpdatePipelineDefaultVersionV1Context update the default pipeline version of a specific pipeline dot.
 	PipelineServiceUpdatePipelineDefaultVersionV1Context(ctx context.Context, params *PipelineServiceUpdatePipelineDefaultVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineDefaultVersionV1OK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// PipelineServiceCreatePipelineV1 creates a pipeline.
+// PipelineServiceCreatePipelineV1 creates a pipeline dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -147,7 +147,7 @@ func (a *Client) PipelineServiceCreatePipelineV1(params *PipelineServiceCreatePi
 	return a.PipelineServiceCreatePipelineV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceCreatePipelineV1Context creates a pipeline.
+// PipelineServiceCreatePipelineV1Context creates a pipeline dot.
 //
 // Do not use the deprecated [PipelineServiceCreatePipelineV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceCreatePipelineV1Context(ctx context.Context, params *PipelineServiceCreatePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineV1OK, error) {
@@ -192,7 +192,7 @@ func (a *Client) PipelineServiceCreatePipelineV1Context(ctx context.Context, par
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceCreatePipelineVersionV1 adds a pipeline version to the specified pipeline.
+// PipelineServiceCreatePipelineVersionV1 adds a pipeline version to the specified pipeline dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -209,7 +209,7 @@ func (a *Client) PipelineServiceCreatePipelineVersionV1(params *PipelineServiceC
 	return a.PipelineServiceCreatePipelineVersionV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceCreatePipelineVersionV1Context adds a pipeline version to the specified pipeline.
+// PipelineServiceCreatePipelineVersionV1Context adds a pipeline version to the specified pipeline dot.
 //
 // Do not use the deprecated [PipelineServiceCreatePipelineVersionV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceCreatePipelineVersionV1Context(ctx context.Context, params *PipelineServiceCreatePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionV1OK, error) {
@@ -254,7 +254,7 @@ func (a *Client) PipelineServiceCreatePipelineVersionV1Context(ctx context.Conte
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceDeletePipelineV1 deletes a pipeline and its pipeline versions.
+// PipelineServiceDeletePipelineV1 deletes a pipeline and its pipeline versions dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -271,7 +271,7 @@ func (a *Client) PipelineServiceDeletePipelineV1(params *PipelineServiceDeletePi
 	return a.PipelineServiceDeletePipelineV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceDeletePipelineV1Context deletes a pipeline and its pipeline versions.
+// PipelineServiceDeletePipelineV1Context deletes a pipeline and its pipeline versions dot.
 //
 // Do not use the deprecated [PipelineServiceDeletePipelineV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceDeletePipelineV1Context(ctx context.Context, params *PipelineServiceDeletePipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineV1OK, error) {
@@ -316,7 +316,7 @@ func (a *Client) PipelineServiceDeletePipelineV1Context(ctx context.Context, par
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceDeletePipelineVersionV1 deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipeline s default version changes to the pipeline s most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service api ipynb notebook to learn more about creating a run using a pipeline version https github com kubeflow pipelines blob master tools benchmarks run service api ipynb.
+// PipelineServiceDeletePipelineVersionV1 deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipelines default version changes to the pipelines most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service API ipynb notebook to learn more about creating a run using a pipeline version HTTPS github com kubeflow pipelines blob master tools benchmarks run service API ipynb dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -333,7 +333,7 @@ func (a *Client) PipelineServiceDeletePipelineVersionV1(params *PipelineServiceD
 	return a.PipelineServiceDeletePipelineVersionV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceDeletePipelineVersionV1Context deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipeline s default version changes to the pipeline s most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service api ipynb notebook to learn more about creating a run using a pipeline version https github com kubeflow pipelines blob master tools benchmarks run service api ipynb.
+// PipelineServiceDeletePipelineVersionV1Context deletes a pipeline version by pipeline version ID if the deleted pipeline version is the default pipeline version the pipelines default version changes to the pipelines most recent pipeline version if there are no remaining pipeline versions the pipeline will have no default version examines the run service API ipynb notebook to learn more about creating a run using a pipeline version HTTPS github com kubeflow pipelines blob master tools benchmarks run service API ipynb dot.
 //
 // Do not use the deprecated [PipelineServiceDeletePipelineVersionV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceDeletePipelineVersionV1Context(ctx context.Context, params *PipelineServiceDeletePipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionV1OK, error) {
@@ -440,7 +440,7 @@ func (a *Client) PipelineServiceGetPipelineByNameV1Context(ctx context.Context, 
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipelineV1 finds a specific pipeline by ID.
+// PipelineServiceGetPipelineV1 finds a specific pipeline by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -457,7 +457,7 @@ func (a *Client) PipelineServiceGetPipelineV1(params *PipelineServiceGetPipeline
 	return a.PipelineServiceGetPipelineV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineV1Context finds a specific pipeline by ID.
+// PipelineServiceGetPipelineV1Context finds a specific pipeline by ID dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineV1Context(ctx context.Context, params *PipelineServiceGetPipelineV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineV1OK, error) {
@@ -502,7 +502,7 @@ func (a *Client) PipelineServiceGetPipelineV1Context(ctx context.Context, params
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipelineVersionTemplate returns a y a m l template that contains the specified pipeline version s description parameters and metadata.
+// PipelineServiceGetPipelineVersionTemplate returns a yaml template that contains the specified pipeline versions description parameters and metadata dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -519,7 +519,7 @@ func (a *Client) PipelineServiceGetPipelineVersionTemplate(params *PipelineServi
 	return a.PipelineServiceGetPipelineVersionTemplateContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineVersionTemplateContext returns a y a m l template that contains the specified pipeline version s description parameters and metadata.
+// PipelineServiceGetPipelineVersionTemplateContext returns a yaml template that contains the specified pipeline versions description parameters and metadata dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineVersionTemplateParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineVersionTemplateContext(ctx context.Context, params *PipelineServiceGetPipelineVersionTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionTemplateOK, error) {
@@ -564,7 +564,7 @@ func (a *Client) PipelineServiceGetPipelineVersionTemplateContext(ctx context.Co
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipelineVersionV1 gets a pipeline version by pipeline version ID.
+// PipelineServiceGetPipelineVersionV1 gets a pipeline version by pipeline version ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -581,7 +581,7 @@ func (a *Client) PipelineServiceGetPipelineVersionV1(params *PipelineServiceGetP
 	return a.PipelineServiceGetPipelineVersionV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineVersionV1Context gets a pipeline version by pipeline version ID.
+// PipelineServiceGetPipelineVersionV1Context gets a pipeline version by pipeline version ID dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineVersionV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineVersionV1Context(ctx context.Context, params *PipelineServiceGetPipelineVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionV1OK, error) {
@@ -626,7 +626,7 @@ func (a *Client) PipelineServiceGetPipelineVersionV1Context(ctx context.Context,
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetTemplate returns a single y a m l template that contains the description parameters and metadata associated with the pipeline provided.
+// PipelineServiceGetTemplate returns a single yaml template that contains the description parameters and metadata associated with the pipeline provided dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -643,7 +643,7 @@ func (a *Client) PipelineServiceGetTemplate(params *PipelineServiceGetTemplatePa
 	return a.PipelineServiceGetTemplateContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetTemplateContext returns a single y a m l template that contains the description parameters and metadata associated with the pipeline provided.
+// PipelineServiceGetTemplateContext returns a single yaml template that contains the description parameters and metadata associated with the pipeline provided dot.
 //
 // Do not use the deprecated [PipelineServiceGetTemplateParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetTemplateContext(ctx context.Context, params *PipelineServiceGetTemplateParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetTemplateOK, error) {
@@ -688,7 +688,7 @@ func (a *Client) PipelineServiceGetTemplateContext(ctx context.Context, params *
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceListPipelineVersionsV1 lists all pipeline versions of a given pipeline.
+// PipelineServiceListPipelineVersionsV1 lists all pipeline versions of a given pipeline dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -705,7 +705,7 @@ func (a *Client) PipelineServiceListPipelineVersionsV1(params *PipelineServiceLi
 	return a.PipelineServiceListPipelineVersionsV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceListPipelineVersionsV1Context lists all pipeline versions of a given pipeline.
+// PipelineServiceListPipelineVersionsV1Context lists all pipeline versions of a given pipeline dot.
 //
 // Do not use the deprecated [PipelineServiceListPipelineVersionsV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceListPipelineVersionsV1Context(ctx context.Context, params *PipelineServiceListPipelineVersionsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsV1OK, error) {
@@ -750,7 +750,7 @@ func (a *Client) PipelineServiceListPipelineVersionsV1Context(ctx context.Contex
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceListPipelinesV1 finds all pipelines.
+// PipelineServiceListPipelinesV1 finds all pipelines dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -767,7 +767,7 @@ func (a *Client) PipelineServiceListPipelinesV1(params *PipelineServiceListPipel
 	return a.PipelineServiceListPipelinesV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceListPipelinesV1Context finds all pipelines.
+// PipelineServiceListPipelinesV1Context finds all pipelines dot.
 //
 // Do not use the deprecated [PipelineServiceListPipelinesV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceListPipelinesV1Context(ctx context.Context, params *PipelineServiceListPipelinesV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesV1OK, error) {
@@ -812,7 +812,7 @@ func (a *Client) PipelineServiceListPipelinesV1Context(ctx context.Context, para
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceUpdatePipelineDefaultVersionV1 updates the default pipeline version of a specific pipeline.
+// PipelineServiceUpdatePipelineDefaultVersionV1 updates the default pipeline version of a specific pipeline dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -829,7 +829,7 @@ func (a *Client) PipelineServiceUpdatePipelineDefaultVersionV1(params *PipelineS
 	return a.PipelineServiceUpdatePipelineDefaultVersionV1Context(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceUpdatePipelineDefaultVersionV1Context updates the default pipeline version of a specific pipeline.
+// PipelineServiceUpdatePipelineDefaultVersionV1Context updates the default pipeline version of a specific pipeline dot.
 //
 // Do not use the deprecated [PipelineServiceUpdatePipelineDefaultVersionV1Params.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceUpdatePipelineDefaultVersionV1Context(ctx context.Context, params *PipelineServiceUpdatePipelineDefaultVersionV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineDefaultVersionV1OK, error) {

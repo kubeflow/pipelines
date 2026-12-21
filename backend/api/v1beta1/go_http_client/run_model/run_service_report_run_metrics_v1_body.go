@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
 // RunServiceReportRunMetricsV1Body run service report run metrics v1 body
@@ -42,8 +43,8 @@ func (m *RunServiceReportRunMetricsV1Body) validateMetrics(formats strfmt.Regist
 	}
 
 	for i := 0; i < len(m.Metrics); i++ {
-		if typeutils.IsZero(m.Metrics[i]) { // not required
-			continue
+		if m.Metrics[i] == nil {
+			return validate.Required("metrics"+"."+strconv.Itoa(i), "body", m.Metrics[i])
 		}
 
 		if m.Metrics[i] != nil {
@@ -87,7 +88,7 @@ func (m *RunServiceReportRunMetricsV1Body) contextValidateMetrics(ctx context.Co
 		if m.Metrics[i] != nil {
 
 			if typeutils.IsZero(m.Metrics[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Metrics[i].ContextValidate(ctx, formats); err != nil {

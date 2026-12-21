@@ -210,7 +210,7 @@ func (o *JobServiceListJobsParams) WithResourceReferenceKeyID(resourceReferenceK
 	return o
 }
 
-// SetResourceReferenceKeyID adds the resourceReferenceKeyId to the job service list jobs params.
+// SetResourceReferenceKeyID adds the resourceReferenceKeyID to the job service list jobs params.
 func (o *JobServiceListJobsParams) SetResourceReferenceKeyID(resourceReferenceKeyID *string) {
 	o.ResourceReferenceKeyID = resourceReferenceKeyID
 }

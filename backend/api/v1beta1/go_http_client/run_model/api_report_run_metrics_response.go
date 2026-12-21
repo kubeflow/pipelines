@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIReportRunMetricsResponse api report run metrics response
+// APIReportRunMetricsResponse API report run metrics response
 //
 // swagger:model apiReportRunMetricsResponse
 type APIReportRunMetricsResponse struct {
@@ -22,7 +23,7 @@ type APIReportRunMetricsResponse struct {
 	Results []*ReportRunMetricsResponseReportRunMetricResult `json:"results"`
 }
 
-// Validate validates this api report run metrics response
+// Validate validates this API report run metrics response
 func (m *APIReportRunMetricsResponse) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -42,8 +43,8 @@ func (m *APIReportRunMetricsResponse) validateResults(formats strfmt.Registry) e
 	}
 
 	for i := 0; i < len(m.Results); i++ {
-		if typeutils.IsZero(m.Results[i]) { // not required
-			continue
+		if m.Results[i] == nil {
+			return validate.Required("results"+"."+strconv.Itoa(i), "body", m.Results[i])
 		}
 
 		if m.Results[i] != nil {
@@ -66,7 +67,7 @@ func (m *APIReportRunMetricsResponse) validateResults(formats strfmt.Registry) e
 	return nil
 }
 
-// ContextValidate validate this api report run metrics response based on the context it is used
+// ContextValidate validate this API report run metrics response based on the context it is used
 func (m *APIReportRunMetricsResponse) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -87,7 +88,7 @@ func (m *APIReportRunMetricsResponse) contextValidateResults(ctx context.Context
 		if m.Results[i] != nil {
 
 			if typeutils.IsZero(m.Results[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Results[i].ContextValidate(ctx, formats); err != nil {

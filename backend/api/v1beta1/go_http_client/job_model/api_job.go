@@ -14,7 +14,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIJob api job
+// APIJob API job
 //
 // swagger:model apiJob
 type APIJob struct {
@@ -76,7 +76,7 @@ type APIJob struct {
 	UpdatedAt strfmt.DateTime `json:"updated_at,omitempty"`
 }
 
-// Validate validates this api job
+// Validate validates this API job
 func (m *APIJob) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -174,8 +174,8 @@ func (m *APIJob) validateResourceReferences(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.ResourceReferences); i++ {
-		if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-			continue
+		if m.ResourceReferences[i] == nil {
+			return validate.Required("resource_references"+"."+strconv.Itoa(i), "body", m.ResourceReferences[i])
 		}
 
 		if m.ResourceReferences[i] != nil {
@@ -233,7 +233,7 @@ func (m *APIJob) validateUpdatedAt(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api job based on the context it is used
+// ContextValidate validate this API job based on the context it is used
 func (m *APIJob) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -316,7 +316,7 @@ func (m *APIJob) contextValidateResourceReferences(ctx context.Context, formats 
 		if m.ResourceReferences[i] != nil {
 
 			if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.ResourceReferences[i].ContextValidate(ctx, formats); err != nil {

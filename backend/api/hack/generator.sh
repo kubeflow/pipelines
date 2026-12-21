@@ -168,6 +168,11 @@ else
     sed -i -- 's/MaxConcurrency string `json:"max_concurrency,omitempty"`/MaxConcurrency int64 `json:"max_concurrency,omitempty,string"`/g' backend/api/${API_VERSION}/go_http_client/recurring_run_model/${API_VERSION}_recurring_run.go
     sed -i -- 's/IntervalSecond string `json:"interval_second,omitempty"`/IntervalSecond int64 `json:"interval_second,omitempty,string"`/g' backend/api/${API_VERSION}/go_http_client/recurring_run_model/${API_VERSION}_periodic_schedule.go
 fi
+# Keep the published v2beta1 Go field spelling across go-swagger 0.37.
+if [[ "$API_VERSION" == "v2beta1" ]]; then
+    sed -i -- 's/ArtifactIDs/ArtifactIds/g' backend/api/v2beta1/go_http_client/run_model/v2beta1_artifact_list.go
+fi
+
 # Fix: go-swagger omitempty on map fields prevents sending empty maps to clear tags.
 # See https://github.com/go-swagger/go-swagger/issues/1381
 sed -i -- 's/Tags map\[string\]string `json:"tags,omitempty"`/Tags map[string]string `json:"tags"`/g' \

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/pipeline_upload_model"
 )
 
@@ -46,37 +47,37 @@ func NewUploadPipelineVersionOK() *UploadPipelineVersionOK {
 
 // UploadPipelineVersionOK describes a response with status code 200, with default header values.
 //
-// UploadPipelineVersionOK upload pipeline version o k
+// UploadPipelineVersionOK upload pipeline version OK
 type UploadPipelineVersionOK struct {
 	Payload *pipeline_upload_model.V2beta1PipelineVersion
 }
 
-// IsSuccess returns true when this upload pipeline version o k response has a 2xx status code
+// IsSuccess returns true when this upload pipeline version OK response has a 2xx status code
 func (o *UploadPipelineVersionOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this upload pipeline version o k response has a 3xx status code
+// IsRedirect returns true when this upload pipeline version OK response has a 3xx status code
 func (o *UploadPipelineVersionOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this upload pipeline version o k response has a 4xx status code
+// IsClientError returns true when this upload pipeline version OK response has a 4xx status code
 func (o *UploadPipelineVersionOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this upload pipeline version o k response has a 5xx status code
+// IsServerError returns true when this upload pipeline version OK response has a 5xx status code
 func (o *UploadPipelineVersionOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this upload pipeline version o k response a status code equal to that given
+// IsCode returns true when this upload pipeline version OK response a status code equal to that given
 func (o *UploadPipelineVersionOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the upload pipeline version o k response
+// Code gets the status code for the upload pipeline version OK response
 func (o *UploadPipelineVersionOK) Code() int {
 	return 200
 }

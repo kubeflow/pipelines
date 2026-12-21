@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIPipelineSpec api pipeline spec
+// APIPipelineSpec API pipeline spec
 //
 // swagger:model apiPipelineSpec
 type APIPipelineSpec struct {
@@ -41,7 +42,7 @@ type APIPipelineSpec struct {
 	WorkflowManifest string `json:"workflow_manifest,omitempty"`
 }
 
-// Validate validates this api pipeline spec
+// Validate validates this API pipeline spec
 func (m *APIPipelineSpec) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -65,8 +66,8 @@ func (m *APIPipelineSpec) validateParameters(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Parameters); i++ {
-		if typeutils.IsZero(m.Parameters[i]) { // not required
-			continue
+		if m.Parameters[i] == nil {
+			return validate.Required("parameters"+"."+strconv.Itoa(i), "body", m.Parameters[i])
 		}
 
 		if m.Parameters[i] != nil {
@@ -112,7 +113,7 @@ func (m *APIPipelineSpec) validateRuntimeConfig(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api pipeline spec based on the context it is used
+// ContextValidate validate this API pipeline spec based on the context it is used
 func (m *APIPipelineSpec) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -137,7 +138,7 @@ func (m *APIPipelineSpec) contextValidateParameters(ctx context.Context, formats
 		if m.Parameters[i] != nil {
 
 			if typeutils.IsZero(m.Parameters[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Parameters[i].ContextValidate(ctx, formats); err != nil {

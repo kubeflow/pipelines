@@ -55,46 +55,46 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// ExperimentServiceArchiveExperiment archives an experiment and the experiment s runs and recurring runs.
+	// ExperimentServiceArchiveExperiment archives an experiment and the experiments runs and recurring runs dot.
 	ExperimentServiceArchiveExperiment(params *ExperimentServiceArchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceArchiveExperimentOK, error)
 
-	// ExperimentServiceArchiveExperimentContext archives an experiment and the experiment s runs and recurring runs.
+	// ExperimentServiceArchiveExperimentContext archives an experiment and the experiments runs and recurring runs dot.
 	ExperimentServiceArchiveExperimentContext(ctx context.Context, params *ExperimentServiceArchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceArchiveExperimentOK, error)
 
-	// ExperimentServiceCreateExperiment creates a new experiment.
+	// ExperimentServiceCreateExperiment creates a new experiment dot.
 	ExperimentServiceCreateExperiment(params *ExperimentServiceCreateExperimentParams, opts ...ClientOption) (*ExperimentServiceCreateExperimentOK, error)
 
-	// ExperimentServiceCreateExperimentContext creates a new experiment.
+	// ExperimentServiceCreateExperimentContext creates a new experiment dot.
 	ExperimentServiceCreateExperimentContext(ctx context.Context, params *ExperimentServiceCreateExperimentParams, opts ...ClientOption) (*ExperimentServiceCreateExperimentOK, error)
 
-	// ExperimentServiceDeleteExperiment deletes an experiment without deleting the experiment s runs and recurring runs to avoid unexpected behaviors delete an experiment s runs and recurring runs before deleting the experiment.
+	// ExperimentServiceDeleteExperiment deletes an experiment without deleting the experiments runs and recurring runs to avoid unexpected behaviors delete an experiments runs and recurring runs before deleting the experiment dot.
 	ExperimentServiceDeleteExperiment(params *ExperimentServiceDeleteExperimentParams, opts ...ClientOption) (*ExperimentServiceDeleteExperimentOK, error)
 
-	// ExperimentServiceDeleteExperimentContext deletes an experiment without deleting the experiment s runs and recurring runs to avoid unexpected behaviors delete an experiment s runs and recurring runs before deleting the experiment.
+	// ExperimentServiceDeleteExperimentContext deletes an experiment without deleting the experiments runs and recurring runs to avoid unexpected behaviors delete an experiments runs and recurring runs before deleting the experiment dot.
 	ExperimentServiceDeleteExperimentContext(ctx context.Context, params *ExperimentServiceDeleteExperimentParams, opts ...ClientOption) (*ExperimentServiceDeleteExperimentOK, error)
 
-	// ExperimentServiceGetExperiment finds a specific experiment by ID.
+	// ExperimentServiceGetExperiment finds a specific experiment by ID dot.
 	ExperimentServiceGetExperiment(params *ExperimentServiceGetExperimentParams, opts ...ClientOption) (*ExperimentServiceGetExperimentOK, error)
 
-	// ExperimentServiceGetExperimentContext finds a specific experiment by ID.
+	// ExperimentServiceGetExperimentContext finds a specific experiment by ID dot.
 	ExperimentServiceGetExperimentContext(ctx context.Context, params *ExperimentServiceGetExperimentParams, opts ...ClientOption) (*ExperimentServiceGetExperimentOK, error)
 
-	// ExperimentServiceListExperiments finds all experiments supports pagination and sorting on certain fields.
+	// ExperimentServiceListExperiments finds all experiments supports pagination and sorting on certain fields dot.
 	ExperimentServiceListExperiments(params *ExperimentServiceListExperimentsParams, opts ...ClientOption) (*ExperimentServiceListExperimentsOK, error)
 
-	// ExperimentServiceListExperimentsContext finds all experiments supports pagination and sorting on certain fields.
+	// ExperimentServiceListExperimentsContext finds all experiments supports pagination and sorting on certain fields dot.
 	ExperimentServiceListExperimentsContext(ctx context.Context, params *ExperimentServiceListExperimentsParams, opts ...ClientOption) (*ExperimentServiceListExperimentsOK, error)
 
-	// ExperimentServiceUnarchiveExperiment restores an archived experiment the experiment s archived runs and recurring runs will stay archived.
+	// ExperimentServiceUnarchiveExperiment restores an archived experiment the experiments archived runs and recurring runs will stay archived dot.
 	ExperimentServiceUnarchiveExperiment(params *ExperimentServiceUnarchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceUnarchiveExperimentOK, error)
 
-	// ExperimentServiceUnarchiveExperimentContext restores an archived experiment the experiment s archived runs and recurring runs will stay archived.
+	// ExperimentServiceUnarchiveExperimentContext restores an archived experiment the experiments archived runs and recurring runs will stay archived dot.
 	ExperimentServiceUnarchiveExperimentContext(ctx context.Context, params *ExperimentServiceUnarchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceUnarchiveExperimentOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// ExperimentServiceArchiveExperiment archives an experiment and the experiment s runs and recurring runs.
+// ExperimentServiceArchiveExperiment archives an experiment and the experiments runs and recurring runs dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -111,7 +111,7 @@ func (a *Client) ExperimentServiceArchiveExperiment(params *ExperimentServiceArc
 	return a.ExperimentServiceArchiveExperimentContext(ctx, params, opts...)
 }
 
-// ExperimentServiceArchiveExperimentContext archives an experiment and the experiment s runs and recurring runs.
+// ExperimentServiceArchiveExperimentContext archives an experiment and the experiments runs and recurring runs dot.
 //
 // Do not use the deprecated [ExperimentServiceArchiveExperimentParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceArchiveExperimentContext(ctx context.Context, params *ExperimentServiceArchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceArchiveExperimentOK, error) {
@@ -155,7 +155,7 @@ func (a *Client) ExperimentServiceArchiveExperimentContext(ctx context.Context, 
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ExperimentServiceCreateExperiment creates a new experiment.
+// ExperimentServiceCreateExperiment creates a new experiment dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -172,7 +172,7 @@ func (a *Client) ExperimentServiceCreateExperiment(params *ExperimentServiceCrea
 	return a.ExperimentServiceCreateExperimentContext(ctx, params, opts...)
 }
 
-// ExperimentServiceCreateExperimentContext creates a new experiment.
+// ExperimentServiceCreateExperimentContext creates a new experiment dot.
 //
 // Do not use the deprecated [ExperimentServiceCreateExperimentParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceCreateExperimentContext(ctx context.Context, params *ExperimentServiceCreateExperimentParams, opts ...ClientOption) (*ExperimentServiceCreateExperimentOK, error) {
@@ -216,7 +216,7 @@ func (a *Client) ExperimentServiceCreateExperimentContext(ctx context.Context, p
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ExperimentServiceDeleteExperiment deletes an experiment without deleting the experiment s runs and recurring runs to avoid unexpected behaviors delete an experiment s runs and recurring runs before deleting the experiment.
+// ExperimentServiceDeleteExperiment deletes an experiment without deleting the experiments runs and recurring runs to avoid unexpected behaviors delete an experiments runs and recurring runs before deleting the experiment dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -233,7 +233,7 @@ func (a *Client) ExperimentServiceDeleteExperiment(params *ExperimentServiceDele
 	return a.ExperimentServiceDeleteExperimentContext(ctx, params, opts...)
 }
 
-// ExperimentServiceDeleteExperimentContext deletes an experiment without deleting the experiment s runs and recurring runs to avoid unexpected behaviors delete an experiment s runs and recurring runs before deleting the experiment.
+// ExperimentServiceDeleteExperimentContext deletes an experiment without deleting the experiments runs and recurring runs to avoid unexpected behaviors delete an experiments runs and recurring runs before deleting the experiment dot.
 //
 // Do not use the deprecated [ExperimentServiceDeleteExperimentParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceDeleteExperimentContext(ctx context.Context, params *ExperimentServiceDeleteExperimentParams, opts ...ClientOption) (*ExperimentServiceDeleteExperimentOK, error) {
@@ -277,7 +277,7 @@ func (a *Client) ExperimentServiceDeleteExperimentContext(ctx context.Context, p
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ExperimentServiceGetExperiment finds a specific experiment by ID.
+// ExperimentServiceGetExperiment finds a specific experiment by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -294,7 +294,7 @@ func (a *Client) ExperimentServiceGetExperiment(params *ExperimentServiceGetExpe
 	return a.ExperimentServiceGetExperimentContext(ctx, params, opts...)
 }
 
-// ExperimentServiceGetExperimentContext finds a specific experiment by ID.
+// ExperimentServiceGetExperimentContext finds a specific experiment by ID dot.
 //
 // Do not use the deprecated [ExperimentServiceGetExperimentParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceGetExperimentContext(ctx context.Context, params *ExperimentServiceGetExperimentParams, opts ...ClientOption) (*ExperimentServiceGetExperimentOK, error) {
@@ -338,7 +338,7 @@ func (a *Client) ExperimentServiceGetExperimentContext(ctx context.Context, para
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ExperimentServiceListExperiments finds all experiments supports pagination and sorting on certain fields.
+// ExperimentServiceListExperiments finds all experiments supports pagination and sorting on certain fields dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -355,7 +355,7 @@ func (a *Client) ExperimentServiceListExperiments(params *ExperimentServiceListE
 	return a.ExperimentServiceListExperimentsContext(ctx, params, opts...)
 }
 
-// ExperimentServiceListExperimentsContext finds all experiments supports pagination and sorting on certain fields.
+// ExperimentServiceListExperimentsContext finds all experiments supports pagination and sorting on certain fields dot.
 //
 // Do not use the deprecated [ExperimentServiceListExperimentsParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceListExperimentsContext(ctx context.Context, params *ExperimentServiceListExperimentsParams, opts ...ClientOption) (*ExperimentServiceListExperimentsOK, error) {
@@ -399,7 +399,7 @@ func (a *Client) ExperimentServiceListExperimentsContext(ctx context.Context, pa
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ExperimentServiceUnarchiveExperiment restores an archived experiment the experiment s archived runs and recurring runs will stay archived.
+// ExperimentServiceUnarchiveExperiment restores an archived experiment the experiments archived runs and recurring runs will stay archived dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -416,7 +416,7 @@ func (a *Client) ExperimentServiceUnarchiveExperiment(params *ExperimentServiceU
 	return a.ExperimentServiceUnarchiveExperimentContext(ctx, params, opts...)
 }
 
-// ExperimentServiceUnarchiveExperimentContext restores an archived experiment the experiment s archived runs and recurring runs will stay archived.
+// ExperimentServiceUnarchiveExperimentContext restores an archived experiment the experiments archived runs and recurring runs will stay archived dot.
 //
 // Do not use the deprecated [ExperimentServiceUnarchiveExperimentParams.Context] with this method: it would be ignored.
 func (a *Client) ExperimentServiceUnarchiveExperimentContext(ctx context.Context, params *ExperimentServiceUnarchiveExperimentParams, opts ...ClientOption) (*ExperimentServiceUnarchiveExperimentOK, error) {

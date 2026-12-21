@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIListPipelineVersionsResponse api list pipeline versions response
+// APIListPipelineVersionsResponse API list pipeline versions response
 //
 // swagger:model apiListPipelineVersionsResponse
 type APIListPipelineVersionsResponse struct {
@@ -28,7 +29,7 @@ type APIListPipelineVersionsResponse struct {
 	Versions []*APIPipelineVersion `json:"versions"`
 }
 
-// Validate validates this api list pipeline versions response
+// Validate validates this API list pipeline versions response
 func (m *APIListPipelineVersionsResponse) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -48,8 +49,8 @@ func (m *APIListPipelineVersionsResponse) validateVersions(formats strfmt.Regist
 	}
 
 	for i := 0; i < len(m.Versions); i++ {
-		if typeutils.IsZero(m.Versions[i]) { // not required
-			continue
+		if m.Versions[i] == nil {
+			return validate.Required("versions"+"."+strconv.Itoa(i), "body", m.Versions[i])
 		}
 
 		if m.Versions[i] != nil {
@@ -72,7 +73,7 @@ func (m *APIListPipelineVersionsResponse) validateVersions(formats strfmt.Regist
 	return nil
 }
 
-// ContextValidate validate this api list pipeline versions response based on the context it is used
+// ContextValidate validate this API list pipeline versions response based on the context it is used
 func (m *APIListPipelineVersionsResponse) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -93,7 +94,7 @@ func (m *APIListPipelineVersionsResponse) contextValidateVersions(ctx context.Co
 		if m.Versions[i] != nil {
 
 			if typeutils.IsZero(m.Versions[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Versions[i].ContextValidate(ctx, formats); err != nil {

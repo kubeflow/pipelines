@@ -135,7 +135,7 @@ func (o *RunServiceTerminateRunParams) WithExperimentID(experimentID *string) *R
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service terminate run params.
+// SetExperimentID adds the experimentID to the run service terminate run params.
 func (o *RunServiceTerminateRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
@@ -146,7 +146,7 @@ func (o *RunServiceTerminateRunParams) WithRunID(runID string) *RunServiceTermin
 	return o
 }
 
-// SetRunID adds the runId to the run service terminate run params.
+// SetRunID adds the runID to the run service terminate run params.
 func (o *RunServiceTerminateRunParams) SetRunID(runID string) {
 	o.RunID = runID
 }

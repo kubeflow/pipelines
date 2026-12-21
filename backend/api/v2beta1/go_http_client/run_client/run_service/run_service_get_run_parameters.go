@@ -135,7 +135,7 @@ func (o *RunServiceGetRunParams) WithExperimentID(experimentID *string) *RunServ
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service get run params.
+// SetExperimentID adds the experimentID to the run service get run params.
 func (o *RunServiceGetRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
@@ -146,7 +146,7 @@ func (o *RunServiceGetRunParams) WithRunID(runID string) *RunServiceGetRunParams
 	return o
 }
 
-// SetRunID adds the runId to the run service get run params.
+// SetRunID adds the runID to the run service get run params.
 func (o *RunServiceGetRunParams) SetRunID(runID string) {
 	o.RunID = runID
 }

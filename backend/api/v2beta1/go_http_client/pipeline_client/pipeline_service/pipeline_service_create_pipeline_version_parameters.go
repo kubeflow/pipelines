@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/runtime"
 	cr "github.com/go-openapi/runtime/client"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/pipeline_model"
 )
 
@@ -136,7 +137,7 @@ func (o *PipelineServiceCreatePipelineVersionParams) WithPipelineID(pipelineID s
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service create pipeline version params.
+// SetPipelineID adds the pipelineID to the pipeline service create pipeline version params.
 func (o *PipelineServiceCreatePipelineVersionParams) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }

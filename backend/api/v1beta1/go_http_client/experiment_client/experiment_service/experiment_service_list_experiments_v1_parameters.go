@@ -210,7 +210,7 @@ func (o *ExperimentServiceListExperimentsV1Params) WithResourceReferenceKeyID(re
 	return o
 }
 
-// SetResourceReferenceKeyID adds the resourceReferenceKeyId to the experiment service list experiments v1 params.
+// SetResourceReferenceKeyID adds the resourceReferenceKeyID to the experiment service list experiments v1 params.
 func (o *ExperimentServiceListExperimentsV1Params) SetResourceReferenceKeyID(resourceReferenceKeyID *string) {
 	o.ResourceReferenceKeyID = resourceReferenceKeyID
 }

@@ -132,8 +132,8 @@ func (m *V2beta1PipelineTaskDetail) validateChildTasks(formats strfmt.Registry) 
 	}
 
 	for i := 0; i < len(m.ChildTasks); i++ {
-		if typeutils.IsZero(m.ChildTasks[i]) { // not required
-			continue
+		if m.ChildTasks[i] == nil {
+			return validate.Required("child_tasks"+"."+strconv.Itoa(i), "body", m.ChildTasks[i])
 		}
 
 		if m.ChildTasks[i] != nil {
@@ -327,8 +327,8 @@ func (m *V2beta1PipelineTaskDetail) validateStateHistory(formats strfmt.Registry
 	}
 
 	for i := 0; i < len(m.StateHistory); i++ {
-		if typeutils.IsZero(m.StateHistory[i]) { // not required
-			continue
+		if m.StateHistory[i] == nil {
+			return validate.Required("state_history"+"."+strconv.Itoa(i), "body", m.StateHistory[i])
 		}
 
 		if m.StateHistory[i] != nil {
@@ -396,7 +396,7 @@ func (m *V2beta1PipelineTaskDetail) contextValidateChildTasks(ctx context.Contex
 		if m.ChildTasks[i] != nil {
 
 			if typeutils.IsZero(m.ChildTasks[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.ChildTasks[i].ContextValidate(ctx, formats); err != nil {
@@ -530,7 +530,7 @@ func (m *V2beta1PipelineTaskDetail) contextValidateStateHistory(ctx context.Cont
 		if m.StateHistory[i] != nil {
 
 			if typeutils.IsZero(m.StateHistory[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.StateHistory[i].ContextValidate(ctx, formats); err != nil {

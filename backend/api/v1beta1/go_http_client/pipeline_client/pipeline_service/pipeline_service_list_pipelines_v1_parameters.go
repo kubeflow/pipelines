@@ -210,7 +210,7 @@ func (o *PipelineServiceListPipelinesV1Params) WithResourceReferenceKeyID(resour
 	return o
 }
 
-// SetResourceReferenceKeyID adds the resourceReferenceKeyId to the pipeline service list pipelines v1 params.
+// SetResourceReferenceKeyID adds the resourceReferenceKeyID to the pipeline service list pipelines v1 params.
 func (o *PipelineServiceListPipelinesV1Params) SetResourceReferenceKeyID(resourceReferenceKeyID *string) {
 	o.ResourceReferenceKeyID = resourceReferenceKeyID
 }

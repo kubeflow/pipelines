@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/recurring_run_model"
 )
 
@@ -51,32 +52,32 @@ type RecurringRunServiceGetRecurringRunOK struct {
 	Payload *recurring_run_model.V2beta1RecurringRun
 }
 
-// IsSuccess returns true when this recurring run service get recurring run o k response has a 2xx status code
+// IsSuccess returns true when this recurring run service get recurring run OK response has a 2xx status code
 func (o *RecurringRunServiceGetRecurringRunOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this recurring run service get recurring run o k response has a 3xx status code
+// IsRedirect returns true when this recurring run service get recurring run OK response has a 3xx status code
 func (o *RecurringRunServiceGetRecurringRunOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this recurring run service get recurring run o k response has a 4xx status code
+// IsClientError returns true when this recurring run service get recurring run OK response has a 4xx status code
 func (o *RecurringRunServiceGetRecurringRunOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this recurring run service get recurring run o k response has a 5xx status code
+// IsServerError returns true when this recurring run service get recurring run OK response has a 5xx status code
 func (o *RecurringRunServiceGetRecurringRunOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this recurring run service get recurring run o k response a status code equal to that given
+// IsCode returns true when this recurring run service get recurring run OK response a status code equal to that given
 func (o *RecurringRunServiceGetRecurringRunOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the recurring run service get recurring run o k response
+// Code gets the status code for the recurring run service get recurring run OK response
 func (o *RecurringRunServiceGetRecurringRunOK) Code() int {
 	return 200
 }
