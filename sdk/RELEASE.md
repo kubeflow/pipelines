@@ -190,6 +190,11 @@
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
 
+* A `dsl.OneOf` whose only consumer is a `dsl.If`/`dsl.Elif` condition or the
+  items of a `dsl.ParallelFor` now compiles to a valid pipeline. Previously the
+  condition-branches group did not declare the selected output, and the run
+  failed at the consumer with `parameter with producer key ... not found`.
+
 # 2.18.0
 
 ## Features

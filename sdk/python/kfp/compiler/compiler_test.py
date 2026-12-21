@@ -8958,6 +8958,84 @@ class TestDslOneOf(unittest.TestCase):
             'pipelinechannel--condition-branches-1-pipelinechannel--condition-branches-1-oneof-1',
         )
 
+    def assert_oneof_surfaced_for(self, pipeline, consumer: str):
+        spec = pipeline.pipeline_spec
+        component = spec.components['comp-condition-branches-1']
+        self.assertIn(
+            'pipelinechannel--condition-branches-1-oneof-1',
+            component.output_definitions.parameters,
+        )
+        parameter_selectors = component.dag.outputs.parameters[
+            'pipelinechannel--condition-branches-1-oneof-1'
+        ].value_from_oneof.parameter_selectors
+        self.assertEqual(
+            [s.producer_subtask for s in parameter_selectors],
+            ['condition-2', 'condition-3'],
+        )
+        self.assertEqual(
+            spec.root.dag.tasks[consumer]
+            .inputs.parameters[
+                'pipelinechannel--condition-branches-1-pipelinechannel--condition-branches-1-oneof-1'
+            ]
+            .task_output_parameter,
+            pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec.TaskOutputParameterSpec(
+                producer_task='condition-branches-1',
+                output_parameter_key='pipelinechannel--condition-branches-1-oneof-1',
+            ),
+        )
+
+    def test_consumed_only_by_if_condition(self):
+        @dsl.pipeline
+        def roll_die_pipeline():
+            flip_coin_task = flip_coin()
+            with dsl.If(flip_coin_task.output == 'heads'):
+                t1 = print_and_return(text='Got heads!')
+            with dsl.Else():
+                t2 = print_and_return(text='Got tails!')
+            x = dsl.OneOf(t1.output, t2.output)
+
+            with dsl.If(x == 'Got heads!'):
+                print_and_return(text='heads again')
+
+        self.assert_oneof_surfaced_for(roll_die_pipeline, 'condition-4')
+
+    def test_consumed_only_by_elif_condition(self):
+        @dsl.pipeline
+        def roll_die_pipeline(mode: str = 'a'):
+            flip_coin_task = flip_coin()
+            with dsl.If(flip_coin_task.output == 'heads'):
+                t1 = print_and_return(text='Got heads!')
+            with dsl.Else():
+                t2 = print_and_return(text='Got tails!')
+            x = dsl.OneOf(t1.output, t2.output)
+
+            with dsl.If(mode == 'z'):
+                print_and_return(text='z')
+            with dsl.Elif(x == 'Got heads!'):
+                print_and_return(text='heads again')
+
+        self.assert_oneof_surfaced_for(
+            roll_die_pipeline, 'condition-branches-4'
+        )
+
+    def test_consumed_only_as_parallel_for_items(self):
+        @dsl.component
+        def make_list(n: int) -> List[int]:
+            return list(range(n))
+
+        @dsl.pipeline
+        def roll_die_pipeline():
+            flip_coin_task = flip_coin()
+            with dsl.If(flip_coin_task.output == 'heads'):
+                t1 = make_list(n=2)
+            with dsl.Else():
+                t2 = make_list(n=3)
+
+            with dsl.ParallelFor(dsl.OneOf(t1.output, t2.output)):
+                print_and_return(text='item')
+
+        self.assert_oneof_surfaced_for(roll_die_pipeline, 'for-loop-4')
+
     def test_oneof_in_fstring(self):
         with self.assertRaisesRegex(
             NotImplementedError,
