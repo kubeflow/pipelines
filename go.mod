@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/argoproj/argo-workflows/v4 v4.1.7
+	github.com/argoproj/argo-workflows/v4 v4.1.8
 	github.com/aws/aws-sdk-go-v2 v1.51.0
 	github.com/aws/aws-sdk-go-v2/config v1.34.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.1
@@ -62,7 +62,7 @@ require (
 	// The tags are misleading, they are actual releases:
 	// https://pkg.go.dev/google.golang.org/genproto/googleapis/api?tab=versions
 	// https://pkg.go.dev/google.golang.org/genproto/googleapis/rpc?tab=versions
-	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb
+	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
 	google.golang.org/grpc v1.86.0
 	// These runtime protoc-gen-go-grpc & protobuf versions should be identical to the package versions
@@ -79,7 +79,7 @@ require (
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
 	k8s.io/code-generator v0.37.4
-	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
+	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/yaml v1.6.0
 )
@@ -155,12 +155,12 @@ require (
 	github.com/go-openapi/loads v0.26.1 // indirect
 	github.com/go-openapi/runtime/server-middleware v0.34.1 // indirect
 	github.com/go-openapi/spec v1.0.4 // indirect
-	github.com/go-openapi/swag v0.27.1 // indirect
-	github.com/go-openapi/swag/cmdutils v0.27.1 // indirect
+	github.com/go-openapi/swag v0.30.1 // indirect
+	github.com/go-openapi/swag/cmdutils v0.30.1 // indirect
 	github.com/go-openapi/swag/fileutils v0.30.1 // indirect
 	github.com/go-openapi/swag/loading v0.30.1 // indirect
 	github.com/go-openapi/swag/mangling v0.30.1 // indirect
-	github.com/go-openapi/swag/netutils v0.27.1 // indirect
+	github.com/go-openapi/swag/netutils v0.30.1 // indirect
 	github.com/go-openapi/swag/pools v0.30.1 // indirect
 	github.com/go-openapi/swag/yamlutils v0.30.1 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
@@ -286,7 +286,7 @@ require (
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
 	k8s.io/streaming v0.37.4 // indirect
-	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
+	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )

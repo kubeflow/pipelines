@@ -5,11 +5,11 @@
 # Only a first install in a disposable Actions cluster can opt into recovery.
 # In particular, never renew this permission when the deploy action retries.
 new_ci_mysql_context() {
-  local context claim
+  local namespace=${1:-kubeflow} context claim
   [[ ${GITHUB_ACTIONS:-} == true ]] || return 1
   context=$(kubectl config current-context) || return 1
   [[ $context == kind-kfp || $context == kind-kfp-mlmd-upgrade ]] || return 1
-  claim=$(kubectl --context "$context" -n kubeflow get pvc mysql-pv-claim \
+  claim=$(kubectl --context "$context" -n "$namespace" get pvc mysql-pv-claim \
     --ignore-not-found --request-timeout=10s -o name) || return 1
   [[ -z $claim ]] || return 1
   echo "$context"
@@ -19,8 +19,8 @@ new_ci_mysql_context() {
 # Keep the original files. Recreate the Pod with a fresh subdirectory on
 # the same claim, only on the exact unmodified fixture we inspected.
 retry_ci_mysql_init() {
-  local context=$1 patch
-  local kube=(kubectl --context "$context" -n kubeflow)
+  local context=$1 namespace=$2 patch
+  local kube=(kubectl --context "$context" -n "$namespace")
   patch=$("${kube[@]}" get deployment mysql -o json --request-timeout=10s | jq -er '
     .spec.template.spec as $pod |
     select(.metadata.uid and .metadata.generation and .spec.strategy.type == "Recreate" and
@@ -81,7 +81,7 @@ wait_for_mysql_tcp() {
       current=$("${logs[@]}" 2>/dev/null) || current=""
       reported=$(mysql_abort_codes "$reported" "$previous" "$current")
       if [[ $retry_allowed == yes ]] && [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
-        retry_ci_mysql_init "$bootstrap" || return 1
+        retry_ci_mysql_init "$bootstrap" "$namespace" || return 1
         retry_allowed=no
         reported=" "
         if ! kubectl --context "$bootstrap" -n "$namespace" rollout status deployment/mysql --timeout=120s; then

@@ -190,7 +190,7 @@ func (o *PipelineServiceListPipelineVersionsParams) WithPipelineID(pipelineID st
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service list pipeline versions params.
+// SetPipelineID adds the pipelineID to the pipeline service list pipeline versions params.
 func (o *PipelineServiceListPipelineVersionsParams) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }
