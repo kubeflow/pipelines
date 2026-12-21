@@ -166,10 +166,22 @@ class UpgradeWorkflowTest(unittest.TestCase):
         self.assertNotIn('continue-on-error', preload)
         mocks = """
 sleep() { :; }
-docker() { echo "docker $*" >&2; [[ "$FAIL" != pull ]]; }
-kind() { echo "kind $*" >&2; [[ "$FAIL" != load ]]; }
+docker() {
+  echo "docker $*" >&2
+  case "$1" in
+    inspect) echo node-image ;;
+    image) echo linux/arm64 ;;
+    pull) [[ "$FAIL" != pull ]] ;;
+    save) [[ "$FAIL" != save ]] && echo mysql:8.4 > "${@: -1}" ;;
+  esac
+}
+kind() {
+  echo "kind $*" >&2
+  if [[ "$1" == get ]]; then echo test-upgrade-control-plane; return; fi
+  [[ "$2" == image-archive && "$FAIL" != load ]] && grep -qx mysql:8.4 "${@: -1}"
+}
 """
-        for failure in ('', 'pull', 'load'):
+        for failure in ('', 'pull', 'save', 'load'):
             with self.subTest(failure=failure):
                 result = subprocess.run(
                     ['bash', '-eo', 'pipefail', '-c', mocks + preload['run']],
@@ -187,9 +199,16 @@ kind() { echo "kind $*" >&2; [[ "$FAIL" != load ]]; }
                     result.returncode == 0, not failure, result.stderr
                 )
                 output = result.stdout + result.stderr
-                self.assertIn('docker pull mysql:8.4', output)
-                load = 'kind load docker-image --name test-upgrade mysql:8.4'
-                if failure == 'pull':
+                self.assertIn(
+                    'docker pull --platform=linux/arm64 mysql:8.4', output
+                )
+                if failure != 'pull':
+                    self.assertIn(
+                        'docker save --platform=linux/arm64 mysql:8.4 -o ',
+                        output,
+                    )
+                load = 'kind load image-archive --name test-upgrade '
+                if failure in ('pull', 'save'):
                     self.assertNotIn('kind load', output)
                 elif failure == 'load':
                     self.assertGreater(output.count(load), 1)
