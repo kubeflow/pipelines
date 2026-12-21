@@ -1135,15 +1135,26 @@ and build the SDK tag on Read the Docs. Sync checks that the exact
 200 without redirecting before promoting the stable and latest aliases.
 
 Sync inserts the tagged section below `## Unreleased` in `CHANGELOG.md`.
-It removes already published paragraphs and list items from the same headings
+It removes published top-level paragraphs and list items from matching headings
 under `Unreleased`, keeping new or edited guidance, including changes to link
-destinations. Sync resolves reference links against the whole tagged changelog
+destinations. Review standalone fenced code blocks and block quotes manually.
+Sync keeps these blocks even if it removes the paragraph introducing them.
+
+Sync resolves reference links against the whole tagged changelog
 and writes them inline to avoid label collisions. Relative Markdown links in
-the imported section point to files at the release tag. Earlier history and
+the imported section point to files at the release tag. Images use the raw
+file so they render in the release notes. Earlier history and
 any existing section for that version stay untouched. Start or resume sync
 with a clean working tree. Before creating the sync branch or generating files,
 kfpr validates the tagged changelog and refuses to downgrade the development
 version or, for combined releases, the SDK version or stable/latest docs.
+These comparisons require numeric `X.Y.Z` versions. A prerelease such as
+`3.0.0a1` stops sync with `Cannot compare`. There is no override. Review the
+development branch version before retrying.
+
+For combined releases, reconcile `sdk/RELEASE.md` separately against the SDK
+tag. Sync updates the SDK version and documentation menu but leaves that file
+unchanged. Preserve notes for changes that have not shipped.
 
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published

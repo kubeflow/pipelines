@@ -279,12 +279,13 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
             '[guide name]: docs/guide.md\n'
         )
         base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        raw = 'https://github.com/kubeflow/pipelines/raw/2.2.0/'
         result = steps.sync_entry(original, tagged, '2.2.0')
         self.assertEqual(
             result,
             '## Unreleased\n\n## 2.2.0\n\n'
             f'> Read [guide\n> name](<{base}docs/guide.md>).\n\n'
-            f'- > See ![diagram](<{base}docs/guide.md>) and [more]({base}more.md).\n\n'
+            f'- > See ![diagram](<{raw}docs/guide.md>) and [more]({base}more.md).\n\n'
             + history,
         )
 
@@ -306,6 +307,39 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
                     f'## 2.2.0{newline}{newline}Read [a]({base}a.md).\u2028Keep this guidance.'
                     f'{newline}{newline}See [b]({base}b.md).\n\n## 2.1.0\n',
                 )
+
+    def test_sync_drops_heading_with_only_reference_definitions(self) -> None:
+        from markdown_it import MarkdownIt
+
+        shipped = (
+            '### Fixes\n\n- Shipped [guide].\n\n[guide]: docs/guide.md\n\n'
+        )
+        history = '## 2.1.0\n\nSee [guide].\n'
+        original = '## Unreleased\n\n' + shipped + history
+        tagged = '## 2.2.0\n\n' + shipped
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(result.count('### Fixes'), 1)
+        self.assertTrue(result.endswith(history))
+        self.assertIn(
+            'href="docs/guide.md"', MarkdownIt('commonmark').render(result)
+        )
+        self.assertEqual(steps.sync_entry(result, tagged, '2.2.0'), result)
+
+    def test_sync_pins_images_to_raw_content(self) -> None:
+        from markdown_it import MarkdownIt
+
+        tagged = (
+            '## 2.2.0\n\n[Guide](./docs/guide.md)\n\n'
+            '![Before](./docs/before.png) ![After][diagram]\n\n'
+            '[diagram]: docs/after.png "Result"\n'
+        )
+        result = steps.sync_entry('## Unreleased\n', tagged, '2.2.0')
+        rendered = MarkdownIt('commonmark').render(result)
+        base = 'https://github.com/kubeflow/pipelines'
+        self.assertIn(f'href="{base}/blob/2.2.0/docs/guide.md"', rendered)
+        self.assertIn(f'src="{base}/raw/2.2.0/docs/before.png"', rendered)
+        self.assertIn(f'src="{base}/raw/2.2.0/docs/after.png"', rendered)
+        self.assertIn('title="Result"', rendered)
 
     def test_sync_keeps_shared_definition_from_pruned_list_item(self) -> None:
         from markdown_it import MarkdownIt

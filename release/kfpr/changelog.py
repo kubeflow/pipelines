@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def _markdown_lines(text: str) -> list[str]:
-    """Match MarkdownIt's LF, CR and CRLF boundaries without changing the text."""
+    """Split at LF, CR or CRLF, preserving the original line endings."""
     return StringIO(text, newline='').readlines()
 
 
@@ -86,9 +86,10 @@ def _remaining_notes(
         remaining[start:end] = [''] * (end - start)
 
     # Remove only headings emptied by the sync. Process children before parents.
+    parser = MarkdownIt('commonmark')
     headings = [
         token
-        for token in MarkdownIt('commonmark').parse(''.join(lines))
+        for token in parser.parse(''.join(lines))
         if token.type == 'heading_open' and token.level == 0
     ]
     for heading in reversed(headings):
@@ -102,7 +103,9 @@ def _remaining_notes(
             len(lines),
         )
         body = remaining[end:stop]
-        if '' in body and not ''.join(body).strip():
+        # Definitions render no content. _shared_definitions restores any
+        # that surviving notes or history still reference.
+        if '' in body and not parser.parse(''.join(body)):
             remaining[start:stop] = [''] * (stop - start)
     return remaining
 
@@ -156,7 +159,6 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
     from markdown_it import MarkdownIt
     from markdown_it.rules_inline import image, link
 
-    base = f'https://github.com/{REPO}/blob/{version}/'
     parser = MarkdownIt(
         'commonmark', {'inline_definitions': True, 'store_labels': True}
     )
@@ -184,6 +186,8 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
         label_end = (
             state.md.helpers.parseLinkLabel(state, start + int(is_image)) + 1
         )
+        view = 'raw' if is_image else 'blob'
+        base = f'https://github.com/{REPO}/{view}/{version}/'
         if token.meta.get('label'):
             if relative:
                 href = base + href.removeprefix('./')
