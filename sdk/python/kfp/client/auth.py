@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import stat
-from typing import Any, Callable, Dict, Generator, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterable, Optional, Tuple, Union
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 from webbrowser import open_new_tab
@@ -38,12 +38,15 @@ OAUTH_TOKEN_URI = 'https://www.googleapis.com/oauth2/v4/token'
 LOCAL_KFP_CREDENTIAL = os.path.expanduser('~/.config/kfp/credentials.json')
 
 
-def _secure_credentials_directory(create: bool) -> bool:
+@contextmanager
+def _secure_credentials_directory(
+    create: bool,) -> Generator[Optional[Union[int, str]], None, None]:
     directory = os.path.dirname(LOCAL_KFP_CREDENTIAL)
     if create:
         os.makedirs(directory, mode=0o700, exist_ok=True)
     elif not os.path.lexists(directory):
-        return False
+        yield None
+        return
 
     if os.name == 'posix':
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -57,12 +60,14 @@ def _secure_credentials_directory(create: bool) -> bool:
                     f'KFP credential directory is not owned by this user: {directory}'
                 )
             os.fchmod(fd, 0o700)
+            yield fd
         finally:
             os.close(fd)
-    elif not stat.S_ISDIR(os.lstat(directory).st_mode):
-        raise PermissionError(
-            f'KFP credential directory is not a directory: {directory}')
-    return True
+    else:
+        if not stat.S_ISDIR(os.lstat(directory).st_mode):
+            raise PermissionError(
+                f'KFP credential directory is not a directory: {directory}')
+        yield directory
 
 
 def _secure_credentials_file(fd: int) -> None:
@@ -77,35 +82,46 @@ def _secure_credentials_file(fd: int) -> None:
 
 
 def _read_local_credentials() -> Dict[str, Any]:
-    if not _secure_credentials_directory(create=False):
-        return {}
-    if os.path.islink(LOCAL_KFP_CREDENTIAL):
-        raise PermissionError(
-            'KFP credential cache must not be a symbolic link')
-    try:
-        fd = os.open(LOCAL_KFP_CREDENTIAL,
-                     os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-    except FileNotFoundError:
-        return {}
-    with os.fdopen(fd, 'r') as file:
-        _secure_credentials_file(file.fileno())
-        return json.load(file)
+    with _secure_credentials_directory(create=False) as directory:
+        if directory is None:
+            return {}
+        if os.path.islink(LOCAL_KFP_CREDENTIAL):
+            raise PermissionError(
+                'KFP credential cache must not be a symbolic link')
+        try:
+            if isinstance(directory, int):
+                fd = os.open(
+                    os.path.basename(LOCAL_KFP_CREDENTIAL),
+                    os.O_RDONLY | os.O_NOFOLLOW,
+                    dir_fd=directory,
+                )
+            else:
+                fd = os.open(LOCAL_KFP_CREDENTIAL, os.O_RDONLY)
+        except FileNotFoundError:
+            return {}
+        with os.fdopen(fd, 'r') as file:
+            _secure_credentials_file(file.fileno())
+            return json.load(file)
 
 
 def _write_local_credentials(credentials: Dict[str, Any]) -> None:
-    _secure_credentials_directory(create=True)
-    if os.path.islink(LOCAL_KFP_CREDENTIAL):
-        raise PermissionError(
-            'KFP credential cache must not be a symbolic link')
-    fd = os.open(
-        LOCAL_KFP_CREDENTIAL,
-        os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0),
-        0o600,
-    )
-    with os.fdopen(fd, 'w') as file:
-        _secure_credentials_file(file.fileno())
-        file.truncate(0)
-        json.dump(credentials, file)
+    with _secure_credentials_directory(create=True) as directory:
+        if os.path.islink(LOCAL_KFP_CREDENTIAL):
+            raise PermissionError(
+                'KFP credential cache must not be a symbolic link')
+        if isinstance(directory, int):
+            fd = os.open(
+                os.path.basename(LOCAL_KFP_CREDENTIAL),
+                os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory,
+            )
+        else:
+            fd = os.open(LOCAL_KFP_CREDENTIAL, os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(fd, 'w') as file:
+            _secure_credentials_file(file.fileno())
+            file.truncate(0)
+            json.dump(credentials, file)
 
 
 def get_gcp_access_token() -> Optional[str]:
