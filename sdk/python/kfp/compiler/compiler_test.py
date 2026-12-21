@@ -5824,6 +5824,46 @@ class TestFanInTaskOutputs(unittest.TestCase):
             def my_pipeline():
                 consume(models=[produce().output])
 
+    def test_nullable_loop_item_types_compile(self):
+
+        @dsl.component
+        def consume(value: str):
+            print(value)
+
+        @dsl.pipeline
+        def input_loop(values: List[Optional[str]]):
+            with dsl.ParallelFor(values) as value:
+                consume(value=value)
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, Optional[str]]]:
+            return [{'label': 'a'}]
+
+        @dsl.pipeline
+        def dict_loop():
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(value=record.label)
+
+        input_loop_parameters = input_loop.pipeline_spec.components[
+            'comp-for-loop-1'
+        ].input_definitions.parameters
+        self.assertEqual(
+            input_loop_parameters[
+                'pipelinechannel--values-loop-item'
+            ].parameter_type,
+            type_utils.STRING,
+        )
+
+        dict_loop_parameters = dict_loop.pipeline_spec.components[
+            'comp-for-loop-1'
+        ].input_definitions.parameters
+        self.assertEqual(
+            dict_loop_parameters[
+                'pipelinechannel--produce-records-Output-loop-item'
+            ].parameter_type,
+            type_utils.STRUCT,
+        )
+
     def test_channel_list_requires_list_typed_destination(self):
 
         @dsl.component

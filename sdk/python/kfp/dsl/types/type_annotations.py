@@ -239,8 +239,16 @@ def maybe_strip_optional_from_annotation(annotation: T) -> T:
 
 
 def maybe_strip_optional_from_annotation_string(annotation: str) -> str:
-    if annotation.startswith('Optional[') and annotation.endswith(']'):
-        return annotation.removeprefix('Optional[').removesuffix(']')
+    for prefix in ('Optional[', 'typing.Optional['):
+        if annotation.startswith(prefix) and annotation.endswith(']'):
+            return annotation[len(prefix):-1]
+    match = re.fullmatch(
+        r'(?:(?P<type>.+?)\s*\|\s*None|None\s*\|\s*(?P<other>.+))',
+        annotation,
+        re.DOTALL,
+    )
+    if match:
+        return (match.group('type') or match.group('other')).strip()
     return annotation
 
 

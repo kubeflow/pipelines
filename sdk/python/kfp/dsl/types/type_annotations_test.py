@@ -403,6 +403,22 @@ class TestMaybeStripOptionalFromAnnotationString(parameterized.TestCase):
                 'expected': 'List[str]',
             },
             {
+                'annotation': 'typing.Optional[str]',
+                'expected': 'str',
+            },
+            {
+                'annotation': 'str | None',
+                'expected': 'str',
+            },
+            {
+                'annotation': 'None | str',
+                'expected': 'str',
+            },
+            {
+                'annotation': 'str | int',
+                'expected': 'str | int',
+            },
+            {
                 'annotation': 'String',
                 'expected': 'String',
             },
