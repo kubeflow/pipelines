@@ -20,7 +20,6 @@ import (
 	"sort"
 	"time"
 
-	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -347,22 +346,26 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 	// A recurring tick can replay an existing run or include inputs from
 	// the stored schedule. Creating a run does not grant read access to it.
 	if common.IsMultiUserMode() && run.RecurringRunId != "" {
+		// A legacy row may lack a namespace. createRun already resolved and
+		// authorized the namespace of the submitted experiment.
+		namespace := run.Namespace
+		if s.resourceManager.IsEmptyNamespace(namespace) && run.ExperimentId == modelRun.ExperimentId {
+			namespace = modelRun.Namespace
+		}
 		err := s.authorizeRunScope(ctx, run.UUID, &authorizationv1.ResourceAttributes{
-			Namespace: run.Namespace,
+			Namespace: namespace,
 			Name:      run.K8SName,
 			Verb:      common.RbacResourceVerbGet,
 		})
-		if util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
-			// The scheduler only needs the identity and timestamps to acknowledge a tick.
+		if err != nil {
+			// Creation or replay has already succeeded. Even if the read
+			// review is unavailable, acknowledge the tick without details.
 			return &apiv2.Run{
-				RunId: run.UUID, ExperimentId: run.ExperimentId, Namespace: run.Namespace,
+				RunId: run.UUID, ExperimentId: run.ExperimentId, Namespace: namespace,
 				RecurringRunId: run.RecurringRunId, DisplayName: run.DisplayName,
 				CreatedAt:   timestamppb.New(time.Unix(run.CreatedAtInSec, 0)),
 				ScheduledAt: timestamppb.New(time.Unix(run.ScheduledAtInSec, 0)),
 			}, nil
-		}
-		if err != nil {
-			return nil, util.Wrap(err, "Failed to authorize reading the scheduled run")
 		}
 	}
 	return toAPIRun(run), nil

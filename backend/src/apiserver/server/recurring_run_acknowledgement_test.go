@@ -36,12 +36,16 @@ import (
 type recurringAcknowledgementReview struct {
 	deniedResource string
 	deniedVerb     string
+	runReadErr     error
 	reviews        []*authv1.SubjectAccessReview
 }
 
 func (s *recurringAcknowledgementReview) Create(_ context.Context, review *authv1.SubjectAccessReview, _ metav1.CreateOptions) (*authv1.SubjectAccessReview, error) {
 	s.reviews = append(s.reviews, review.DeepCopy())
 	attributes := review.Spec.ResourceAttributes
+	if s.runReadErr != nil && attributes.Resource == "runs" && attributes.Verb == "get" {
+		return nil, s.runReadErr
+	}
 	allowed := attributes.Resource != s.deniedResource || attributes.Verb != s.deniedVerb
 	return &authv1.SubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
 }
@@ -305,4 +309,57 @@ func TestScheduledRunResponseRequiresRunReadPermission(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, proto.Equal(acknowledgement, replayed), "a deleted tick must only be acknowledged: %v", replayed)
 	require.Zero(t, f.clients.ExecClientFake.GetWorkflowCount())
+}
+
+func TestScheduledRunAcknowledgesCommitWhenReadReviewTimesOut(t *testing.T) {
+	f := newRecurringAcknowledgementFixture(t)
+	f.review.runReadErr = context.DeadlineExceeded
+	created, createErr := f.submit("same-tick")
+	state, err := f.clients.JobStore().GetRecurringRunState(f.job.UUID)
+	require.NoError(t, err)
+	require.False(t, state.Pending)
+	require.Equal(t, "same-tick", state.RequestKey)
+	require.Equal(t, 1, f.clients.ExecClientFake.GetWorkflowCount())
+	require.NoError(t, createErr)
+
+	// A failed read review must never disclose more than a denied read.
+	f.review.runReadErr = nil
+	f.review.deniedResource, f.review.deniedVerb = "runs", "get"
+	limited, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.NotEmpty(t, limited.GetRunId())
+	require.True(t, proto.Equal(limited, created))
+	f.review.runReadErr = context.DeadlineExceeded
+	replayed, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.True(t, proto.Equal(limited, replayed))
+
+	f.review.runReadErr = nil
+	f.review.deniedResource, f.review.deniedVerb = "", ""
+	readable, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.Equal(t, created.GetRunId(), readable.GetRunId())
+	require.Equal(t, "custom-sa", readable.GetServiceAccount())
+	require.Equal(t, 1, f.clients.ExecClientFake.GetWorkflowCount())
+}
+
+func TestScheduledRunReplayChecksExperimentForLegacyNamespace(t *testing.T) {
+	f := newRecurringAcknowledgementFixture(t)
+	first, err := f.submit("same-tick")
+	require.NoError(t, err)
+	_, err = f.clients.DB().Exec("UPDATE run_details SET Namespace = '' WHERE UUID = ?", first.RunId)
+	require.NoError(t, err)
+
+	// A legacy run can carry its namespace only on the parent experiment.
+	f.review.reviews = nil
+	replayed, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.Equal(t, first.RunId, replayed.GetRunId())
+	require.Equal(t, first.ServiceAccount, replayed.GetServiceAccount())
+	require.NotEmpty(t, f.review.reviews)
+	read := f.review.reviews[len(f.review.reviews)-1].Spec.ResourceAttributes
+	require.Equal(t, "runs", read.Resource)
+	require.Equal(t, "get", read.Verb)
+	require.Equal(t, "ns1", read.Namespace)
+	require.Equal(t, 1, f.clients.ExecClientFake.GetWorkflowCount())
 }
