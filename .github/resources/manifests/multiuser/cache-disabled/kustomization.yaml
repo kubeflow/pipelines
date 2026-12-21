@@ -8,6 +8,7 @@ resources:
 components:
   - ../../components/preloaded-alpine
   - ../../components/preloaded-mysql
+  - ../../components/preloaded-storage-bootstrap
 
 images:
   - name: ghcr.io/kubeflow/kfp-profile-controller

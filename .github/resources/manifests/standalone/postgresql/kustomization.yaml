@@ -13,6 +13,7 @@ kind: Kustomization
 #    Kind registry, which is standard practice for all CI tests.
 components:
   - ../../components/preloaded-alpine
+  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../base
