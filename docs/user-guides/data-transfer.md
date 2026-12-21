@@ -77,6 +77,26 @@ The destination must have permission and configuration to read the original URIs
 Import does not verify every external object or grant bucket access. Keep the
 bucket and required credentials after deleting the source cluster.
 
+### Imported artifact previews on shared storage
+
+In multi-user mode, the run artifact-read API accepts imported manifest keys
+under `private-artifacts/<destination namespace>/` by default. A transferred
+manifest's object key cannot authorize a read from another namespace's storage.
+If the source used a different root, an operator can explicitly grant that
+namespace a unique root in the destination API server's
+`KFP_IMPORTED_ARTIFACT_ROOTS` environment variable:
+
+```json
+{"tenant-a":[{"bucket":"mlpipeline","prefix":"legacy-tenant-a/"}]}
+```
+
+The bucket must match the API server's configured object-store bucket. Prefixes
+must end in `/`, and roots for different namespaces must not overlap. A shared
+flat root containing multiple tenants cannot be safely granted; move or copy
+those artifacts into separate roots before enabling previews. This policy only
+controls imported run artifact reads; it does not copy objects or alter
+historical logs.
+
 ### Historical logs on shared storage
 
 Imported completed runs can read their original `main` log archives when the
