@@ -5824,14 +5824,14 @@ class TestFanInTaskOutputs(unittest.TestCase):
             def my_pipeline():
                 consume(models=[produce().output])
 
-    def test_nullable_loop_item_types_compile(self):
+    def test_nullable_loop_item_types_compile(self) -> None:
 
         @dsl.component
-        def consume(value: str):
+        def consume(value: str) -> None:
             print(value)
 
         @dsl.pipeline
-        def input_loop(values: List[Optional[str]]):
+        def input_loop(values: List[Optional[str]]) -> None:
             with dsl.ParallelFor(values) as value:
                 consume(value=value)
 
@@ -5840,7 +5840,7 @@ class TestFanInTaskOutputs(unittest.TestCase):
             return [{'label': 'a'}]
 
         @dsl.pipeline
-        def dict_loop():
+        def dict_loop() -> None:
             with dsl.ParallelFor(produce_records().output) as record:
                 consume(value=record.label)
 

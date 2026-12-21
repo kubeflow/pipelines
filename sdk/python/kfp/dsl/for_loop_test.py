@@ -262,8 +262,8 @@ class ForLoopTest(parameterized.TestCase):
         {'dict_type': 'Dict[str, typing.Optional[str]]'},
     )
     def test_loop_argument_variable_normalizes_nullable_value_type(
-        self, dict_type
-    ):
+        self, dict_type: str
+    ) -> None:
         loop_argument = for_loop.LoopParameterArgument.from_pipeline_channel(
             pipeline_channel.PipelineParameterChannel(
                 name='param1',
