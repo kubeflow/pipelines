@@ -2157,15 +2157,28 @@ def _check_sync_versions(context: ReleaseContext) -> None:
     if not context.include_sdk:
         return
     sdk = root / 'sdk/python/kfp/version.py'
-    if sdk.is_file():
-        match = re.search(_SDK_VERSION_PATTERN, sdk.read_text(encoding='utf-8'))
-        if not match:
-            raise ValueError('Cannot read SDK version from version.py')
-        check('SDK', match.group(1))
+    if not sdk.is_file():
+        raise ValueError('Missing sdk/python/kfp/version.py')
+    match = re.search(_SDK_VERSION_PATTERN, sdk.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError('Cannot read SDK version from version.py')
+    check('SDK', match.group(1))
     menu = root / 'docs/sdk/versions.json'
     if menu.is_file():
-        for entry in json.loads(menu.read_text(encoding='utf-8')):
-            if {'stable', 'latest'}.intersection(entry.get('aliases', [])):
+        entries = json.loads(menu.read_text(encoding='utf-8'))
+        if not isinstance(entries, list):
+            raise ValueError('Expected a list in SDK versions.json')
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(
+                entry.get('title'), str
+            ):
+                raise ValueError('Expected a title in SDK versions.json')
+            aliases = entry.get('aliases', [])
+            if not isinstance(aliases, list) or not all(
+                isinstance(alias, str) for alias in aliases
+            ):
+                raise ValueError('Invalid aliases in SDK versions.json')
+            if {'stable', 'latest'}.intersection(aliases):
                 check('SDK docs', entry['title'])
 
 

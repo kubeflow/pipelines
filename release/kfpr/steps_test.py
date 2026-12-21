@@ -1242,6 +1242,98 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             'https://kubeflow-pipelines.readthedocs.io/en/sdk-3.2.0/'
         )
 
+    def test_sync_sdk_notes_preserves_template_history_and_edited_guidance(
+        self,
+    ) -> None:
+        from markdown_it import MarkdownIt
+
+        current = '# Current Version (in development)\n\n'
+        template = (
+            '## Features\n\n## Breaking changes\n\n## Deprecations\n\n'
+            '## Bug fixes and other changes\n\n'
+        )
+        history = '# 3.1.0\n\nReviewed history.\n'
+        original = (
+            current
+            + template.replace(
+                '## Features\n\n', '## Features\n\n* Shipped.\n\n'
+            )
+            + '* Edited on main.\n\n'
+            + history
+        )
+        tagged = (
+            current + template + '# 3.2.0\n\n## Features\n\n* Shipped.\n\n'
+            '## Bug fixes and other changes\n\n* Original wording.\n\n'
+            'See [guide](../docs/guide.md), [local](./README.md) and ![plot][img].\n\n'
+            '[img]: images/plot.png\n\n# 3.1.0\n\nOlder history.\n'
+        )
+        result = steps.sync_entry(
+            original, tagged, '3.2.0', sdk_tag='sdk-3.2.0'
+        )
+        self.assertTrue(
+            result.startswith(
+                current + template + '* Edited on main.\n\n# 3.2.0\n'
+            )
+        )
+        self.assertTrue(result.endswith(history))
+        self.assertNotIn('Older history.', result)
+        self.assertEqual(result.count('* Shipped.'), 1)
+        self.assertIn('* Original wording.', result)
+        rendered = MarkdownIt('commonmark').render(result)
+        self.assertIn('/blob/sdk-3.2.0/docs/guide.md', rendered)
+        self.assertIn('/blob/sdk-3.2.0/sdk/README.md', rendered)
+        self.assertIn('/raw/sdk-3.2.0/sdk/images/plot.png', rendered)
+        reviewed = result.replace('Original wording.', 'Reviewed.')
+        self.assertEqual(
+            steps.sync_entry(reviewed, tagged, '3.2.0', sdk_tag='sdk-3.2.0'),
+            reviewed,
+        )
+
+    def test_sync_compares_multiline_notes_across_line_endings(self) -> None:
+        local = (
+            '## Unreleased\r\n\r\n- Sent\r\n  already\r\n- Keep\r\n  this\r\n'
+        )
+        tagged = '## 3.2.0\n\n- Sent\n  already\n'
+        result = steps.sync_entry(local, tagged, '3.2.0')
+        self.assertEqual(result.count('Sent'), 1)
+        self.assertIn('- Keep\r\n  this\r\n', result)
+
+    def test_sync_pins_escaped_sdk_parent_link(self) -> None:
+        from markdown_it import MarkdownIt
+
+        result = steps.sync_entry(
+            '# Current Version (in development)\n',
+            '# 3.2.0\n\n[Guide](\\../docs/guide.md "Title")\n',
+            '3.2.0',
+            sdk_tag='sdk-3.2.0',
+        )
+        self.assertIn(
+            '/blob/sdk-3.2.0/docs/guide.md" title="Title"',
+            MarkdownIt().render(result),
+        )
+
+    def test_sync_preserves_list_marker_around_definition(self) -> None:
+        from markdown_it import MarkdownIt
+
+        result = steps.sync_entry(
+            '## Unreleased\n',
+            '## 3.2.0\n\n- [g]: docs/g.md\n\n  Keep [g].\n',
+            '3.2.0',
+        )
+        rendered = MarkdownIt().render(result)
+        self.assertRegex(rendered, r'<li>\s*(?:<p>)?Keep ')
+        self.assertIn('/blob/3.2.0/docs/g.md', rendered)
+        self.assertNotIn('[g]:', result)
+
+    def test_sync_rejects_missing_sdk_development_heading(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'Missing # Current Version'):
+            steps.sync_entry(
+                '# 3.1.0\n\nHistory.\n',
+                '# 3.2.0\n\nPublished.\n',
+                '3.2.0',
+                sdk_tag='sdk-3.2.0',
+            )
+
     def test_sync_rejects_sdk_docs_redirect_before_checkout(self) -> None:
         self.response.geturl.return_value = (
             'https://kubeflow-pipelines.readthedocs.io/en/latest/'
@@ -1273,6 +1365,8 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 '## 3.2.0',
                 'Missing sdk/RELEASE.md',
             ),
+            ('missing SDK', '3.1.0', None, '3.1.0', '## 3.2.0', 'version.py'),
+            ('bad menu', '3.1.0', '3.1.0', None, '## 3.2.0', 'title'),
             ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
             ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
             ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
@@ -1289,6 +1383,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                         indent=4,
                     ),
                 }
+                if sdk is None:
+                    del files['sdk/python/kfp/version.py']
+                if docs is None:
+                    files['docs/sdk/versions.json'] = '[{}]'
                 for relative, text in files.items():
                     path = root / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1299,7 +1397,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     '',
                     '{"default_branch":"main"}',
                     tag,
-                    '# 3.2.01',
+                    '# 3.2.01' if name == 'missing SDK notes' else '# 3.2.0',
                 ]
                 context = core.ReleaseContext(
                     root=root,

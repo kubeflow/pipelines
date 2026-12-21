@@ -1155,10 +1155,13 @@ development branch version before retrying.
 For combined major and minor releases, sync also imports the matching
 `# X.Y.Z` section from the published `sdk-X.Y.Z` tag into `sdk/RELEASE.md`
 below `# Current Version (in development)`. It keeps the SDK template headings,
-new or edited notes, and reviewed history. Relative links resolve from the
-tagged file's `sdk/` directory. The SDK tag must point to the qualified release
+new or edited notes, and reviewed history. Review the imported notes alongside
+the version bump. Relative links and images resolve from the tagged file's
+`sdk/` directory. The SDK tag must point to the qualified release
 commit. A missing or mismatched tag or missing release section stops sync
-before the branch is created. Backend-only releases leave SDK notes alone.
+before the branch is created. Sync also requires `sdk/python/kfp/version.py`
+and validates titles and aliases in the SDK docs menu when present.
+Backend-only releases leave SDK notes alone.
 
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published
