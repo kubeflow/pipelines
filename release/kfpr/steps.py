@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import qualification, rtd
+from . import downstream, qualification, rtd
 from .changelog import SDK_TEMPLATE_HEADINGS, sync_entry
 from .commands import (
     image_workflow_command,
@@ -196,6 +196,8 @@ def step_preflight(context: ReleaseContext) -> None:
         ['git', 'status', '--short'], cwd=context.root
     ).strip():
         raise RuntimeError('git working tree is dirty')
+    if context.include_sdk:
+        downstream.check_sdk(context, publishing=False)
 
 
 def step_prepare_release_branch(context: ReleaseContext) -> None:
@@ -1423,10 +1425,16 @@ def _update_sdk_version_files(
             validate_legacy_wheels(root, metadata.tag)
 
 
+def _prepare_sdk_publication(context: ReleaseContext) -> None:
+    # All three steps can run directly or resume from a checkpoint.
+    qualification.require_qualification(context)
+    downstream.check_sdk(context, publishing=True)
+    _ensure_release_tag(context, context.metadata.sdk_tag)
+
+
 def step_create_sdk_tag(context: ReleaseContext) -> None:
     """Publish the SDK tag only on the qualified merged commit."""
-    qualification.require_qualification(context)
-    _ensure_release_tag(context, context.metadata.sdk_tag)
+    _prepare_sdk_publication(context)
 
 
 def _sdk_release_is_consolidated(context: ReleaseContext) -> bool:
@@ -1725,8 +1733,7 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
 
 def step_create_sdk_release(context: ReleaseContext) -> None:
     """Create the SDK GitHub release after packages are published."""
-    qualification.require_qualification(context)
-    _ensure_release_tag(context, context.metadata.sdk_tag)
+    _prepare_sdk_publication(context)
     metadata = context.metadata
     if context.runner.dry_run:
         selected = _notes_range(context, 'sdk', publishing=True)
@@ -1832,8 +1839,7 @@ def step_publish_sdks(context: ReleaseContext) -> None:
     Args:
       context: Release context with runner and metadata.
     """
-    qualification.require_qualification(context)
-    _ensure_release_tag(context, context.metadata.sdk_tag)
+    _prepare_sdk_publication(context)
     if context.runner.dry_run:
         print(
             '[dry-run] would inspect the SDK tag layout and PyPI, publish only '

@@ -1,11 +1,13 @@
 """Publish SDK dependencies before dependents and resume partial releases."""
 
+import io
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from kfpr import core, steps
+from kfpr import core, downstream, steps
 
 PACKAGES = ['kfp-pipeline-spec', 'kfp-server-api', 'kfp', 'kfp-kubernetes']
 SHA = 'a' * 40
@@ -27,6 +29,13 @@ class SDKPublicationTest(unittest.TestCase):
             include_sdk=True,
         )
         self.context.state.answers['release_sha'] = SHA
+        self.metadata = self.enterContext(
+            mock.patch.object(
+                downstream,
+                '_requirements',
+                return_value=('kubeflow', ['kfp>=2.17,<2.18']),
+            )
+        )
         self.available = set()
         self.events = []
         for name in (
@@ -145,3 +154,108 @@ class SDKPublicationTest(unittest.TestCase):
                 for event in ('dispatch', 'available')
             ],
         )
+
+    def test_declining_blocks_every_sdk_publication_entry_point(self):
+        self.context.metadata = core.ReleaseMetadata.from_version(
+            'minor', '2.18.0'
+        )
+        self.context.state.mark_done('create-sdk-tag')
+        for handler in (
+            steps.step_create_sdk_tag,
+            steps.step_publish_sdks,
+            steps.step_create_sdk_release,
+        ):
+            with (
+                self.subTest(handler=handler),
+                mock.patch('builtins.input', return_value=''),
+            ):
+                with self.assertRaises(SystemExit):
+                    handler(self.context)
+                steps._ensure_release_tag.assert_not_called()
+                self.runner.run.assert_not_called()
+
+    def test_acknowledgment_allows_publish_but_changed_warning_prompts_again(
+        self,
+    ):
+        self.metadata.return_value = ('kubeflow', ['kfp<2.17'])
+        with mock.patch('builtins.input', side_effect=['y', 'n']) as answer:
+            steps.step_create_sdk_tag(self.context)
+            self.run_publication()
+            self.assertEqual(self.available, set(PACKAGES))
+            answer.assert_called_once()
+            self.metadata.return_value = ('kubeflow', ['kfp<2.16'])
+            with self.assertRaises(SystemExit):
+                steps.step_create_sdk_release(self.context)
+        self.assertEqual(self.metadata.call_count, 6)
+        self.assertEqual(self.context.state.answers, {'release_sha': SHA})
+
+    def test_unavailable_metadata_requires_acknowledgment(self):
+        self.metadata.side_effect = [TimeoutError(), ('main', ['kfp>=2.17'])]
+        with (
+            mock.patch('builtins.input', return_value='n'),
+            self.assertRaises(SystemExit),
+        ):
+            self.run_publication()
+        self.runner.run.assert_not_called()
+
+    def test_preflight_warns_without_prompting_and_skips_backend_only(self):
+        self.runner.run.side_effect = None
+        self.runner.capture.return_value = ''
+        self.metadata.return_value = ('kubeflow', ['kfp<2.17'])
+        with (
+            mock.patch('sys.stdout', new_callable=io.StringIO) as output,
+            mock.patch('builtins.input') as answer,
+        ):
+            steps.step_preflight(self.context)
+            self.assertIn('WARNING', output.getvalue())
+            self.assertIn('2.17.3', output.getvalue())
+            answer.assert_not_called()
+            self.context.include_sdk = False
+            steps.step_preflight(self.context)
+            self.context.include_sdk = True
+            self.runner.dry_run = True
+            steps.step_create_sdk_tag(self.context)
+        self.assertEqual(self.metadata.call_count, 2)
+
+
+class DownstreamMetadataTest(unittest.TestCase):
+    def test_published_extra_and_main_checked_independently(self):
+        pypi = {
+            'info': {
+                'version': '0.5.0',
+                'requires_dist': [
+                    'requests',
+                    'kfp<2; extra == "other"',
+                    'kfp[kubernetes]>=2.17,<2.18; extra == "pipelines"',
+                ],
+            }
+        }
+        main = b'[project.optional-dependencies]\npipelines = ["kfp[kubernetes]>=2.17,<2.19"]'
+        with mock.patch(
+            'urllib.request.urlopen',
+            side_effect=[
+                io.BytesIO(json.dumps(pypi).encode()),
+                io.BytesIO(main),
+            ],
+        ) as fetch:
+            source, requirements = downstream._requirements(downstream.PYPI)
+            self.assertIn('0.5.0', source)
+            self.assertIn('2.17.3', downstream._constraint(requirements))
+            self.assertNotIn('2.18.0', downstream._constraint(requirements))
+            _, requirements = downstream._requirements(downstream.MAIN)
+            self.assertIn('2.18.0', downstream._constraint(requirements))
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_unverifiable_constraints(self):
+        for requirements in (
+            None,
+            [],
+            ['kfp-server-api'],
+            ['kfp @ https://example.com/kfp'],
+            ['kfp; python_version > "3.11"'],
+        ):
+            with (
+                self.subTest(requirements=requirements),
+                self.assertRaises(ValueError),
+            ):
+                downstream._constraint(requirements)
