@@ -15,6 +15,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -31,6 +32,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
         *,
         concurrency: str = '2',
         fail_archive: str = '',
+        stall_archive: str = '',
     ) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, object]]:
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
@@ -51,6 +53,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
                 import json
                 import os
                 from pathlib import Path
+                import signal
                 import sys
                 import time
 
@@ -65,6 +68,9 @@ class LoadKindImageArchivesTest(unittest.TestCase):
                     state_file.seek(0)
                     json.dump(state, state_file)
                     state_file.truncate()
+                if archive == os.environ.get('STALL_ARCHIVE'):
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    time.sleep(5)
                 time.sleep(0.08)
                 with state_path.open('r+', encoding='utf-8') as state_file:
                     fcntl.flock(state_file, fcntl.LOCK_EX)
@@ -80,6 +86,20 @@ class LoadKindImageArchivesTest(unittest.TestCase):
         )
         fake_kind.chmod(0o755)
 
+        if stall_archive:
+            # Exercise the real timeout and escalation with shorter deadlines.
+            timeout = shutil.which('timeout')
+            self.assertIsNotNone(timeout)
+            wrapper = fake_bin / 'timeout'
+            wrapper.write_text(
+                '#!/bin/sh\n'
+                'test "$1 $2 $3" = "-k 10s 300s" || exit 2\n'
+                'shift 3\n'
+                f'exec "{timeout}" -k 1s 1s "$@"\n',
+                encoding='utf-8',
+            )
+            wrapper.chmod(0o755)
+
         archives = []
         for archive_name in archive_names:
             archive = root / archive_name
@@ -90,6 +110,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
         environment.update(
             {
                 'FAIL_ARCHIVE': fail_archive,
+                'STALL_ARCHIVE': stall_archive,
                 'KIND_STATE': str(state_path),
                 'PATH': f'{fake_bin}{os.pathsep}{environment["PATH"]}',
             }
@@ -106,6 +127,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
             text=True,
             check=False,
             env=environment,
+            timeout=15,
         )
         state = json.loads(state_path.read_text(encoding='utf-8'))
         return result, root, state
@@ -130,6 +152,18 @@ class LoadKindImageArchivesTest(unittest.TestCase):
         self.assertFalse((root / 'one.tar').exists())
         self.assertTrue((root / 'two.tar').exists())
         self.assertEqual(state['active'], 0)
+
+    def test_stalled_import_stops_before_next_batch(self):
+        result, root, state = self._run(
+            ('slow.tar', 'ok.tar', 'later.tar'), stall_archive='slow.tar'
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Timed out', result.stderr)
+        self.assertIn('slow.tar', result.stderr)
+        self.assertCountEqual(state['archives'], ['slow.tar', 'ok.tar'])
+        self.assertTrue((root / 'slow.tar').exists())
+        self.assertFalse((root / 'ok.tar').exists())
+        self.assertTrue((root / 'later.tar').exists())
 
     def test_rejects_invalid_parallelism(self):
         result, root, state = self._run(('one.tar',), concurrency='0')
