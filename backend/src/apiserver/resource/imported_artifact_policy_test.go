@@ -30,6 +30,7 @@ func TestImportedArtifactKeyPolicy(t *testing.T) {
 		{"foreign canonical key", "private-artifacts/tenant-b/run/pod/output", "mlpipeline", "", false},
 		{"foreign prefix with matching start", "private-artifacts/tenant-a-other/output", "mlpipeline", "", false},
 		{"flat custom root", "legacy-a/run/output", "mlpipeline", grants, true},
+		{"nested roots for one namespace", "legacy-a/run/output", "mlpipeline", `{"tenant-a":[{"bucket":"mlpipeline","prefix":"legacy-a/"},{"bucket":"mlpipeline","prefix":"legacy-a/run/"}]}`, true},
 		{"foreign custom root", "legacy-b/run/output", "mlpipeline", grants, false},
 		{"wrong bucket", "legacy-a/run/output", "other-bucket", grants, false},
 		{"overlapping roots", "legacy-a/run/output", "mlpipeline", `{"tenant-a":[{"bucket":"mlpipeline","prefix":"legacy-a/"}],"tenant-b":[{"bucket":"mlpipeline","prefix":"legacy-a/run/"}]}`, false},

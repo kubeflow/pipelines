@@ -80,7 +80,7 @@ func importedArtifactKeyPolicy(run *model.Run, key, bucket, rawGrants string) er
 				return deny()
 			}
 			for _, previous := range all {
-				if root.Bucket == previous.root.Bucket && (strings.HasPrefix(root.Prefix, previous.root.Prefix) || strings.HasPrefix(previous.root.Prefix, root.Prefix)) {
+				if namespace != previous.namespace && root.Bucket == previous.root.Bucket && (strings.HasPrefix(root.Prefix, previous.root.Prefix) || strings.HasPrefix(previous.root.Prefix, root.Prefix)) {
 					return deny()
 				}
 			}
