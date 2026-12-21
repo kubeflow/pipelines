@@ -23,6 +23,42 @@ SCRIPT = Path(__file__).with_name('deploy-kfp.sh')
 
 
 class DeployKfpOrderTest(unittest.TestCase):
+    def test_dev_install_examples_wait_for_required_crds(self) -> None:
+        docs = SCRIPT.resolve().parents[3] / 'docs'
+        for guide in (
+            'operator-guides/installation.md',
+            'sdk/source/installation.rst',
+        ):
+            text = (docs / guide).read_text(encoding='utf-8')
+            start = text.index('export PIPELINE_VERSION=')
+            end = text.index('\n', text.index('/env/dev?', start))
+            commands = text[start:end].split('\n', 1)[1]
+            for version in ('2.17.0', '2.18.2', '3.0.0', 'main'):
+                with self.subTest(guide=guide, version=version):
+                    result = subprocess.run(
+                        [
+                            'bash',
+                            '-ec',
+                            'kubectl() { echo "$*"; }\n' + commands,
+                        ],
+                        env={'PIPELINE_VERSION': version},
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    calls = result.stdout.splitlines()
+                    self.assertIn('/cluster-scoped-resources?', calls[0])
+                    self.assertIn('/env/dev?', calls[-1])
+                    for call in calls[1:-1]:
+                        self.assertTrue(call.startswith('wait '), call)
+                        self.assertIn('condition=established', call)
+                    waits = ' '.join(calls[1:-1])
+                    self.assertIn('crd/workflows.argoproj.io', waits)
+                    self.assertEqual(
+                        'crd/applications.app.k8s.io' in waits,
+                        version.startswith('2.'),
+                    )
+
     def test_istio_upgrade_waits_for_replacement_pods(self):
         with tempfile.TemporaryDirectory() as directory:
             kubectl = Path(directory) / 'kubectl'
