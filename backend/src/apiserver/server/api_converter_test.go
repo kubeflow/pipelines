@@ -904,6 +904,19 @@ func TestToApiRecurringRunReconciliation(t *testing.T) {
 			wantObservedGen:    3,
 		},
 		{
+			name: "outstanding synchronization receipt keeps state PENDING even when observed matches",
+			job: func() *model.Job {
+				j := baseJob(true, 1, 1, &obsTrue)
+				j.ReconciliationSyncPending = true
+				return j
+			}(),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     1,
+			wantObservedGen:    1,
+		},
+		{
 			name:               "deleted workflow fence clamps public generations to 0 while reporting RECONCILED DISABLED",
 			job:                baseJob(false, -1, -1, &obsFalse),
 			wantStatus:         apiv2.RecurringRun_DISABLED,

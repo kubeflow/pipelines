@@ -295,6 +295,7 @@ func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder,
 			Select(q("jobs")+`.*`, refsExpr+" AS "+q("refs")).
 			FromSelect(filteredSelectBuilder, q("jobs"))
 	}
+	adoptionIDExpr := s.dbDialect.ConcatExprs([]string{fmt.Sprintf("'%s'", legacyRecurringRunRecordPrefix), filter.QualifyIdentifier(q, "jobs.UUID")}, "")
 	return qb.
 		Select(
 			q("jobs")+`.*`,
@@ -302,9 +303,11 @@ func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder,
 			filter.QualifyIdentifier(q, "rrs.Generation")+" AS "+q("DesiredGeneration"),
 			filter.QualifyIdentifier(q, "rrs.ObservedGeneration")+" AS "+q("ObservedGeneration"),
 			filter.QualifyIdentifier(q, "rrs.ObservedEnabled")+" AS "+q("ObservedEnabled"),
+			filter.QualifyIdentifier(q, "rra.Ready")+" AS "+q("AdoptionReady"),
 		).
 		FromSelect(filteredSelectBuilder, q("jobs")).
-		LeftJoin(q("recurring_run_report_states") + " AS " + q("rrs") + " ON " + filter.QualifyIdentifier(q, "rrs.JobUUID") + " = " + filter.QualifyIdentifier(q, "jobs.UUID"))
+		LeftJoin(q("recurring_run_report_states")+" AS "+q("rrs")+" ON "+filter.QualifyIdentifier(q, "rrs.JobUUID")+" = "+filter.QualifyIdentifier(q, "jobs.UUID")).
+		LeftJoin(q("recurring_run_adoptions") + " AS " + q("rra") + " ON " + filter.QualifyIdentifier(q, "rra.ID") + " = " + adoptionIDExpr)
 }
 
 // jobListRow preserves the nullable database timestamp used for pagination.
@@ -330,7 +333,7 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 	if err != nil {
 		return nil, nil, err
 	}
-	hasReportState := len(cols) >= len(jobColumns)+4
+	hasReportState := len(cols) >= len(jobColumns)+5
 	var jobs []*model.Job
 	var updatedAts []*int64
 	for r.Next() {
@@ -344,7 +347,7 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 		var enabled, noCatchup bool
 		var maxConcurrency int64
 		var desiredGen, observedGen sql.NullInt64
-		var observedEnabled sql.NullBool
+		var observedEnabled, adoptionReady sql.NullBool
 		dest := []interface{}{
 			&uuid, &displayName, &name, &namespace, &serviceAccount, &description,
 			&maxConcurrency, &noCatchup, &createdAtInSec, &updatedAtInSec, &enabled,
@@ -356,7 +359,7 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 			&resourceReferencesInString,
 		}
 		if hasReportState {
-			dest = append(dest, &desiredGen, &observedGen, &observedEnabled)
+			dest = append(dest, &desiredGen, &observedGen, &observedEnabled, &adoptionReady)
 		}
 		err := r.Scan(dest...)
 		if err != nil {
@@ -426,6 +429,7 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 			job.DesiredGeneration = desiredGen.Int64
 			job.ObservedGeneration = observedGen.Int64
 			job.ObservedEnabled = NullBoolToPointer(observedEnabled)
+			job.ReconciliationSyncPending = adoptionReady.Valid && !adoptionReady.Bool
 		}
 		jobs = append(jobs, job)
 		updatedAts = append(updatedAts, NullInt64ToPointer(updatedAtInSec))

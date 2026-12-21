@@ -20,6 +20,7 @@ import (
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -451,18 +452,16 @@ func TestChangeJobMode_RapidToggleAndDelayedController(t *testing.T) {
 func TestChangeJobMode_RapidToggleAndDelayedControllerMultiUser(t *testing.T) {
 	manager, clients := onlineAdoptionManager(t)
 	manager.swfClient = &generationTrackingClient{SwfClientInterface: manager.swfClient}
-	job := onlineLegacyJob(t, clients, true)
+	job := onlineLegacyJob(t, clients, false)
 	ctx := context.Background()
 	require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+	require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, true))
 
 	swfClient := manager.getScheduledWorkflowClient(job.Namespace)
 	cr, err := swfClient.Get(ctx, job.K8SName, metav1.GetOptions{})
 	require.NoError(t, err)
 	cr = cr.DeepCopy()
-	cr.Generation = 1
-	_, err = swfClient.Update(ctx, cr)
-	require.NoError(t, err)
-	cr.Status.ObservedGeneration = 1
+	cr.Status.ObservedGeneration = cr.Generation
 	cr, err = swfClient.UpdateStatus(ctx, cr)
 	require.NoError(t, err)
 	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
@@ -516,6 +515,97 @@ func TestChangeJobMode_RapidToggleAndDelayedControllerMultiUser(t *testing.T) {
 	require.Equal(t, int64(3), stored.ObservedGeneration)
 	require.NotNil(t, stored.ObservedEnabled)
 	require.True(t, *stored.ObservedEnabled)
+}
+
+func TestChangeJobMode_InterruptedSyncPendingReceiptMultiUser(t *testing.T) {
+	manager, clients := onlineAdoptionManager(t)
+	manager.swfClient = &generationTrackingClient{SwfClientInterface: manager.swfClient}
+	job := onlineLegacyJob(t, clients, false)
+	ctx := context.Background()
+	require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+	require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, true))
+
+	swfClient := manager.getScheduledWorkflowClient(job.Namespace)
+	cr, err := swfClient.Get(ctx, job.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	cr = cr.DeepCopy()
+	cr.Status.ObservedGeneration = cr.Generation
+	cr, err = swfClient.UpdateStatus(ctx, cr)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
+
+	listOpts, err := list.NewOptions(&model.Job{}, 10, "", nil)
+	require.NoError(t, err)
+	assertGetAndList := func(wantEnabled bool, wantDesired, wantObserved int64, wantObsEnabled, wantSyncPending bool) {
+		t.Helper()
+		got, err := manager.GetJob(job.UUID)
+		require.NoError(t, err)
+		listed, _, _, err := manager.ListJobs(&model.FilterContext{}, listOpts)
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		for _, item := range []*model.Job{got, listed[0]} {
+			require.Equal(t, wantEnabled, item.Enabled)
+			require.Equal(t, wantDesired, item.DesiredGeneration)
+			require.Equal(t, wantObserved, item.ObservedGeneration)
+			require.NotNil(t, item.ObservedEnabled)
+			require.Equal(t, wantObsEnabled, *item.ObservedEnabled)
+			require.Equal(t, wantSyncPending, item.ReconciliationSyncPending)
+		}
+	}
+
+	assertGetAndList(true, 1, 1, true, false)
+
+	// Step 2: Disable reaches Kubernetes at gen=2, but the response is lost before SQL
+	// records gen=2. Controller report for gen=2 is delayed.
+	manager.options.EnsureRecurringRunModeChanged = func(ctx context.Context, id string) error {
+		cur, getErr := swfClient.Get(ctx, job.K8SName, metav1.GetOptions{})
+		if getErr != nil {
+			return getErr
+		}
+		cur = cur.DeepCopy()
+		cur.Spec.Enabled = false
+		if _, updErr := swfClient.Update(ctx, cur); updErr != nil {
+			return updErr
+		}
+		return errors.New("simulated lost response before SQL recorded generation 2")
+	}
+	require.Error(t, manager.ChangeJobMode(ctx, job.UUID, false))
+	assertGetAndList(false, 1, 1, true, true)
+
+	// Step 3: Re-enable commits Enabled=true with Ready=false, and synchronization is
+	// interrupted before Kubernetes applies the change.
+	manager.options.EnsureRecurringRunModeChanged = func(ctx context.Context, id string) error {
+		return errors.New("simulated interrupted sync before Kubernetes update")
+	}
+	require.Error(t, manager.ChangeJobMode(ctx, job.UUID, true))
+	assertGetAndList(true, 1, 1, true, true)
+
+	// Step 4: Delayed gen=2 controller report arrives. Both GET and LIST must remain
+	// pending because the synchronization receipt is still outstanding.
+	crGen2, err := swfClient.Get(ctx, job.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	crGen2 = crGen2.DeepCopy()
+	crGen2.Status.ObservedGeneration = 2
+	crGen2, err = swfClient.UpdateStatus(ctx, crGen2)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(crGen2)))
+	assertGetAndList(true, 1, 2, false, true)
+
+	// Step 5: Synchronization completes (patches Kubernetes to gen=3, records DesiredGeneration=3
+	// and clears the pending receipt). Still pending until gen=3 observation arrives.
+	manager.options.EnsureRecurringRunModeChanged = nil
+	require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+	assertGetAndList(true, 3, 2, false, false)
+
+	// Step 6: Controller report for gen=3 arrives -> both GET and LIST can now reconcile.
+	crGen3, err := swfClient.Get(ctx, job.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	crGen3 = crGen3.DeepCopy()
+	crGen3.Status.ObservedGeneration = 3
+	crGen3, err = swfClient.UpdateStatus(ctx, crGen3)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(crGen3)))
+	assertGetAndList(true, 3, 3, true, false)
 }
 
 func TestDisableJob_MissingCRAndOneOffRunReconciliation(t *testing.T) {

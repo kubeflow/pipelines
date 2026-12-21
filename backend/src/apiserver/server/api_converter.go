@@ -1097,7 +1097,7 @@ func toAPIRecurringRunReconciliation(j *model.Job) *apiv2.RecurringRun_Reconcili
 		} else {
 			observedStatus = apiv2.RecurringRun_DISABLED
 		}
-		if *j.ObservedEnabled == j.Enabled && j.ObservedGeneration >= j.DesiredGeneration {
+		if !j.ReconciliationSyncPending && *j.ObservedEnabled == j.Enabled && j.ObservedGeneration >= j.DesiredGeneration {
 			state = apiv2.RecurringRun_Reconciliation_RECONCILED
 		}
 	}
