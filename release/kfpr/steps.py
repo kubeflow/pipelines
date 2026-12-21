@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import qualification, rtd
-from .changelog import sync_entry
+from .changelog import SDK_TEMPLATE, sync_entry
 from .commands import (
     image_workflow_command,
     kfp_kubernetes_docs_build_command,
@@ -1158,7 +1158,7 @@ def _update_sdk_release_notes(
     text = path.read_text()
     if f'# {version}\n' in text:
         return
-    default_body = '## Features\n\n## Breaking changes\n\n## Deprecations\n\n## Bug fixes and other changes'
+    default_body = '\n\n'.join(SDK_TEMPLATE)
     match = re.match(
         r'(# Current Version \(in development\)\n\n)(.*?)(\n# \d)',
         text,
@@ -2194,6 +2194,7 @@ def step_sync_master(context: ReleaseContext) -> None:
     if context.include_sdk and not context.runner.dry_run:
         # A release-branch build does not guarantee the SDK menu target exists.
         rtd.verify_tag_url(metadata.sdk_tag)
+        _ensure_release_tag(context, metadata.sdk_tag)
     _ensure_release_tag(context, metadata.tag)
     development_branch = upstream_default_branch(context.runner, root)
     branch = f'chore-release-{metadata.tag}-{development_branch}'
@@ -2208,11 +2209,28 @@ def step_sync_master(context: ReleaseContext) -> None:
         cwd=root,
         encoding='utf-8',
     )
-    changelog = root / 'CHANGELOG.md'
+    updates: dict[Path, bytes] = {}
     if not context.runner.dry_run:
         _check_sync_versions(context)
-        original = changelog.read_text(encoding='utf-8')
-        updated = sync_entry(original, tagged, metadata.tag)
+        sources: list[tuple[Path, str, str | None]] = [
+            (root / 'CHANGELOG.md', tagged, None)
+        ]
+        if context.include_sdk:
+            sdk_notes = context.runner.capture(
+                ['git', 'show', f'{metadata.sdk_tag}:sdk/RELEASE.md'],
+                cwd=root,
+                encoding='utf-8',
+            )
+            sources.append(
+                (root / 'sdk/RELEASE.md', sdk_notes, metadata.sdk_tag)
+            )
+        for path, released, sdk_tag in sources:
+            original = path.read_bytes().decode('utf-8')
+            updated = sync_entry(
+                original, released, metadata.tag, sdk_tag=sdk_tag
+            )
+            if updated != original:
+                updates[path] = updated.encode('utf-8')
 
     context.runner.run(['git', 'checkout', '-b', branch], cwd=root)
 
@@ -2220,14 +2238,17 @@ def step_sync_master(context: ReleaseContext) -> None:
     if context.runner.dry_run:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
-        if updated != original:
-            _write_atomic(changelog, updated.encode('utf-8'))
+        for path, content in updates.items():
+            _write_atomic(path, content)
         (root / 'VERSION').write_text(metadata.tag + '\n')
 
     # The version bump below generates the Python API client, which takes its
     # package version from the SDK, so the SDK version has to change first.
     if context.include_sdk:
         if context.runner.dry_run:
+            print(
+                f'[dry-run] would sync sdk/RELEASE.md from {metadata.sdk_tag}'
+            )
             print(f'[dry-run] would set the SDK version: {metadata.tag}')
         else:
             _set_sdk_version(root, metadata.tag)

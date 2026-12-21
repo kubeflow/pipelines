@@ -1237,6 +1237,62 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             'https://kubeflow-pipelines.readthedocs.io/en/sdk-3.2.0/'
         )
 
+    def test_sync_sdk_notes_preserves_template_history_and_edited_guidance(
+        self,
+    ) -> None:
+        from markdown_it import MarkdownIt
+
+        current = '# Current Version (in development)\n\n'
+        template = (
+            '## Features\n\n## Breaking changes\n\n## Deprecations\n\n'
+            '## Bug fixes and other changes\n\n'
+        )
+        history = '# 3.1.0\n\nReviewed history.\n'
+        original = (
+            current
+            + template.replace(
+                '## Features\n\n', '## Features\n\n* Shipped.\n\n'
+            )
+            + '* Edited on main.\n\n'
+            + history
+        )
+        tagged = (
+            current + template + '# 3.2.0\n\n## Features\n\n* Shipped.\n\n'
+            '## Bug fixes and other changes\n\n* Original wording.\n\n'
+            'See [guide](../docs/guide.md), [local](./README.md) and ![plot][img].\n\n'
+            '[img]: images/plot.png\n\n# 3.1.0\n\nOlder history.\n'
+        )
+        result = steps.sync_entry(
+            original, tagged, '3.2.0', sdk_tag='sdk-3.2.0'
+        )
+        self.assertTrue(
+            result.startswith(
+                current + template + '* Edited on main.\n\n# 3.2.0\n'
+            )
+        )
+        self.assertTrue(result.endswith(history))
+        self.assertNotIn('Older history.', result)
+        self.assertEqual(result.count('* Shipped.'), 1)
+        self.assertIn('* Original wording.', result)
+        rendered = MarkdownIt('commonmark').render(result)
+        self.assertIn('/blob/sdk-3.2.0/docs/guide.md', rendered)
+        self.assertIn('/blob/sdk-3.2.0/sdk/README.md', rendered)
+        self.assertIn('/raw/sdk-3.2.0/sdk/images/plot.png', rendered)
+        reviewed = result.replace('Original wording.', 'Reviewed.')
+        self.assertEqual(
+            steps.sync_entry(reviewed, tagged, '3.2.0', sdk_tag='sdk-3.2.0'),
+            reviewed,
+        )
+
+    def test_sync_rejects_missing_sdk_development_heading(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'Missing SDK development'):
+            steps.sync_entry(
+                '# 3.1.0\n\nHistory.\n',
+                '# 3.2.0\n\nPublished.\n',
+                '3.2.0',
+                sdk_tag='sdk-3.2.0',
+            )
+
     def test_sync_rejects_sdk_docs_redirect_before_checkout(self) -> None:
         self.response.geturl.return_value = (
             'https://kubeflow-pipelines.readthedocs.io/en/latest/'
@@ -1260,6 +1316,14 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 '## 3.2.01',
                 'Missing CHANGELOG',
             ),
+            (
+                'missing SDK notes',
+                '3.1.0',
+                '3.1.0',
+                '3.1.0',
+                '## 3.2.0',
+                'Missing sdk/RELEASE.md',
+            ),
             ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
             ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
             ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
@@ -1267,6 +1331,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             with self.subTest(name=name), TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
                 files = {
+                    'sdk/RELEASE.md': '# Current Version (in development)\n',
                     'VERSION': current + '\n',
                     'CHANGELOG.md': 'Changelog\n\n## Unreleased\n',
                     'sdk/python/kfp/version.py': f"__version__ = '{sdk}'\n",
@@ -1285,6 +1350,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     '',
                     '{"default_branch":"main"}',
                     tag,
+                    '# 3.2.01',
                 ]
                 context = core.ReleaseContext(
                     root=root,
@@ -1414,6 +1480,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
     ) -> None:
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            sdk_notes = root / 'sdk/RELEASE.md'
+            sdk_notes.parent.mkdir()
+            sdk_notes.write_bytes(
+                b'# Current Version (in development)\n\n# 3.1.0\n'
+            )
             changelog = root / 'CHANGELOG.md'
             prefix = (
                 'Changelog\n\n## Unreleased\n\n### Upgrade notes\n\nRésumé.\n\n'
@@ -1449,6 +1520,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     encoding: str | None = None,
                 ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', 'sdk-3.2.0:sdk/RELEASE.md']:
+                        if encoding != 'utf-8':
+                            raise AssertionError('Expected UTF-8 SDK notes')
+                        return '# 3.2.0\n\nPublished SDK notes.\n'
                     if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
                         if encoding != 'utf-8':
                             raise AssertionError(
@@ -1503,6 +1578,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
     def test_sync_master_skip_local_review_bypasses_commit_prompt(self) -> None:
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            sdk_notes = root / 'sdk/RELEASE.md'
+            sdk_notes.parent.mkdir()
+            sdk_notes.write_bytes(
+                b'# Current Version (in development)\n\n# 3.1.0\n'
+            )
             (root / 'CHANGELOG.md').write_text('Changelog\n')
             state = core.ReleaseState(root / 'state.json')
             state.answers['skip_local_review'] = True
@@ -1525,6 +1605,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     encoding: str | None = None,
                 ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', 'sdk-3.2.0:sdk/RELEASE.md']:
+                        if encoding != 'utf-8':
+                            raise AssertionError('Expected UTF-8 SDK notes')
+                        return '# 3.2.0\n\nPublished SDK notes.\n'
                     if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
                         return (
                             'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
@@ -1565,6 +1649,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
         """
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            sdk_notes = root / 'sdk/RELEASE.md'
+            sdk_notes.parent.mkdir()
+            sdk_notes.write_bytes(
+                b'# Current Version (in development)\n\n# 3.1.0\n'
+            )
             (root / 'CHANGELOG.md').write_text('Changelog\n')
             version_file = root / 'sdk/python/kfp/version.py'
             version_file.parent.mkdir(parents=True)
@@ -1607,6 +1696,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     encoding: str | None = None,
                 ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', 'sdk-3.2.0:sdk/RELEASE.md']:
+                        if encoding != 'utf-8':
+                            raise AssertionError('Expected UTF-8 SDK notes')
+                        return '# 3.2.0\n\nPublished SDK notes.\n'
                     if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
                         return (
                             'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
@@ -1632,6 +1725,14 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             ):
                 steps.step_sync_master(context)
 
+            self.assertEqual(
+                'Published SDK notes.' in sdk_notes.read_text(), include_sdk
+            )
+            self.assertEqual(
+                ['git', 'show', 'sdk-3.2.0:sdk/RELEASE.md']
+                in context.runner.commands,
+                include_sdk,
+            )
             self.assertEqual(len(seen_by_bump), 1)
             return (
                 seen_by_bump[0],

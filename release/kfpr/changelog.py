@@ -12,20 +12,30 @@ if TYPE_CHECKING:
     from markdown_it.rules_inline import StateInline
 
 
+SDK_TEMPLATE = (
+    '## Features',
+    '## Breaking changes',
+    '## Deprecations',
+    '## Bug fixes and other changes',
+)
+
+
 def _markdown_lines(text: str) -> list[str]:
     """Split at LF, CR or CRLF, preserving the original line endings."""
     return StringIO(text, newline='').readlines()
 
 
-def _sections(lines: list[str], env: dict) -> Iterator[tuple[str, int, int]]:
-    """Find level-two headings outside code samples."""
+def _sections(
+    lines: list[str], env: dict, level: str
+) -> Iterator[tuple[str, int, int]]:
+    """Find release headings outside code samples."""
     from markdown_it import MarkdownIt
 
     headings = [
         token.map[0]
         for token in MarkdownIt('commonmark').parse(''.join(lines), env)
         if token.type == 'heading_open'
-        and token.tag == 'h2'
+        and token.tag == level
         and token.level == 0
     ]
     for start, end in zip(headings, headings[1:] + [len(lines)]):
@@ -71,6 +81,8 @@ def _remaining_notes(
     published: list[str],
     development_env: dict,
     release_env: dict,
+    *,
+    keep_headings: tuple[str, ...],
 ) -> list[str]:
     """Keep new or edited notes, including changes within a shared list."""
     from markdown_it import MarkdownIt
@@ -94,6 +106,8 @@ def _remaining_notes(
     ]
     for heading in reversed(headings):
         start, end = heading.map
+        if lines[start].strip() in keep_headings:
+            continue
         stop = next(
             (
                 h.map[0]
@@ -154,7 +168,7 @@ def _destination(href: str, title: str | None) -> str:
     return dest
 
 
-def _pin_links(entry: str, version: str, env: dict) -> str:
+def _pin_links(entry: str, version: str, env: dict, sdk_tag: str | None) -> str:
     """Inline references from the full tag and pin relative link targets."""
     from markdown_it import MarkdownIt
     from markdown_it.rules_inline import image, link
@@ -180,24 +194,29 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
             t for t in state.tokens[count:] if t.type in ('link_open', 'image')
         )
         href = token.attrGet('src' if is_image else 'href') or ''
-        relative = href and not re.match(
-            r'^(?:[a-zA-Z][\w+.-]*:|[/#?]|\.\./)', href
-        )
+        relative = href and not re.match(r'^(?:[a-zA-Z][\w+.-]*:|[/#?])', href)
         label_end = (
             state.md.helpers.parseLinkLabel(state, start + int(is_image)) + 1
         )
         view = 'raw' if is_image else 'blob'
-        base = f'https://github.com/{REPO}/{view}/{version}/'
+        base = f'https://github.com/{REPO}/{view}/{sdk_tag or version}/'
+        prefix = './'
+        if href.startswith('../'):
+            # SDK links can step up once from sdk/ to the repository root.
+            relative = sdk_tag is not None and not href.startswith('../../')
+            prefix = '../'
+        elif sdk_tag:
+            base += 'sdk/'
         if token.meta.get('label'):
             if relative:
-                href = base + href.removeprefix('./')
+                href = base + href.removeprefix(prefix)
             dest = _destination(href, token.attrGet('title'))
             edits.append((label_end, state.pos, f'({dest})'))
         elif relative:
             dest = label_end + 1
             while state.src[dest].isspace() or state.src[dest] == '<':
                 dest += 1
-            skip = 2 if state.src.startswith('./', dest) else 0
+            skip = len(prefix) if state.src.startswith(prefix, dest) else 0
             edits.append((dest, dest + skip, base))
         return True
 
@@ -244,32 +263,43 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
     return ''.join(lines).rstrip()
 
 
-def sync_entry(text: str, tagged: str, version: str) -> str:
+def sync_entry(
+    text: str, tagged: str, version: str, *, sdk_tag: str | None = None
+) -> str:
     """Import one tagged release and retain later development edits."""
     lines = _markdown_lines(text)
     release = _markdown_lines(tagged)
-    heading = re.compile(rf'^## {re.escape(version)}(?:\s|$)')
+    level = 'h1' if sdk_tag else 'h2'
+    current = (
+        '# Current Version (in development)' if sdk_tag else '## Unreleased'
+    )
+    marker = '#' if sdk_tag else '##'
+    heading = re.compile(rf'^{marker} {re.escape(version)}(?:\s|$)')
     development_env: dict = {}
     release_env: dict = {}
     unreleased = None
     insert = len(lines)
-    for title, start, end in _sections(lines, development_env):
+    for title, start, end in _sections(lines, development_env, level):
         if heading.match(title):
             return text
-        if title == '## Unreleased':
+        if title == current:
             unreleased = start + 1
             insert = end
         elif insert == len(lines):
             insert = start
 
-    for title, start, end in _sections(release, release_env):
+    for title, start, end in _sections(release, release_env, level):
         if heading.match(title):
             break
     else:
-        raise ValueError(f'Missing CHANGELOG.md section for {version} in tag')
+        path = 'sdk/RELEASE.md' if sdk_tag else 'CHANGELOG.md'
+        raise ValueError(f'Missing {path} section for {version} in tag')
+
+    if sdk_tag and unreleased is None:
+        raise ValueError('Missing SDK development section in sdk/RELEASE.md')
 
     entry = _pin_links(
-        ''.join(release[start:end]).rstrip(), version, release_env
+        ''.join(release[start:end]).rstrip(), version, release_env, sdk_tag
     )
     before = lines[:insert]
     if unreleased is not None:
@@ -278,6 +308,7 @@ def sync_entry(text: str, tagged: str, version: str) -> str:
             release[start + 1 : end],
             development_env,
             release_env,
+            keep_headings=SDK_TEMPLATE if sdk_tag else (),
         )
         definitions = _shared_definitions(
             lines, before + lines[insert:], development_env
