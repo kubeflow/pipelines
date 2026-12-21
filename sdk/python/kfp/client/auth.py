@@ -17,7 +17,8 @@ import json
 import logging
 import os
 import stat
-from typing import Any, Callable, Dict, Generator, Iterable, Optional, Tuple, Union
+from typing import (Any, Callable, Dict, Generator, Iterable, Optional, Tuple,
+                    Union)
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 from webbrowser import open_new_tab
