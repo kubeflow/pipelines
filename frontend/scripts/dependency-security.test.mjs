@@ -60,6 +60,7 @@ const scopes = {
   },
   '../package-lock.json': {
     ...tooling,
+    semver: '>=5.7.3 <6 || >=6.3.2 <7 || >=7.8.6',
     storybook: '>=10.6.2 <11 || >=11.0.2 <12',
     zod: '>=4.6.6 <5',
   },
