@@ -1337,6 +1337,38 @@ class MergeGroupTest(unittest.TestCase):
                 self.assertNotIn('error', late)
                 self.assertEqual(late['writes'], [])
 
+    def test_trigger_failure_skips_only_confirmed_removal(self):
+        from merge_queue_admission_test import entry, queue
+
+        prior = success_status(reconcile()['writes'][-1])
+        rerun = good_run(run_attempt=2, status='in_progress', conclusion=None)
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for snapshot, refs, removed in [
+            (queue([]), [None], True),
+            (queue([]), [REBUILT], True),
+            (active, [HEAD], False),
+            (active, [None], False),
+            (queue([], totalCount=1), [None], False),
+            (queue([]), [None, HEAD], False),
+        ]:
+            with self.subTest(snapshot=snapshot, refs=refs):
+                result = reconcile(
+                    event=rerun,
+                    runs=[rerun],
+                    priorStatus=prior,
+                    triggerError=True,
+                    refs={'heads/' + BRANCH: refs},
+                    queues=[snapshot],
+                )
+                if removed:
+                    self.assertNotIn('error', result)
+                    self.assertEqual(result['writes'], [])
+                else:
+                    self.assertIn('error', result)
+                    self.assertEqual(
+                        [w['state'] for w in result['writes']], ['failure']
+                    )
+
     def test_missing_ref_requires_confirmed_candidate_removal(self):
         from merge_queue_admission_test import entry, queue
 

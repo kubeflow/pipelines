@@ -196,10 +196,10 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
   loadInventory = loadBaseInventory, group: requestedGroup, now = Date.now}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
-  const candidateRef = async () => {
+  const candidateRef = async (requireMatch = Boolean(requestedGroup)) => {
     try {
       const head = await readRef(github, context, group.branch);
-      if (requestedGroup && head !== group.head) {
+      if (requireMatch && head !== group.head) {
         throw new MissingQueueCandidate('Queue candidate ref was replaced');
       }
       return head;
@@ -259,8 +259,15 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     // Revoke an active attempt before fetching and parsing the full inventory.
     // Queued events can arrive late, so confirm the run still needs validation.
     if (receipt && context.payload.workflow_run && context.payload.workflow_run.status !== 'completed') {
-      const trigger = await triggeringRun(github, context, group);
-      if (trigger && trigger.status !== 'completed') receipt = null;
+      try {
+        const trigger = await triggeringRun(github, context, group);
+        if (trigger && trigger.status !== 'completed') receipt = null;
+      } catch (error) {
+        // A failed lookup may outlive the candidate. Route a missing or
+        // replaced ref through the same queue and ref confirmation below.
+        await candidateRef(true);
+        throw error;
+      }
     }
     // A late active event must not revoke green after the queue ref is gone.
     if (await candidateRef() !== group.head) {
