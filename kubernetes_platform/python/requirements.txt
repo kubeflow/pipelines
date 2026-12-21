@@ -136,7 +136,7 @@ urllib3==2.6.3 ; python_full_version < '3.10'
     #   kfp-server-api
     #   kubernetes
     #   requests
-urllib3==2.8.0 ; python_full_version >= '3.10'
+urllib3==2.8.1 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   kfp
