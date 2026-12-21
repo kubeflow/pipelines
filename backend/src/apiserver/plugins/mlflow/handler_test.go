@@ -17,6 +17,7 @@ package mlflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -952,4 +954,171 @@ func TestSyncParentAndNestedRuns_Pagination(t *testing.T) {
 	found := strings.Join(updateCalls, " | ")
 	assert.Contains(t, found, "nested-p1")
 	assert.Contains(t, found, "nested-p2")
+}
+
+func recoverParentServer(t *testing.T, runJSON string, experimentName string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/get":
+			assert.Equal(t, "parent-1", r.URL.Query().Get("run_id"))
+			if runJSON == "" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"gone"}`))
+				return
+			}
+			_, _ = w.Write([]byte(runJSON))
+		case "/api/2.0/mlflow/experiments/get":
+			assert.Equal(t, "exp-1", r.URL.Query().Get("experiment_id"))
+			if experimentName == "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-1","name":"` + experimentName + `"}}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func mlflowRunJSON(status, ownerRunID string) string {
+	return `{"run":{"info":{"run_id":"parent-1","experiment_id":"exp-1","status":"` + status + `"},` +
+		`"data":{"tags":[{"key":"kfp.pipeline_run_id","value":"` + ownerRunID + `"}]}}}`
+}
+
+func TestRecoverParent(t *testing.T) {
+	setupSAToken(t)
+	for _, test := range []struct {
+		name           string
+		run            string
+		experimentName string
+		wantOutput     bool
+		wantName       string
+		wantError      bool
+	}{
+		{name: "open parent of the run", run: mlflowRunJSON("RUNNING", "run-1"), experimentName: "Default", wantOutput: true, wantName: "Default"},
+		{name: "experiment name is unavailable", run: mlflowRunJSON("RUNNING", "run-1"), wantOutput: true},
+		{name: "parent of another run", run: mlflowRunJSON("RUNNING", "run-2"), experimentName: "Default"},
+		{name: "parent that already ended", run: mlflowRunJSON("FINISHED", "run-1"), experimentName: "Default"},
+		{name: "parent that does not exist", wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := recoverParentServer(t, test.run, test.experimentName)
+
+			output, err := NewMLflowRunHandler().RecoverParent(context.Background(), "run-1", "ns1", "parent-1", testResolvedConfig(server.URL))
+
+			if test.wantError {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if !test.wantOutput {
+				assert.Nil(t, output)
+				return
+			}
+			require.NotNil(t, output)
+			assert.Equal(t, apiv2.PluginState_PLUGIN_SUCCEEDED, output.State)
+			assert.Equal(t, "parent-1", apiserverPlugins.GetStringEntry(output, EntryRootRunID))
+			assert.Equal(t, "exp-1", apiserverPlugins.GetStringEntry(output, EntryExperimentID))
+			assert.Equal(t, test.wantName, apiserverPlugins.GetStringEntry(output, EntryExperimentName))
+		})
+	}
+}
+
+// Only an answer that says MLflow cannot serve the request now is worth
+// retrying: a 403 stays a 403, and a 500 can be the permanent answer for one run.
+func TestRecoverParentMarksOnlyUnavailableAnswersAsTransient(t *testing.T) {
+	setupSAToken(t)
+	for _, test := range []struct {
+		status    int
+		wantRetry bool
+	}{
+		{status: http.StatusTooManyRequests, wantRetry: true},
+		{status: http.StatusBadGateway, wantRetry: true},
+		{status: http.StatusServiceUnavailable, wantRetry: true},
+		{status: http.StatusGatewayTimeout, wantRetry: true},
+		{status: http.StatusInternalServerError},
+		{status: http.StatusForbidden},
+		{status: http.StatusNotFound},
+	} {
+		t.Run(http.StatusText(test.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(test.status)
+			}))
+			t.Cleanup(server.Close)
+
+			// A 5xx is retried until the client timeout, so a short one keeps the test
+			// quick and leaves the status as the only thing that can mark the error.
+			cfg := testResolvedConfig(server.URL)
+			cfg.Config.Timeout = "1s"
+			_, err := NewMLflowRunHandler().RecoverParent(context.Background(), "run-1", "ns1", "parent-1", cfg)
+
+			require.Error(t, err)
+			assert.Equal(t, test.wantRetry, errors.Is(err, apiserverPlugins.ErrTransientRecovery))
+		})
+	}
+}
+
+// MLflow closing the connection while it restarts is as temporary as a 503.
+func TestRecoverParentMarksAClosedConnectionAsTransient(t *testing.T) {
+	setupSAToken(t)
+	for name, partial := range map[string]string{
+		"before any answer":         "",
+		"in the middle of the body": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"run\":",
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					return
+				}
+				_, _ = conn.Write([]byte(partial))
+				_ = conn.Close()
+			}))
+			t.Cleanup(server.Close)
+
+			cfg := testResolvedConfig(server.URL)
+			cfg.Config.Timeout = "1s"
+			_, err := NewMLflowRunHandler().RecoverParent(context.Background(), "run-1", "ns1", "parent-1", cfg)
+
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, apiserverPlugins.ErrTransientRecovery))
+		})
+	}
+}
+
+func TestRecoverParentRequiresResolvedConfig(t *testing.T) {
+	_, err := NewMLflowRunHandler().RecoverParent(context.Background(), "run-1", "ns1", "parent-1", nil)
+	require.Error(t, err)
+}
+
+// The experiment name is only displayed, so a lookup that stalls must not hold
+// the caller or keep the parent from being used.
+func TestRecoverParentDoesNotWaitForAStalledExperimentLookup(t *testing.T) {
+	setupSAToken(t)
+	previous := experimentNameTimeout
+	experimentNameTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { experimentNameTimeout = previous })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/2.0/mlflow/runs/get" {
+			_, _ = w.Write([]byte(mlflowRunJSON("RUNNING", "run-1")))
+			return
+		}
+		select {
+		case <-time.After(3 * time.Second):
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-1","name":"Default"}}`))
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	started := time.Now()
+	output, err := NewMLflowRunHandler().RecoverParent(context.Background(), "run-1", "ns1", "parent-1", testResolvedConfig(server.URL))
+
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	assert.Empty(t, apiserverPlugins.GetStringEntry(output, EntryExperimentName))
+	assert.Less(t, time.Since(started), 2*time.Second)
 }

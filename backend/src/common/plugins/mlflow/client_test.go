@@ -17,12 +17,15 @@ package mlflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -821,6 +824,313 @@ func TestBuildURL_TrimsTrailingSlash(t *testing.T) {
 	assert.Equal(t, "http://mlflow.example.com/prefix/api/2.0/mlflow/runs/create", u.String())
 }
 
+// A retried 5xx is the server's answer. Callers decide on the status, so it
+// must survive the retries whether they run out or the deadline ends them.
+func TestDoWithRetry_KeepsTheStatusWhenRetriesRunOut(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error_code":"TEMPORARILY_UNAVAILABLE","message":"try later"}`))
+			}))
+			defer server.Close()
+
+			_, err := newTestClient(t, server.URL).GetRun(context.Background(), "run-1")
+
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+			assert.Equal(t, "try later", apiErr.Message)
+		})
+	}
+}
+
+func TestDoWithRetry_KeepsTheStatusWhenTheDeadlineEndsRetries(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			c, err := NewClient(Config{Endpoint: server.URL, Retry: RetryPolicy{
+				InitialInterval: 20 * time.Millisecond, MaxInterval: 20 * time.Millisecond, MaxElapsedTime: time.Minute,
+			}})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+
+			_, err = c.GetRun(ctx, "run-1")
+
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+		})
+	}
+}
+
+func TestDoWithRetry_ReturnsCancellationAfterAServerError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	c, err := NewClient(Config{Endpoint: server.URL, Retry: RetryPolicy{
+		InitialInterval: 20 * time.Millisecond, MaxInterval: 20 * time.Millisecond, MaxElapsedTime: time.Minute,
+	}})
+	require.NoError(t, err)
+
+	_, err = c.GetRun(ctx, "run-1")
+
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The last attempt describes the server now: a refused connection after an
+// earlier 503 is not a 503.
+func TestRetryRoundTripper_ReportsTheLastAttempt(t *testing.T) {
+	calls := 0
+	rt := &retryRoundTripper{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+			return nil, syscall.ECONNREFUSED
+		}),
+		retry: RetryPolicy{InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: 30 * time.Millisecond},
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://mlflow.example.com"+pathRunsGet, nil)
+	require.NoError(t, err)
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, resp)
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+}
+
+// Cancellation after a 5xx ends the call with the cancellation, not with the
+// answer the server gave.
+func TestRetryRoundTripper_CancellationAfterAnAnswerEndsWithCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := &retryRoundTripper{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cancel()
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+		retry: RetryPolicy{InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: time.Second},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mlflow.example.com"+pathRunsGet, nil)
+	require.NoError(t, err)
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, resp)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// A deadline that ends the next attempt must not hide the answer the first
+// attempt got.
+func TestCallWithIdempotentRetry_KeepsTheAnswerWhenTheDeadlineEndsTheNextAttempt(t *testing.T) {
+	c := newTestClient(t, "http://mlflow.example.com")
+	ctx, cancel := context.WithTimeout(context.Background(), idempotentRetryInitialBackoff+100*time.Millisecond)
+	defer cancel()
+	attempts := 0
+
+	_, err := c.callWithIdempotentRetry(ctx, func() ([]byte, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &APIError{StatusCode: http.StatusInternalServerError, Message: "try later"}
+		}
+		<-ctx.Done()
+		return nil, &url.Error{Op: "Get", URL: "http://mlflow.example.com", Err: ctx.Err()}
+	})
+
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+}
+
+// When every attempt ends before the deadline, a 500 followed by client
+// timeouts still counts as the answer MLflow gave.
+func TestCallWithIdempotentRetry_KeepsTheAnswerWhenTimeoutsUseUpTheAttempts(t *testing.T) {
+	c := newTestClient(t, "http://mlflow.example.com")
+	attempts := 0
+
+	_, err := c.callWithIdempotentRetry(context.Background(), func() ([]byte, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &APIError{StatusCode: http.StatusInternalServerError, Message: "try later"}
+		}
+		return nil, &url.Error{Op: "Get", URL: "http://mlflow.example.com", Err: context.DeadlineExceeded}
+	})
+
+	require.Equal(t, MaxIdempotentAttempts, attempts)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+}
+
+// A connection error after an answer means the server is not answering now,
+// so the connection error is what the caller gets when the attempts run out.
+func TestCallWithIdempotentRetry_ReturnsTheConnectionErrorAfterAnAnswerWhenAttemptsRunOut(t *testing.T) {
+	c := newTestClient(t, "http://mlflow.example.com")
+	attempts := 0
+
+	_, err := c.callWithIdempotentRetry(context.Background(), func() ([]byte, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &APIError{StatusCode: http.StatusServiceUnavailable, Message: "try later"}
+		}
+		return nil, &url.Error{Op: "Get", URL: "http://mlflow.example.com", Err: syscall.ECONNREFUSED}
+	})
+
+	require.Equal(t, MaxIdempotentAttempts, attempts)
+	var apiErr *APIError
+	assert.False(t, errors.As(err, &apiErr), "the 503 must not hide the later connection error")
+	assert.ErrorIs(t, err, syscall.ECONNREFUSED)
+}
+
+// http.Client.Timeout can end the last attempt with a plain transport error
+// instead of a context error. The answer from the attempt before still stands.
+func TestRetryRoundTripper_KeepsTheAnswerWhenTheTimerEndsTheLastAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	calls := 0
+	rt := &retryRoundTripper{
+		next: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+			time.Sleep(time.Until(deadline))
+			return nil, errors.New("net/http: request canceled")
+		}),
+		retry: RetryPolicy{InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: time.Minute},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mlflow.example.com"+pathRunsGet, nil)
+	require.NoError(t, err)
+
+	resp, err := rt.RoundTrip(req)
+
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
+
+// The client timeout and the operation deadline end together here, so the
+// transport sees either one first. Both must keep the 500 from the first attempt.
+func TestGetRun_KeepsTheAnswerWhenTheClientTimeoutEndsTheLastAttempt(t *testing.T) {
+	const runs = 10
+	lost := 0
+	for i := 0; i < runs; i++ {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			<-r.Context().Done()
+		}))
+		c, err := NewClient(Config{
+			Endpoint:   server.URL,
+			HTTPClient: &http.Client{Timeout: 300 * time.Millisecond},
+			Retry:      RetryPolicy{InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: time.Minute},
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+
+		_, err = c.GetRun(ctx, "run-1")
+
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			lost++
+		}
+		cancel()
+		server.Close()
+	}
+	assert.Zero(t, lost, "runs that lost the 500 out of %d", runs)
+}
+
+// A connection reset inside an attempt means the server stopped answering, so
+// the 500 from an earlier attempt must not survive the timeouts that follow.
+func TestGetRun_DropsTheEarlierAnswerWhenAResetFollowsIt(t *testing.T) {
+	status := func(code int, closeConn bool) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			if closeConn {
+				// A reset on a reused connection is retried by net/http itself, so
+				// the reset has to arrive on a new one.
+				w.Header().Set("Connection", "close")
+			}
+			w.WriteHeader(code)
+		}
+	}
+	reset := func(w http.ResponseWriter) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}
+	tests := []struct {
+		name string
+		// Replies by request number. Every other request waits for the timeout.
+		replies map[int32]func(http.ResponseWriter)
+	}{
+		{
+			name: "after a 503 in the same attempt",
+			replies: map[int32]func(http.ResponseWriter){
+				1: status(http.StatusInternalServerError, false),
+				3: status(http.StatusServiceUnavailable, true),
+				4: reset,
+			},
+		},
+		{
+			name: "as the first request of a later attempt",
+			replies: map[int32]func(http.ResponseWriter){
+				1: status(http.StatusInternalServerError, false),
+				3: reset,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			restore := idempotentRetryInitialBackoff
+			idempotentRetryInitialBackoff = time.Millisecond
+			defer func() { idempotentRetryInitialBackoff = restore }()
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if reply, ok := tt.replies[requests.Add(1)]; ok {
+					reply(w)
+					return
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			c, err := NewClient(Config{
+				Endpoint:   server.URL,
+				HTTPClient: &http.Client{Timeout: 300 * time.Millisecond},
+				Retry:      RetryPolicy{InitialInterval: time.Millisecond, MaxInterval: time.Millisecond, MaxElapsedTime: time.Minute},
+			})
+			require.NoError(t, err)
+
+			_, err = c.GetRun(context.Background(), "run-1")
+
+			// A slow machine can let the timer end an attempt before the reset,
+			// which leaves a 503 or the 500 itself. Only the 500 is wrong here.
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				assert.NotEqual(t, http.StatusInternalServerError, apiErr.StatusCode, "the 500 must not outlive a reset")
+			}
+			assert.True(t, isRetryableTransientError(err), "the caller must see a transient failure, got %v", err)
+		})
+	}
+}
+
 // ---- Helpers ----
 
 func newTestClient(t *testing.T, endpoint string) *Client {
@@ -1115,4 +1425,57 @@ func TestGetExperimentByName_RetriesClientTimeoutWithFreshRequest(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, "77", exp.ID)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(&calls), int32(2), "the per-call timeout must be retried with a fresh request")
+}
+
+func TestGetRun_Success(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, pathRunsGet, r.URL.Path)
+		assert.Equal(t, "run-1", r.URL.Query().Get("run_id"))
+		_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"run-1","experiment_id":"7","status":"RUNNING"},` +
+			`"data":{"tags":[{"key":"owner","value":"kfp"}]}}}`))
+	}))
+	defer server.Close()
+
+	run, err := newTestClient(t, server.URL).GetRun(context.Background(), "run-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, "7", run.Info.ExperimentID)
+	assert.Equal(t, "RUNNING", run.Info.Status)
+	assert.Equal(t, []Tag{{Key: "owner", Value: "kfp"}}, run.Data.Tags)
+}
+
+func TestGetRun_NotFound(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"gone"}`))
+	}))
+	defer server.Close()
+
+	_, err := newTestClient(t, server.URL).GetRun(context.Background(), "run-1")
+
+	require.Error(t, err)
+	assert.True(t, IsNotFoundError(err))
+}
+
+func TestGetRun_RetriesTransientThenSucceeds(t *testing.T) {
+	restore := idempotentRetryInitialBackoff
+	idempotentRetryInitialBackoff = time.Millisecond
+	defer func() { idempotentRetryInitialBackoff = restore }()
+
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"run-1","status":"RUNNING"},"data":{}}}`))
+	}))
+	defer server.Close()
+
+	run, err := newTestClientWithFastRetry(t, server.URL).GetRun(context.Background(), "run-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, "RUNNING", run.Info.Status)
+	assert.Equal(t, int32(2), atomic.LoadInt32(&calls))
 }

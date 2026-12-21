@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -40,6 +41,18 @@ type PluginParentRecoverer interface {
 }
 
 var _ PluginParentRecoverer = (*RunPluginDispatcherImpl)(nil)
+
+// ErrTransientRecovery marks a recovery failure that a later attempt can fix,
+// such as the plugin backend being unavailable. A definitive answer is not one.
+var ErrTransientRecovery = errors.New("transient plugin parent recovery failure")
+
+// TransientRecoveryError marks err as one that a later attempt can fix.
+func TransientRecoveryError(err error) error {
+	if errors.Is(err, ErrTransientRecovery) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrTransientRecovery, err)
+}
 
 // parentRecoverer is implemented by handlers that can confirm a recorded parent.
 type parentRecoverer interface {
@@ -67,7 +80,7 @@ func (d *RunPluginDispatcherImpl) RecoverPluginsOutput(ctx context.Context, runI
 	}
 	configs, err := d.RetrieveMultiUserModeConfigOverrides(ctx, runID, namespace)
 	if err != nil {
-		return nil, err
+		return nil, transientIfRetryable(err)
 	}
 	outputs := map[string]*apiv2.PluginOutput{}
 	var recoverErrors []error
@@ -79,14 +92,16 @@ func (d *RunPluginDispatcherImpl) RecoverPluginsOutput(ctx context.Context, runI
 		}
 		cfg, err := handler.ResolveRunPluginConfig(ctx, d.kubeClients.GetClientSet(), configs[handler.Name()], namespace)
 		if err != nil || cfg == nil {
-			recoverErrors = append(recoverErrors, fmt.Errorf("cannot resolve %s config to recover a parent: %v", handler.Name(), err))
+			recoverErrors = append(recoverErrors, transientIfRetryable(
+				fmt.Errorf("cannot resolve %s config to recover a parent: %w", handler.Name(), err)))
 			continue
 		}
 		pluginCtx, cancel := context.WithTimeout(ctx, handler.GetPluginOperationTimeout(cfg))
 		output, err := recoverer.RecoverParent(pluginCtx, runID, namespace, parentID, cfg)
 		cancel()
 		if err != nil {
-			recoverErrors = append(recoverErrors, fmt.Errorf("failed to recover %s parent %q: %w", handler.Name(), parentID, err))
+			recoverErrors = append(recoverErrors, transientIfRetryable(
+				fmt.Errorf("failed to recover %s parent %q: %w", handler.Name(), parentID, err)))
 			continue
 		}
 		if output != nil {
@@ -96,9 +111,25 @@ func (d *RunPluginDispatcherImpl) RecoverPluginsOutput(ctx context.Context, runI
 	return outputs, errors.Join(recoverErrors...)
 }
 
+// transientIfRetryable marks err when it came from a temporary Kubernetes API
+// or network condition.
+func transientIfRetryable(err error) error {
+	if isTransientConfigError(err) {
+		return TransientRecoveryError(err)
+	}
+	return err
+}
+
+// orphanEndTimeout bounds ending the parents of a removed orphan. Closing their
+// nested runs takes a call per run and the Workflow is gone, so nothing retries.
+// It is a variable so that tests can shorten it.
+var orphanEndTimeout = 30 * time.Second
+
 // OnOrphanRemoved never persists plugin output: there is no run row. A later
 // call finds the parents already ended, and concurrent calls write the same
-// status.
+// status. The parents end FAILED whatever phase the execution reached, because
+// the caller was told that creating the run failed. Ending them gets its own
+// budget, so a slow lookup cannot leave them open.
 func (d *RunPluginDispatcherImpl) OnOrphanRemoved(ctx context.Context, runID, namespace string, execution util.ExecutionSpec) error {
 	outputs, recoverErr := d.RecoverPluginsOutput(ctx, runID, namespace, execution)
 	if len(outputs) == 0 {
@@ -108,7 +139,9 @@ func (d *RunPluginDispatcherImpl) OnOrphanRemoved(ctx context.Context, runID, na
 		RunID: runID, Namespace: namespace, State: string(model.RuntimeStateFailed),
 		PluginsOutput: outputs,
 	}
-	return errors.Join(recoverErr, d.finalizeUnpersistedParents(ctx, orphan, "removed orphan"))
+	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orphanEndTimeout)
+	defer cancel()
+	return errors.Join(recoverErr, d.finalizeUnpersistedParents(endCtx, orphan, "removed orphan"))
 }
 
 // SetExecutionPluginParents records ownership before Kubernetes arbitrates run creation.
