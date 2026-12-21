@@ -856,6 +856,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	err = executionSpec.Validate(false, false)
 	if err != nil {
+		if util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
+			return nil, util.Wrapf(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
+		}
 		return nil, util.NewInternalServerError(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
 	}
 	// Create argo workflow CR resource

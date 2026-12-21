@@ -193,10 +193,8 @@ func (w *Workflow) walkTemplates(visit func(*workflowapi.Template) error) error 
 		if tmpl == nil {
 			return nil
 		}
-		if visit != nil {
-			if err := visit(tmpl); err != nil {
-				return err
-			}
+		if err := visit(tmpl); err != nil {
+			return err
 		}
 		for i := range tmpl.Steps {
 			for j := range tmpl.Steps[i].Steps {
@@ -245,12 +243,6 @@ func (w *Workflow) walkTemplates(visit func(*workflowapi.Template) error) error 
 		}
 	}
 	return nil
-}
-
-// validateNoExternalTemplateReferences rejects template references because KFP
-// does not resolve them while validating or authorizing a workflow.
-func (w *Workflow) validateNoExternalTemplateReferences() error {
-	return w.walkTemplates(nil)
 }
 
 // ServiceAccounts returns every service account that pods created by the
@@ -1075,18 +1067,15 @@ func (w *Workflow) PersistedFinalState() bool {
 }
 
 func (w *Workflow) Validate(lint, ignoreEntrypoint bool) error {
-	// Argo validation receives no external-template getters, so reject
-	// references instead of allowing validation to dereference a nil getter.
-	if err := w.validateNoExternalTemplateReferences(); err != nil {
+	candidate, err := w.validationCopy()
+	if err != nil {
 		return err
 	}
-	err := validate.Workflow(ArgoContext(), nil, nil, w.Workflow, nil, validate.Opts{
+	return validate.Workflow(ArgoContext(), nil, nil, candidate, nil, validate.Opts{
 		Lint:                       lint,
 		IgnoreEntrypoint:           ignoreEntrypoint,
 		WorkflowTemplateValidation: false, // not used by kubeflow
 	})
-
-	return err
 }
 
 func (w *Workflow) Decompress() error {
