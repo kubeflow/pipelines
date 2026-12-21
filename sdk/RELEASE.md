@@ -2,6 +2,14 @@
 
 ## Features
 
+* Sharing private pipelines requires a backend from the same release and SQL
+  pipeline storage. Pass `shared_namespaces` on upload, replace or clear grants
+  with `Client.update_pipeline_sharing`, and discover incoming shares with
+  `Client.list_pipelines(include_shared_with_namespace=True)`.
+  `kfp pipeline create` can now upload private pipelines via
+  `--pipeline-namespace` and share them via repeatable `--shared-namespace`.
+  Name lookups (`get_pipeline_id`, `--pipeline-name`) stay owner-scoped.
+
 * The backend's canonical API is now `/apis/v2`, with `V2…` models. The Python
   SDK keeps calling `/apis/v2beta1` so a routine SDK update does not require a
   server prefix upgrade. Python `V2beta1…` model imports remain aliases of the

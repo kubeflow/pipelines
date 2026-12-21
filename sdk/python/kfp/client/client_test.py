@@ -1068,6 +1068,169 @@ class TestClient(parameterized.TestCase):
                 self.client.get_kfp_healthz(max_attempts=max_attempts)
         get_healthz.assert_not_called()
 
+    @parameterized.parameters((None,), (['analytics', 'prod'],))
+    def test_namespace_sharing_upload(self, namespaces):
+        response = Mock(data=b'{"pipeline_id":"id"}')
+        response.getheader.return_value = 'application/json'
+        with (
+            tempfile.NamedTemporaryFile(suffix='.yaml') as package,
+            patch.object(
+                self.client._upload_api.api_client,
+                'request',
+                return_value=response,
+            ) as request,
+        ):
+            self.client.upload_pipeline(
+                package.name,
+                pipeline_name='demo',
+                namespace='dev',
+                shared_namespaces=namespaces,
+            )
+
+        query = request.call_args.kwargs['query_params']
+        self.assertIn(('namespace', 'dev'), query)
+        self.assertEqual(
+            [value for key, value in query if key == 'shared_namespaces'],
+            namespaces or [],
+        )
+
+    @parameterized.parameters((None,), (['analytics', 'prod'],))
+    def test_namespace_sharing_from_func(self, namespaces):
+        with (
+            patch.object(Compiler, 'compile'),
+            patch.object(self.client._upload_api, 'upload_pipeline') as upload,
+        ):
+            self.client.upload_pipeline_from_pipeline_func(
+                Mock(),
+                pipeline_name='demo',
+                namespace='dev',
+                shared_namespaces=namespaces,
+            )
+        self.assertEqual(upload.call_args.kwargs['namespace'], 'dev')
+        if namespaces is None:
+            self.assertIsNone(upload.call_args.kwargs.get('shared_namespaces'))
+        else:
+            self.assertEqual(
+                upload.call_args.kwargs['shared_namespaces'], namespaces
+            )
+
+    @parameterized.parameters(([],), (['analytics', 'prod'],))
+    def test_namespace_sharing_update(self, namespaces):
+        response = Mock(data=b'{"pipeline_id":"id"}')
+        response.getheader.return_value = 'application/json'
+        with patch.object(
+            self.client._pipelines_api.api_client,
+            'request',
+            return_value=response,
+        ) as request:
+            result = self.client.update_pipeline_sharing(
+                'id', shared_namespaces=namespaces
+            )
+        self.assertEqual(result.pipeline_id, 'id')
+        method, url = request.call_args.args
+        self.assertEqual(method, 'PATCH')
+        self.assertTrue(url.endswith('/pipelines/id'))
+        self.assertEqual(
+            request.call_args.kwargs['body'],
+            {'sharing': {'namespaces': namespaces}},
+        )
+
+    def test_namespace_sharing_rejects_non_list_before_compiling(self):
+        with patch.object(Compiler, 'compile') as compile_pipeline:
+            with self.assertRaisesRegex(
+                TypeError, 'shared_namespaces must be a list'
+            ):
+                self.client.upload_pipeline_from_pipeline_func(
+                    Mock(),
+                    pipeline_name='demo',
+                    namespace='dev',
+                    shared_namespaces=('analytics',),
+                )
+        compile_pipeline.assert_not_called()
+
+    @parameterized.parameters(False, True)
+    def test_namespace_sharing_upload_rejects_string(self, from_func):
+        with (
+            patch.object(Compiler, 'compile'),
+            patch.object(self.client._upload_api, 'upload_pipeline') as upload,
+            self.assertRaisesRegex(
+                TypeError,
+                '^shared_namespaces must be a list of namespace names, '
+                'not a str$',
+            ),
+        ):
+            if from_func:
+                self.client.upload_pipeline_from_pipeline_func(
+                    Mock(),
+                    pipeline_name='demo',
+                    namespace='dev',
+                    shared_namespaces='analytics',
+                )
+            else:
+                self.client.upload_pipeline(
+                    'demo.yaml',
+                    pipeline_name='demo',
+                    namespace='dev',
+                    shared_namespaces='analytics',
+                )
+        upload.assert_not_called()
+
+    @parameterized.parameters(
+        (
+            'analytics',
+            'shared_namespaces must be a list of namespace names, not a str',
+        ),
+        (None, 'shared_namespaces cannot be None'),
+    )
+    def test_namespace_sharing_update_rejects_invalid_type(
+        self, value, message
+    ):
+        with patch.object(
+            self.client._pipelines_api, 'pipeline_service_update_pipeline'
+        ) as update:
+            with self.assertRaisesRegex(TypeError, message):
+                self.client.update_pipeline_sharing('id', value)
+        update.assert_not_called()
+
+    def test_namespace_sharing_list_opt_in(self):
+        with patch.object(
+            self.client._pipelines_api, 'pipeline_service_list_pipelines'
+        ) as list_api:
+            self.client.list_pipelines(namespace='dev')
+            self.assertNotIn(
+                'include_shared_with_namespace', list_api.call_args.kwargs
+            )
+            self.client.list_pipelines(
+                namespace='dev', include_shared_with_namespace=True
+            )
+            kwargs = list_api.call_args.kwargs
+            self.assertEqual(kwargs['namespace'], 'dev')
+            self.assertIs(kwargs['include_shared_with_namespace'], True)
+
+    def test_namespace_sharing_get_pipeline_id_does_not_opt_in(self):
+        owned = Mock(pipeline_id='owned')
+        shared = Mock(pipeline_id='shared')
+        with patch.object(
+            self.client._pipelines_api, 'pipeline_service_list_pipelines'
+        ) as list_api:
+            list_api.side_effect = lambda **kwargs: Mock(
+                pipelines=[owned, shared]
+                if kwargs.get('include_shared_with_namespace')
+                else [owned]
+            )
+            self.assertEqual(
+                self.client.list_pipelines(
+                    '', 10, '', None, 'dev', True
+                ).pipelines,
+                [owned, shared],
+            )
+            self.assertEqual(
+                self.client.get_pipeline_id('demo', namespace='dev'), 'owned'
+            )
+            kwargs = list_api.call_args.kwargs
+            self.assertEqual(kwargs['namespace'], 'dev')
+            self.assertNotIn('include_shared_with_namespace', kwargs)
+
     def test_upload_pipeline_without_name(self):
 
         @component
@@ -1098,6 +1261,7 @@ class TestClient(parameterized.TestCase):
                         name='test-upload-without-name',
                         description='description',
                         namespace='ns1',
+                        shared_namespaces=None,
                     )
 
     @parameterized.parameters(None, 'tenant-ns')
@@ -1118,6 +1282,7 @@ class TestClient(parameterized.TestCase):
             name='migration-test',
             description=None,
             namespace=upload_namespace,
+            shared_namespaces=None,
         )
 
     def test_upload_pipeline_from_pipeline_func(self):
@@ -1160,6 +1325,7 @@ class TestClient(parameterized.TestCase):
                 pipeline_name='test-pipeline',
                 description='A test pipeline',
                 namespace='test-ns',
+                shared_namespaces=None,
             )
 
             self.assertEqual(result, expected_result)
@@ -1193,6 +1359,7 @@ class TestClient(parameterized.TestCase):
                     name=pipeline_name,
                     description='description',
                     namespace='ns1',
+                    shared_namespaces=None,
                 )
 
     @parameterized.parameters(
