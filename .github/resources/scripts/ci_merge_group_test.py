@@ -55,6 +55,16 @@ def good_run(**overrides):
     }
 
 
+def success_status(green):
+    return {
+        'state': 'SUCCESS',
+        'context': 'ci-passed',
+        'description': green['description'],
+        'targetUrl': green['target_url'],
+        'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+    }
+
+
 def reconcile(runs=None, lanes=None, event=None, refs=None, **overrides):
     workflows = [lane()] if lanes is None else lanes
     fixture = {
@@ -300,13 +310,7 @@ class MergeGroupTest(unittest.TestCase):
 
     def test_verified_success_survives_unchanged_reconciliation(self):
         initial = reconcile()['writes'][-1]
-        prior = {
-            'state': 'SUCCESS',
-            'context': 'ci-passed',
-            'description': initial['description'],
-            'targetUrl': initial['target_url'],
-            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
-        }
+        prior = success_status(initial)
         repeated = reconcile(priorStatus=prior)
         self.assertNotIn('error', repeated)
         self.assertEqual([], repeated['writes'])
@@ -1305,19 +1309,30 @@ class MergeGroupTest(unittest.TestCase):
                 # A sibling completion starts reconciliation after GitHub
                 # merges the exact SHA and deletes the temporary queue ref.
                 late = reconcile(
-                    priorStatus={
-                        'state': 'SUCCESS',
-                        'context': 'ci-passed',
-                        'description': green['description'],
-                        'targetUrl': green['target_url'],
-                        'creator': {
-                            '__typename': 'Bot',
-                            'login': 'github-actions',
-                        },
-                    },
+                    priorStatus=success_status(green),
                     refs={'heads/' + BRANCH: [None]},
                     queues=[queue([])],
                     **options,
+                )
+                self.assertNotIn('error', late)
+                self.assertEqual(late['writes'], [])
+
+    def test_late_active_event_preserves_merged_status(self):
+        from merge_queue_admission_test import queue
+
+        green = reconcile()['writes'][-1]
+        self.assertEqual(green['state'], 'success')
+        prior = success_status(green)
+        for status in ('requested', 'in_progress'):
+            with self.subTest(status=status):
+                # Even the direct lookup still reports an active attempt.
+                rerun = good_run(run_attempt=2, status=status, conclusion=None)
+                late = reconcile(
+                    event=rerun,
+                    runs=[rerun],
+                    priorStatus=prior,
+                    refs={'heads/' + BRANCH: [None]},
+                    queues=[queue([])],
                 )
                 self.assertNotIn('error', late)
                 self.assertEqual(late['writes'], [])

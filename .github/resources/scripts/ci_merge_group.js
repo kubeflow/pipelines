@@ -262,11 +262,12 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       const trigger = await triggeringRun(github, context, group);
       if (trigger && trigger.status !== 'completed') receipt = null;
     }
-    if (prior?.state === 'success' && !receipt) await markPending();
+    // A late active event must not revoke green after the queue ref is gone.
     if (await candidateRef() !== group.head) {
       await markPending();
       return;
     }
+    if (prior?.state === 'success' && !receipt) await markPending();
     const base = await readRef(github, context, group.baseRef);
     const inventory = await loadInventory({github, ...context.repo, root,
       pullRequest: {base: {sha: base, ref: group.baseRef, repo: {full_name:
