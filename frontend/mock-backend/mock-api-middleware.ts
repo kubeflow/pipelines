@@ -597,10 +597,7 @@ export default (app: express.Application) => {
       (candidate) => candidate.run_id === req.params.rid && candidate.task_id === req.params.taskId,
     );
     if (!task) {
-      res
-        .status(404)
-        .type('text/plain')
-        .send(`No task was found with ID: ${req.params.taskId} in run: ${req.params.rid}`);
+      res.status(404).type('text/plain').send('Task not found.');
       return;
     }
     res.json(task);
@@ -615,10 +612,7 @@ export default (app: express.Application) => {
       (candidate) => candidate.artifact_id === req.params.artifactId,
     );
     if (!artifact) {
-      res
-        .status(404)
-        .type('text/plain')
-        .send(`No artifact was found with ID: ${req.params.artifactId}`);
+      res.status(404).type('text/plain').send('Artifact not found.');
       return;
     }
     res.json(artifact);

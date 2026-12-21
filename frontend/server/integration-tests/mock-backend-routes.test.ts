@@ -251,7 +251,7 @@ describe('mock backend routes', () => {
       await request
         .get(`/apis/v2/runs/${runId}/tasks/${taskId}`)
         .expect('Content-Type', /^text\/plain/)
-        .expect(404, `No task was found with ID: ${taskId} in run: ${runId}`);
+        .expect(404, 'Task not found.');
     });
 
     it('lists and fetches a native artifact by id', async () => {
@@ -301,7 +301,7 @@ describe('mock backend routes', () => {
       await request
         .get('/apis/v2/artifacts/does-not-exist')
         .expect('Content-Type', /^text\/plain/)
-        .expect(404, 'No artifact was found with ID: does-not-exist');
+        .expect(404, 'Artifact not found.');
     });
 
     it('serves representative native artifact-task relationships', async () => {
