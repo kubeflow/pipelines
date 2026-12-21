@@ -33,9 +33,9 @@ const (
 	validationBatchPrefix = "kfp-validation-batch-"
 )
 
-// Argo substitutes parameters during validation, including once for each task
-// using a shared executor. Only the wiring of KFP's serialized arguments is
-// needed here. The compiler has already validated the underlying payloads.
+// Avoid repeatedly substituting literal compiler payloads for each call.
+// Preserve references even inside JSON strings. Argo resolves those again
+// when validating the submitted workflow.
 func maskCompilerArguments(parameters []workflowapi.Parameter) {
 	for i := range parameters {
 		param := &parameters[i]
@@ -43,19 +43,17 @@ func maskCompilerArguments(parameters []workflowapi.Parameter) {
 			continue
 		}
 		value := param.Value.String()
+		if strings.Contains(value, "{{") {
+			continue
+		}
 		switch {
 		case param.Name == "runtime-config", strings.HasPrefix(param.Name, "kubernetes-"), strings.HasPrefix(param.Name, "implementations-"):
-			// Preserve references such as the driver's kubernetes-config
-			// argument. The compiler's literal configs are always JSON objects.
-			if strings.HasPrefix(value, "{") && !strings.HasPrefix(value, "{{") {
+			if strings.HasPrefix(value, "{") {
 				*param.Value = "{}"
 			}
 		case strings.HasPrefix(param.Name, "pod-metadata-"):
-			// Keep the wrapper's parameter references and give the literal
-			// metadata keys distinct values during substitution.
-			if value != "{{inputs.parameters."+param.Name+"}}" {
-				*param.Value = workflowapi.AnyString(param.Name)
-			}
+			// Give literal metadata keys distinct values during substitution.
+			*param.Value = workflowapi.AnyString(param.Name)
 		}
 	}
 }

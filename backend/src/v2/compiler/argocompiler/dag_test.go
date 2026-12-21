@@ -550,3 +550,31 @@ func TestCompilePreservesRuntimeValuesThroughValidation(t *testing.T) {
 	require.NoError(t, util.NewWorkflow(wf).Validate(false, false))
 	require.Equal(t, before, wf)
 }
+
+func TestCompileRuntimeReferenceValidation(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"ordinary data", true},
+		{"{{workflow.uid}}", true},
+		{"{{inputs.parameters.missing}}", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			job := validationJob(t, 1, false)
+			job.RuntimeConfig = &pipelinespec.PipelineJob_RuntimeConfig{
+				ParameterValues: map[string]*structpb.Value{"text": structpb.NewStringValue(tc.value)},
+			}
+			wf, err := Compile(job, nil, nil)
+			require.NoError(t, err)
+			// Argo validates the submitted workflow, including references
+			// nested inside the serialized runtime configuration.
+			full := validate.Workflow(util.ArgoContext(), nil, nil, wf.DeepCopy(), nil, validate.Opts{})
+			require.Equal(t, tc.valid, full == nil, "submitted workflow: %v", full)
+			before := wf.DeepCopy()
+			err = util.NewWorkflow(wf).Validate(false, false)
+			require.Equal(t, tc.valid, err == nil, "API validation: %v", err)
+			require.Equal(t, before, wf)
+		})
+	}
+}

@@ -88,8 +88,8 @@ func TestWorkflowValidationPodMetadataReferences(t *testing.T) {
 	require.ErrorContains(t, w.Validate(false, false), "failed to resolve")
 }
 
-func TestWorkflowValidationKeepsCompilerValuesOpaque(t *testing.T) {
-	// Template-like text inside serialized KFP data is not an Argo input reference.
+func TestWorkflowValidationChecksEmbeddedReferences(t *testing.T) {
+	// Match the submitted workflow for references embedded in compiler arguments.
 	const payload = `{"message":"{{inputs.parameters.text}}"}`
 	for _, name := range []string{"kubernetes-worker", "implementations-importer"} {
 		t.Run(name, func(t *testing.T) {
@@ -97,7 +97,9 @@ func TestWorkflowValidationKeepsCompilerValuesOpaque(t *testing.T) {
 			workflow.Spec.Arguments.Parameters = []workflowapi.Parameter{{Name: name, Value: workflowapi.AnyStringPtr(payload)}}
 			workflow.Spec.Templates[0].Container.Args = []string{"{{workflow.parameters." + name + "}}"}
 			before := workflow.DeepCopy()
-			require.NoError(t, workflow.Validate(false, false))
+			full := validate.Workflow(ArgoContext(), nil, nil, workflow.DeepCopy(), nil, validate.Opts{})
+			err := workflow.Validate(false, false)
+			require.Equal(t, full == nil, err == nil, "submitted workflow: %v, validation copy: %v", full, err)
 			require.Equal(t, before, workflow.Workflow)
 		})
 	}
@@ -115,7 +117,9 @@ func TestWorkflowValidationKeepsCompilerValuesOpaque(t *testing.T) {
 				}}},
 			})
 			before := workflow.DeepCopy()
-			require.NoError(t, workflow.Validate(false, false))
+			full := validate.Workflow(ArgoContext(), nil, nil, workflow.DeepCopy(), nil, validate.Opts{})
+			err := workflow.Validate(false, false)
+			require.Equal(t, full == nil, err == nil, "submitted workflow: %v, validation copy: %v", full, err)
 			require.Equal(t, before, workflow.Workflow)
 		})
 	}
