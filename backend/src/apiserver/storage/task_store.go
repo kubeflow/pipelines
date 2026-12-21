@@ -109,7 +109,7 @@ type TaskStoreInterface interface {
 	// GetChildTasksByParentIDs fetches child task summaries for a batch of parent task IDs.
 	GetChildTasksByParentIDs(parentTaskIDs []string) (map[string][]*model.Task, error)
 
-	// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
+	// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
 	GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error)
 
 	// GetTaskCountsForRuns fetches task counts keyed by run ID.
@@ -1194,7 +1194,7 @@ func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID strin
 	return nil
 }
 
-// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
+// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
 // It joins the requested IDs to the stored UUIDs in SQL using the column's
 // own comparison semantics, returning the matching request spelling alongside
 // each row to preserve database collation and trailing whitespace behavior.
@@ -1224,7 +1224,8 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		return tasksByID, nil
 	}
 
-	selectCols := append([]string{q("req") + "." + q("req_id")}, s.taskProjection(tableName)...)
+	taskColumn := dialect.QualifiedColumn(q, tableName)
+	selectCols := []string{q("req") + "." + q("req_id"), taskColumn("UUID"), taskColumn("Namespace"), taskColumn("RunUUID"), taskColumn("Name")}
 
 	for i := 0; i < len(dedupedTaskIDs); i += maxIDsPerQuery {
 		end := i + maxIDsPerQuery
@@ -1266,15 +1267,13 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 
 		for rows.Next() {
 			var reqID string
-			scanner := &reqIDRowScanner{
-				reqID: &reqID,
-				inner: rows,
-			}
-			task, err := scanTaskRowWithProvenance(scanner)
-			if err != nil {
+			var name sql.NullString
+			task := &model.Task{}
+			if err := rows.Scan(&reqID, &task.UUID, &task.Namespace, &task.RunUUID, &name); err != nil {
 				rows.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
 			}
+			task.Name = name.String
 			tasksByID[reqID] = task
 		}
 		if err := rows.Err(); err != nil {

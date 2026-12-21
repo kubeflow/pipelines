@@ -354,15 +354,14 @@ func (s *RunServer) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*
 }
 
 func (s *BaseRunServer) getRunWithHydration(ctx context.Context, runID string, hydrateTasks bool) (*model.Run, error) {
-	run, err := s.canAccessRunWithHydration(ctx, runID, hydrateTasks, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
+	run, err := s.authorizedRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
-	if run != nil {
-		return run, nil
+	if run == nil {
+		return s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
 	}
-	run, err = s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
-	if err != nil {
+	if err := s.resourceManager.LoadRunTasks(run, hydrateTasks); err != nil {
 		return nil, err
 	}
 	return run, nil
@@ -511,7 +510,7 @@ func (s *RunServer) CreateTask(ctx context.Context, request *apiv2.CreateTaskReq
 		return nil, util.Wrap(err, "Failed to convert task to model")
 	}
 	modelTask.RunUUID = runID
-	if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID); err != nil {
+	if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID, nil); err != nil {
 		return nil, util.Wrap(err, "Failed to validate parent task")
 	}
 	createdTask, err := s.resourceManager.CreateTask(modelTask)
@@ -549,7 +548,7 @@ func (s *RunServer) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskReq
 	}
 
 	// First get the existing task to find the run UUID for authorization
-	existingTask, err := s.resourceManager.GetTask(taskID)
+	existingTask, err := s.resourceManager.GetTaskSummary(taskID)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to get existing task for authorization")
 	}
@@ -569,7 +568,7 @@ func (s *RunServer) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskReq
 	}
 	modelTask.UUID = taskID // Always use the path parameter task ID
 	modelTask.RunUUID = runID
-	if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID); err != nil {
+	if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID, nil); err != nil {
 		return nil, util.Wrap(err, "Failed to validate parent task")
 	}
 	updatedTask, err := s.resourceManager.UpdateTask(modelTask)
@@ -596,6 +595,7 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 	}
 
 	taskIDs := make([]string, 0, len(request.GetTasks()))
+	parentIDs := make(map[string]struct{})
 	for taskID, task := range request.GetTasks() {
 		if taskID == "" {
 			return nil, util.NewInvalidInputError("Task ID is required")
@@ -610,16 +610,25 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 			return nil, util.NewInvalidInputError("%s for task %s", err.Error(), taskID)
 		}
 		taskIDs = append(taskIDs, taskID)
+		if parentID := task.GetParentTaskId(); parentID != "" {
+			parentIDs[parentID] = struct{}{}
+		}
 	}
 	sort.Strings(taskIDs)
 
-	existingTasksByID, err := s.resourceManager.GetTasksByIDs(taskIDs)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to get existing tasks for authorization")
-	}
-
 	if err := s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbUpdate}); err != nil {
 		return nil, util.Wrap(err, "Failed to authorize task update")
+	}
+
+	// Fetch parents in the same batch but validate them in the apply loop to
+	// preserve the existing ordered partial-update and replay behavior.
+	ownershipIDs := taskIDs
+	for parentID := range parentIDs {
+		ownershipIDs = append(ownershipIDs, parentID)
+	}
+	existingTasksByID, err := s.resourceManager.GetTasksByIDs(ownershipIDs)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to get existing tasks for authorization")
 	}
 
 	for _, taskID := range taskIDs {
@@ -644,7 +653,7 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 		}
 		modelTask.UUID = taskID // Always use the map key task ID
 		modelTask.RunUUID = runID
-		if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID); err != nil {
+		if err := s.validateParentTaskOwnership(modelTask.ParentTaskUUID, modelTask.RunUUID, existingTasksByID); err != nil {
 			return nil, util.Wrapf(err, "Failed to validate parent task for task %s", taskID)
 		}
 
@@ -680,6 +689,11 @@ func (s *RunServer) GetTask(ctx context.Context, request *apiv2.GetTaskRequest) 
 		return nil, util.NewInvalidInputError("Task ID is required")
 	}
 
+	// Authorize the requested run before loading task payloads and artifacts.
+	if err := s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet}); err != nil {
+		return nil, util.Wrap(err, "Failed to authorize task access")
+	}
+
 	task, err := s.resourceManager.GetTask(taskID)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to get task")
@@ -687,12 +701,6 @@ func (s *RunServer) GetTask(ctx context.Context, request *apiv2.GetTaskRequest) 
 
 	if task.RunUUID != runID {
 		return nil, util.NewInvalidInputError("Task run_id in path parameter does not match the existing task run_id")
-	}
-
-	// Check authorization using the run UUID from the URL path
-	err = s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to authorize task access")
 	}
 
 	childTasks, err := s.resourceManager.GetTaskChildren(task.UUID)
@@ -721,7 +729,7 @@ func (s *RunServer) ListTasks(ctx context.Context, request *apiv2.ListTasksReque
 		return nil, util.Wrap(err, "Failed to authorize task listing")
 	}
 	if parentID != "" {
-		parentTask, err := s.resourceManager.GetTask(parentID)
+		parentTask, err := s.resourceManager.GetTaskSummary(parentID)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to get parent task for authorization")
 		}
@@ -790,32 +798,15 @@ func (s *RunServer) FindCachedTask(ctx context.Context, request *apiv2.FindCache
 	if err := s.canAccessRun(ctx, boundRunID, resourceAttributes); err != nil {
 		return nil, util.Wrap(err, "Failed to authorize cached task lookup")
 	}
-	if boundRunID != "" && namespace != "" {
-		run, err := s.resourceManager.GetRun(boundRunID)
-		if err != nil {
-			return nil, util.Wrap(err, "Failed to authorize cached task lookup")
-		}
-		effectiveNamespace := run.Namespace
-		if s.resourceManager.IsEmptyNamespace(effectiveNamespace) {
-			experiment, experimentErr := s.resourceManager.GetExperiment(run.ExperimentId)
-			if experimentErr != nil {
-				return nil, util.NewInvalidInputError(
-					"bound run %s has an empty namespace and the parent experiment %s could not be fetched: %s",
-					boundRunID,
-					run.ExperimentId,
-					experimentErr.Error(),
-				)
-			}
-			effectiveNamespace = experiment.Namespace
-		}
-		if effectiveNamespace != "" && effectiveNamespace != namespace {
-			return nil, util.NewPermissionDeniedError(
-				fmt.Errorf("bound run namespace %q does not match requested namespace %q", effectiveNamespace, namespace),
-				"bound run %s is not in namespace %s",
-				boundRunID,
-				namespace,
-			)
-		}
+	// canAccessRun resolves the bound run's effective namespace, including
+	// legacy experiment ownership. Compare that same authorized snapshot.
+	if boundRunID != "" && namespace != "" && resourceAttributes.Namespace != namespace {
+		return nil, util.NewPermissionDeniedError(
+			fmt.Errorf("bound run namespace does not match requested namespace"),
+			"bound run %s is not in namespace %s",
+			boundRunID,
+			namespace,
+		)
 	}
 
 	task, err := s.resourceManager.FindLatestCachedTask(namespace, request.GetCacheFingerprint())
@@ -833,14 +824,21 @@ func (s *RunServer) FindCachedTask(ctx context.Context, request *apiv2.FindCache
 	return &apiv2.FindCachedTaskResponse{Task: apiTask}, nil
 }
 
-func (s *RunServer) validateParentTaskOwnership(parentTaskID *string, runID string) error {
+func (s *RunServer) validateParentTaskOwnership(parentTaskID *string, runID string, summaries map[string]*model.Task) error {
 	if parentTaskID == nil || *parentTaskID == "" {
 		return nil
 	}
 
-	parentTask, err := s.resourceManager.GetTask(*parentTaskID)
-	if err != nil {
-		return util.Wrap(err, "Failed to get parent task")
+	if summaries == nil {
+		var err error
+		summaries, err = s.resourceManager.GetTasksByIDs([]string{*parentTaskID})
+		if err != nil {
+			return util.Wrap(err, "Failed to get parent task")
+		}
+	}
+	parentTask := summaries[*parentTaskID]
+	if parentTask == nil {
+		return util.Wrap(util.NewResourceNotFoundError("task", *parentTaskID), "Failed to get parent task")
 	}
 	if parentTask.RunUUID != runID {
 		return util.NewInvalidInputError("parent_task_id must belong to the same run as the task")
@@ -871,13 +869,12 @@ func filterTaskChildrenByRun(childTasks []*model.Task, runID string) []*model.Ta
 
 // canAccessRun verifies if the current user has access to a specified run utilizing the provided resource attributes.
 func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resourceAttributes *authorizationv1.ResourceAttributes) error {
-	_, err := s.canAccessRunWithHydration(ctx, runId, false, resourceAttributes)
+	_, err := s.authorizedRun(ctx, runId, resourceAttributes)
 	return err
 }
 
-// canAccessRunWithHydration verifies run access and returns the run loaded for
-// authorization so getRunWithHydration can reuse it instead of querying twice.
-func (s *BaseRunServer) canAccessRunWithHydration(ctx context.Context, runID string, hydrateTasks bool, resourceAttributes *authorizationv1.ResourceAttributes) (*model.Run, error) {
+// authorizedRun reuses the run loaded for authorization without reading its tasks.
+func (s *BaseRunServer) authorizedRun(ctx context.Context, runID string, resourceAttributes *authorizationv1.ResourceAttributes) (*model.Run, error) {
 	if !common.IsMultiUserMode() {
 		// Skip authz if not multi-user mode.
 		return nil, nil
@@ -885,7 +882,7 @@ func (s *BaseRunServer) canAccessRunWithHydration(ctx context.Context, runID str
 	var run *model.Run
 	if runID != "" {
 		var err error
-		run, err = s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
+		run, err = s.resourceManager.GetRunWithoutTasks(ctx, runID)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to authorize with the run ID %v", runID)
 		}

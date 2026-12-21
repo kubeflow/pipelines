@@ -2743,3 +2743,52 @@ func TestRetryLogHistoryIsolatedFromCurrentReads(t *testing.T) {
 	require.NotNil(t, hit)
 	require.Equal(t, task.UUID, hit.UUID)
 }
+
+func TestGetTasksByIDsAndArtifactsByIDsReturnOwnershipSummaries(t *testing.T) {
+	db, tasks, _ := initializeTaskStore()
+	defer db.Close()
+	task, err := tasks.CreateTask(&model.Task{
+		RunUUID: "run-1", Namespace: "ns1", Name: "task", Fingerprint: "fingerprint",
+		TypeAttrs: model.JSONData{"note": "payload"}, StatusMetadata: model.JSONData{"retries": 1},
+	})
+	require.NoError(t, err)
+	artifacts := NewArtifactStore(db, tasks.time, util.NewUUIDGenerator(), tasks.dbDialect)
+	artifact, err := artifacts.CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"), Metadata: model.JSONData{"note": "payload"},
+	})
+	require.NoError(t, err)
+
+	taskBatch, err := tasks.GetTasksByIDs([]string{task.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, &model.Task{UUID: task.UUID, Namespace: "ns1", Name: "task", RunUUID: "run-1"}, taskBatch[task.UUID])
+	artifactBatch, err := artifacts.GetArtifactsByIDs([]string{artifact.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, &model.Artifact{UUID: artifact.UUID, Namespace: "ns1", Name: "model"}, artifactBatch[artifact.UUID])
+}
+
+func TestOwnershipSummariesProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			f := newProductionWriteFixture(t, dbs, d, "summary-run")
+			artifact, _, err := f.write(0, "summary-artifact")
+			require.NoError(t, err)
+			tasks := NewTaskStore(dbs[0], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), d)
+			owners, err := tasks.GetTasksByIDs([]string{f.task.UUID, "missing", f.task.UUID})
+			require.NoError(t, err)
+			require.Len(t, owners, 1)
+			require.Equal(t, &model.Task{UUID: f.task.UUID, Name: f.task.Name, Namespace: f.task.Namespace, RunUUID: f.runID}, owners[f.task.UUID])
+
+			store := f.store(1)
+			artifacts, err := store.GetArtifactsByIDs([]string{"missing", artifact.UUID})
+			require.NoError(t, err)
+			require.Len(t, artifacts, 1)
+			require.Equal(t, &model.Artifact{UUID: artifact.UUID, Name: artifact.Name, Namespace: artifact.Namespace}, artifacts[artifact.UUID])
+
+			task, err := tasks.GetTask(f.task.UUID)
+			require.NoError(t, err)
+			require.Len(t, task.OutputArtifactsHydrated, 1)
+			require.Equal(t, artifact.UUID, task.OutputArtifactsHydrated[0].Value.UUID)
+		})
+	}
+}

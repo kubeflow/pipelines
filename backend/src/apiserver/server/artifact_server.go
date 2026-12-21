@@ -29,13 +29,15 @@ import (
 )
 
 type ArtifactServer struct {
-	resourceManager *resource.ResourceManager
+	*BaseRunServer
 	apiv2.UnimplementedArtifactServiceServer
 }
 
 // NewArtifactServer creates a new ArtifactServer.
 func NewArtifactServer(resourceManager *resource.ResourceManager) *ArtifactServer {
-	return &ArtifactServer{resourceManager: resourceManager}
+	return &ArtifactServer{BaseRunServer: &BaseRunServer{
+		resourceManager: resourceManager, options: &RunServerOptions{},
+	}}
 }
 
 // CreateArtifact creates a new artifact.
@@ -50,7 +52,7 @@ func (s *ArtifactServer) CreateArtifact(ctx context.Context, request *apiv2.Crea
 
 	// Bind TokenReview to the request run before namespace-scoped artifact auth so
 	// run-scoped projected runtime tokens can create artifacts for their run.
-	ctx = withRunScopedTokenAudience(ctx, request.GetRunId())
+	ctx = auth.WithRequestedRunID(ctx, request.GetRunId())
 
 	// Check authorization - artifacts are accessible if user can access runs in the namespace
 	resourceAttributes := &authorizationv1.ResourceAttributes{
@@ -61,49 +63,13 @@ func (s *ArtifactServer) CreateArtifact(ctx context.Context, request *apiv2.Crea
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
 
-	task, err := s.validateArtifactOwnershipNoAuth(
-		request.GetRunId(),
-		request.GetTaskId(),
-		namespace,
-	)
+	task, err := s.resourceManager.GetTaskSummary(request.GetTaskId())
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to validate artifact ownership")
+		return nil, util.Wrap(err, "Failed to get task")
 	}
-	if err := s.canAccessRun(ctx, task.RunUUID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbUpdate}); err != nil {
-		return nil, util.Wrap(err, "Failed to authorize access to the task run")
-	}
-
-	modelArtifact, err := toModelArtifact(request.GetArtifact())
+	modelArtifact, modelAT, err := s.prepareArtifact(ctx, request, task, namespace, nil)
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to create artifact due to conversion error")
-	}
-
-	// Set the validated namespace
-	modelArtifact.Namespace = namespace
-
-	// Build the IOProducer with task name
-	producer := &apiv2.IOProducer{
-		TaskName: task.Name,
-	}
-	outputType := util.OutputIOTypeForIteration(request.IterationIndex)
-	// Add iteration index if provided. Iteration outputs must use
-	// ITERATOR_OUTPUT so hydration groups them by iteration.
-	if request.IterationIndex != nil {
-		producer.Iteration = request.IterationIndex
-	}
-
-	artifactTask := &apiv2.ArtifactTask{
-		TaskId: task.UUID,
-		RunId:  task.RunUUID,
-		// An artifact at creation is an output of the associated task.
-		Type:     outputType,
-		Producer: producer,
-		Key:      request.GetProducerKey(),
-	}
-
-	modelAT, err := toModelArtifactTask(artifactTask)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to convert artifact_task")
+		return nil, util.Wrap(err, "Failed to create artifact")
 	}
 
 	if request.GetReuseIfExists() && request.GetOperationId() != "" {
@@ -140,12 +106,14 @@ func (s *ArtifactServer) CreateArtifactsBulk(ctx context.Context, request *apiv2
 	}
 
 	bulkNamespace := ""
+	taskIDs := make([]string, 0, len(request.GetArtifacts()))
 	for i, artifactReq := range request.GetArtifacts() {
 		err := s.validateCreateArtifactRequest(artifactReq)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to create artifact %d due to validation error", i)
 		}
 
+		taskIDs = append(taskIDs, artifactReq.GetTaskId())
 		namespace := s.resourceManager.ReplaceNamespace(artifactReq.GetArtifact().GetNamespace())
 		if bulkNamespace == "" {
 			bulkNamespace = namespace
@@ -164,29 +132,19 @@ func (s *ArtifactServer) CreateArtifactsBulk(ctx context.Context, request *apiv2
 		Namespace: bulkNamespace,
 		Verb:      common.RbacResourceVerbCreate,
 	}
-	ctx = withRunScopedTokenAudience(ctx, singleRunIDFromCreateArtifactRequests(request.GetArtifacts()))
+	ctx = auth.WithRequestedRunID(ctx, singleRunIDFromCreateArtifactRequests(request.GetArtifacts()))
 	if err := s.canAccessArtifacts(ctx, "", resourceAttributes); err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
 
+	tasks, err := s.resourceManager.GetTasksByIDs(taskIDs)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to get tasks")
+	}
 	modelArtifacts := make([]*model.Artifact, 0, len(request.GetArtifacts()))
 	modelArtifactTasks := make([]*model.ArtifactTask, 0, len(request.GetArtifacts()))
 	operationIDs := make([]string, 0, len(request.GetArtifacts()))
-	authorizedRunIDs := make(map[string]struct{})
-
-	authorizeRunUpdate := func(runID string) error {
-		if runID == "" {
-			return nil
-		}
-		if _, ok := authorizedRunIDs[runID]; ok {
-			return nil
-		}
-		if err := s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbUpdate}); err != nil {
-			return util.Wrap(err, "Failed to authorize access to the task run")
-		}
-		authorizedRunIDs[runID] = struct{}{}
-		return nil
-	}
+	authorizedRuns := make(map[string]bool)
 
 	// Validate and create each artifact
 	for i, artifactReq := range request.GetArtifacts() {
@@ -199,53 +157,10 @@ func (s *ArtifactServer) CreateArtifactsBulk(ctx context.Context, request *apiv2
 			return nil, util.Wrapf(err, "Invalid artifact request %d", i)
 		}
 
-		// Extract namespace for authorization
-		namespace := s.resourceManager.ReplaceNamespace(artifactReq.GetArtifact().GetNamespace())
-
-		task, err := s.validateArtifactOwnershipNoAuth(
-			artifactReq.GetRunId(),
-			artifactReq.GetTaskId(),
-			namespace,
-		)
+		task := tasks[artifactReq.GetTaskId()]
+		modelArtifact, modelAT, err := s.prepareArtifact(ctx, artifactReq, task, bulkNamespace, authorizedRuns)
 		if err != nil {
-			return nil, util.Wrapf(err, "Failed to validate ownership for artifact %d", i)
-		}
-
-		if err := authorizeRunUpdate(task.RunUUID); err != nil {
-			return nil, util.Wrapf(err, "Failed to validate ownership for artifact %d", i)
-		}
-
-		modelArtifact, err := toModelArtifact(artifactReq.GetArtifact())
-		if err != nil {
-			return nil, util.Wrapf(err, "Failed to create artifact %d due to conversion error", i)
-		}
-
-		// Set the validated namespace
-		modelArtifact.Namespace = namespace
-
-		// Build the IOProducer with task name
-		producer := &apiv2.IOProducer{
-			TaskName: task.Name,
-		}
-		outputType := util.OutputIOTypeForIteration(artifactReq.IterationIndex)
-		// Add iteration index if provided. Iteration outputs must use
-		// ITERATOR_OUTPUT so hydration groups them by iteration.
-		if artifactReq.IterationIndex != nil {
-			producer.Iteration = artifactReq.IterationIndex
-		}
-
-		artifactTask := &apiv2.ArtifactTask{
-			TaskId: task.UUID,
-			RunId:  task.RunUUID,
-			// An artifact at creation is an output of the associated task.
-			Type:     outputType,
-			Producer: producer,
-			Key:      artifactReq.GetProducerKey(),
-		}
-
-		modelAT, err := toModelArtifactTask(artifactTask)
-		if err != nil {
-			return nil, util.Wrapf(err, "Failed to convert artifact_task for artifact %d", i)
+			return nil, util.Wrapf(err, "Failed to create artifact %d", i)
 		}
 		modelArtifacts = append(modelArtifacts, modelArtifact)
 		modelArtifactTasks = append(modelArtifactTasks, modelAT)
@@ -275,79 +190,70 @@ func (s *ArtifactServer) CreateArtifactsBulk(ctx context.Context, request *apiv2
 	return response, nil
 }
 
-func (s *ArtifactServer) validateArtifactOwnershipNoAuth(
-	runID, taskID, artifactNamespace string,
-) (*model.Task, error) {
-	task, err := s.resourceManager.GetTask(taskID)
+// The namespace is fixed for the entire request. Check each task, but only
+// look up and authorize its owning run once, even for a batch of artifacts.
+func (s *ArtifactServer) prepareArtifact(ctx context.Context, request *apiv2.CreateArtifactRequest, task *model.Task, namespace string, authorizedRuns map[string]bool) (*model.Artifact, *model.ArtifactTask, error) {
+	if task == nil {
+		return nil, nil, util.NewResourceNotFoundError("task", request.GetTaskId())
+	}
+	if task.RunUUID != request.GetRunId() {
+		return nil, nil, util.NewInvalidInputError("Task ID does not belong to this Run ID")
+	}
+	if _, err := artifactTaskNamespace(task, namespace); err != nil {
+		return nil, nil, err
+	}
+	if !authorizedRuns[task.RunUUID] {
+		if err := s.authorizeArtifactRun(ctx, task.RunUUID, namespace); err != nil {
+			return nil, nil, util.Wrap(err, "Failed to authorize access to the task run")
+		}
+		if authorizedRuns != nil {
+			authorizedRuns[task.RunUUID] = true
+		}
+	}
+
+	artifact, err := toModelArtifact(request.GetArtifact())
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to get task")
+		return nil, nil, err
 	}
-
-	if task.RunUUID != runID {
-		return nil, util.NewInvalidInputError("Task ID does not belong to this Run ID")
-	}
-
-	if !common.IsMultiUserMode() {
-		return task, nil
-	}
-
-	run, err := s.resourceManager.GetRunWithHydration(task.RunUUID, false)
+	artifact.Namespace = namespace
+	link, err := toModelArtifactTask(&apiv2.ArtifactTask{
+		TaskId: task.UUID, RunId: task.RunUUID,
+		Type:     util.OutputIOTypeForIteration(request.IterationIndex),
+		Producer: &apiv2.IOProducer{TaskName: task.Name, Iteration: request.IterationIndex},
+		Key:      request.GetProducerKey(),
+	})
 	if err != nil {
-		return nil, util.Wrap(err, "Failed to get run")
+		return nil, nil, util.Wrap(err, "Failed to convert artifact_task")
 	}
-
-	taskNamespace := task.Namespace
-	if taskNamespace == "" {
-		taskNamespace = run.Namespace
-	}
-
-	if taskNamespace != artifactNamespace || run.Namespace != artifactNamespace {
-		return nil, util.NewInvalidInputError(
-			"artifact, task, and run must be in the same namespace: artifact=%s task=%s run=%s",
-			artifactNamespace,
-			taskNamespace,
-			run.Namespace,
-		)
-	}
-
-	return task, nil
+	return artifact, link, nil
 }
 
-// validateArtifactTaskNamespaceOwnership enforces same-namespace linkage for
-// artifact-task creates in multi-user mode. Empty namespaces (including legacy
-// upgrade rows) are rejected; the effective task namespace is resolved from the
-// owning run when the task row itself has an empty namespace.
-func (s *ArtifactServer) validateArtifactTaskNamespaceOwnership(task *model.Task, artifact *model.Artifact) (string, error) {
+// A legacy task with no namespace inherits its run's namespace. The run
+// itself must match the artifact namespace before the write is allowed.
+func artifactTaskNamespace(task *model.Task, namespace string) (string, error) {
 	if !common.IsMultiUserMode() {
 		return task.Namespace, nil
 	}
+	if namespace == "" || task.Namespace != "" && task.Namespace != namespace {
+		return "", util.NewInvalidInputError("artifact, task, and run must be in the same namespace")
+	}
+	return namespace, nil
+}
 
-	run, err := s.resourceManager.GetRunWithHydration(task.RunUUID, false)
+func (s *ArtifactServer) authorizeArtifactRun(ctx context.Context, runID, namespace string) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	run, err := s.resourceManager.GetRunWithoutTasks(ctx, runID)
 	if err != nil {
-		return "", util.Wrap(err, "Failed to get run for artifact-task namespace validation")
+		return util.Wrap(err, "Failed to get run for artifact-task namespace validation")
 	}
-
-	taskNamespace := task.Namespace
-	if taskNamespace == "" {
-		taskNamespace = run.Namespace
+	if run.Namespace != namespace {
+		return util.NewInvalidInputError("artifact, task, and run must be in the same namespace")
 	}
-	if artifact.Namespace == "" || taskNamespace == "" || run.Namespace == "" {
-		return "", util.NewInvalidInputError(
-			"artifact, task, and run must be in the same namespace: artifact=%s task=%s run=%s",
-			artifact.Namespace,
-			taskNamespace,
-			run.Namespace,
-		)
-	}
-	if taskNamespace != artifact.Namespace || run.Namespace != artifact.Namespace {
-		return "", util.NewInvalidInputError(
-			"artifact, task, and run must be in the same namespace: artifact=%s task=%s run=%s",
-			artifact.Namespace,
-			taskNamespace,
-			run.Namespace,
-		)
-	}
-	return taskNamespace, nil
+	return s.authorizeRunScope(ctx, runID, &authorizationv1.ResourceAttributes{
+		Namespace: run.Namespace, Name: run.K8SName, Verb: common.RbacResourceVerbUpdate,
+	})
 }
 
 // GetArtifact finds a specific artifact by ID.
@@ -452,64 +358,11 @@ func (s *ArtifactServer) CreateArtifactTask(ctx context.Context, request *apiv2.
 	if request == nil || request.GetArtifactTask() == nil {
 		return nil, util.NewInvalidInputError("CreateArtifactTaskRequest and artifact_task are required")
 	}
-	at := request.GetArtifactTask()
-	if at.GetArtifactId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.artifact_id is required")
-	}
-	if at.GetTaskId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.task_id is required")
-	}
-	if at.GetRunId() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.run_id is required")
-	}
-	if at.GetType() == apiv2.IOType_UNSPECIFIED {
-		return nil, util.NewInvalidInputError("artifact_task.type is required")
-	}
-	if at.GetProducer() == nil {
-		return nil, util.NewInvalidInputError("artifact_task.producer is required")
-	}
-	if at.GetKey() == "" {
-		return nil, util.NewInvalidInputError("artifact_task.key is required")
-	}
-
-	// Fetch task and artifact for validation and authorization
-	task, err := s.resourceManager.GetTask(at.GetTaskId())
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to fetch task for CreateArtifactTask")
-	}
-	if task.RunUUID != at.GetRunId() {
-		return nil, util.NewInvalidInputError("artifact_task.run_id must match the task's run_id")
-	}
-	artifact, err := s.resourceManager.GetArtifact(at.GetArtifactId())
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to fetch artifact for CreateArtifactTask")
-	}
-
-	taskNamespace, err := s.validateArtifactTaskNamespaceOwnership(task, artifact)
+	links, err := s.prepareArtifactTaskWrites(ctx, []*apiv2.ArtifactTask{request.GetArtifactTask()})
 	if err != nil {
 		return nil, err
 	}
-
-	// Authorize create in the task's namespace
-	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Namespace: taskNamespace,
-		Verb:      common.RbacResourceVerbCreate,
-	}
-	ctx = withRunScopedTokenAudience(ctx, at.GetRunId())
-	if err = s.canAccessArtifacts(ctx, "", resourceAttributes); err != nil {
-		return nil, util.Wrap(err, "Failed to authorize the request")
-	}
-	if err = s.canAccessRun(ctx, at.GetRunId(), &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbUpdate}); err != nil {
-		return nil, util.Wrap(err, "Failed to authorize the request")
-	}
-
-	modelAT, err := toModelArtifactTask(at)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to convert artifact_task")
-	}
-	modelAT.RunUUID = task.RunUUID
-
-	created, err := s.resourceManager.CreateArtifactTask(modelAT)
+	created, err := s.resourceManager.CreateArtifactTask(links[0])
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create artifact-task")
 	}
@@ -577,11 +430,28 @@ func (s *ArtifactServer) CreateArtifactTasksBulk(ctx context.Context, request *a
 		return nil, util.NewInvalidInputError("CreateArtifactTasksBulkRequest must contain at least one artifact task")
 	}
 
-	// Validate all artifact tasks and check authorization
-	modelArtifactTasks := make([]*model.ArtifactTask, 0, len(request.GetArtifactTasks()))
-	bulkRunID := ""
-	bulkNamespace := ""
-	for _, apiAT := range request.GetArtifactTasks() {
+	modelArtifactTasks, err := s.prepareArtifactTaskWrites(ctx, request.GetArtifactTasks())
+	if err != nil {
+		return nil, err
+	}
+	// Create all artifact tasks in bulk
+	createdArtifactTasks, err := s.resourceManager.CreateArtifactTasks(modelArtifactTasks)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to create artifact-tasks in bulk")
+	}
+
+	return &apiv2.CreateArtifactTasksBulkResponse{
+		ArtifactTasks: toAPIArtifactTasks(createdArtifactTasks),
+	}, nil
+}
+
+// prepareArtifactTaskWrites uses ownership summaries to authorize a single
+// run without fetching artifact payloads, even for a one-link request.
+func (s *ArtifactServer) prepareArtifactTaskWrites(ctx context.Context, links []*apiv2.ArtifactTask) ([]*model.ArtifactTask, error) {
+	taskIDs := make([]string, 0, len(links))
+	artifactIDs := make([]string, 0, len(links))
+	bulkRunID := links[0].GetRunId()
+	for _, apiAT := range links {
 		if apiAT.GetArtifactId() == "" {
 			return nil, util.NewInvalidInputError("artifact_task.artifact_id is required")
 		}
@@ -601,28 +471,37 @@ func (s *ArtifactServer) CreateArtifactTasksBulk(ctx context.Context, request *a
 			return nil, util.NewInvalidInputError("artifact_task.key is required")
 		}
 
-		// Fetch task and artifact for validation and authorization
-		task, err := s.resourceManager.GetTask(apiAT.GetTaskId())
-		if err != nil {
-			return nil, util.Wrap(err, "Failed to fetch task for CreateArtifactTasksBulk")
-		}
-		if task.RunUUID != apiAT.GetRunId() {
-			return nil, util.NewInvalidInputError("artifact_task.run_id must match the task's run_id")
-		}
-		artifact, err := s.resourceManager.GetArtifact(apiAT.GetArtifactId())
-		if err != nil {
-			return nil, util.Wrap(err, "Failed to fetch artifact for CreateArtifactTasksBulk")
-		}
-		if task.RunUUID != apiAT.GetRunId() {
-			return nil, util.NewInvalidInputError("artifact_task.run_id must match the task's run_id")
-		}
-		if bulkRunID == "" {
-			bulkRunID = task.RunUUID
-		} else if task.RunUUID != bulkRunID {
+		if apiAT.GetRunId() != bulkRunID {
 			return nil, util.NewInvalidInputError("CreateArtifactTasksBulkRequest must use a single run_id")
 		}
+		taskIDs = append(taskIDs, apiAT.GetTaskId())
+		artifactIDs = append(artifactIDs, apiAT.GetArtifactId())
+	}
 
-		taskNamespace, err := s.validateArtifactTaskNamespaceOwnership(task, artifact)
+	tasks, err := s.resourceManager.GetTasksByIDs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := s.resourceManager.GetArtifactsByIDs(artifactIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	var bulkNamespace string
+	modelArtifactTasks := make([]*model.ArtifactTask, 0, len(links))
+	for _, apiAT := range links {
+		task := tasks[apiAT.GetTaskId()]
+		if task == nil {
+			return nil, util.NewResourceNotFoundError("task", apiAT.GetTaskId())
+		}
+		if task.RunUUID != bulkRunID {
+			return nil, util.NewInvalidInputError("artifact_task.run_id must match the task's run_id")
+		}
+		artifact := artifacts[apiAT.GetArtifactId()]
+		if artifact == nil {
+			return nil, util.NewResourceNotFoundError("artifact", apiAT.GetArtifactId())
+		}
+		taskNamespace, err := artifactTaskNamespace(task, artifact.Namespace)
 		if err != nil {
 			return nil, err
 		}
@@ -631,7 +510,6 @@ func (s *ArtifactServer) CreateArtifactTasksBulk(ctx context.Context, request *a
 		} else if taskNamespace != bulkNamespace {
 			return nil, util.NewInvalidInputError("CreateArtifactTasksBulkRequest must use a single namespace")
 		}
-
 		modelAT, err := toModelArtifactTask(apiAT)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to convert artifact_task")
@@ -644,33 +522,18 @@ func (s *ArtifactServer) CreateArtifactTasksBulk(ctx context.Context, request *a
 		Namespace: bulkNamespace,
 		Verb:      common.RbacResourceVerbCreate,
 	}
-	ctx = withRunScopedTokenAudience(ctx, bulkRunID)
+	ctx = auth.WithRequestedRunID(ctx, bulkRunID)
 	if err := s.canAccessArtifacts(ctx, "", resourceAttributes); err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
-	if err := s.canAccessRun(ctx, bulkRunID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbUpdate}); err != nil {
+	if err := s.authorizeArtifactRun(ctx, bulkRunID, bulkNamespace); err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
 
-	// Create all artifact tasks in bulk
-	createdArtifactTasks, err := s.resourceManager.CreateArtifactTasks(modelArtifactTasks)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to create artifact-tasks in bulk")
-	}
-
-	return &apiv2.CreateArtifactTasksBulkResponse{
-		ArtifactTasks: toAPIArtifactTasks(createdArtifactTasks),
-	}, nil
+	return modelArtifactTasks, nil
 }
 
 // Authorization helper functions
-
-// withRunScopedTokenAudience attaches the requested run ID for TokenReview when
-// a request run ID is known. This lets namespace-scoped artifact authorization
-// succeed for projected runtime tokens before canAccessRun runs.
-func withRunScopedTokenAudience(ctx context.Context, runID string) context.Context {
-	return auth.WithRequestedRunID(ctx, runID)
-}
 
 func singleRunIDFromCreateArtifactRequests(requests []*apiv2.CreateArtifactRequest) string {
 	if len(requests) == 0 {
@@ -683,51 +546,6 @@ func singleRunIDFromCreateArtifactRequests(requests []*apiv2.CreateArtifactReque
 		}
 	}
 	return runID
-}
-
-// canAccessRun checks if the user can access runs in the given namespace
-// Following the same pattern as BaseRunServer.canAccessRun
-func (s *ArtifactServer) canAccessRun(ctx context.Context, runID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
-	if !common.IsMultiUserMode() {
-		// Skip authz if not multi-user mode.
-		return nil
-	}
-
-	if runID != "" {
-		run, err := s.resourceManager.GetRun(runID)
-		if err != nil {
-			return util.Wrapf(err, "Failed to authorize with the run ID %v", runID)
-		}
-		if s.resourceManager.IsEmptyNamespace(run.Namespace) {
-			experiment, err := s.resourceManager.GetExperiment(run.ExperimentId)
-			if err != nil {
-				return util.NewInvalidInputError("run %v has an empty namespace and the parent experiment %v could not be fetched: %s", runID, run.ExperimentId, err.Error())
-			}
-			resourceAttributes.Namespace = experiment.Namespace
-		} else {
-			resourceAttributes.Namespace = run.Namespace
-		}
-		if resourceAttributes.Name == "" {
-			resourceAttributes.Name = run.K8SName
-		}
-		ctx = auth.WithRequestedRunID(ctx, runID)
-	}
-
-	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		return util.NewInvalidInputError("A resource cannot have an empty namespace in multi-user mode")
-	}
-
-	resourceAttributes.Group = common.RbacPipelinesGroup
-	resourceAttributes.Version = common.RbacPipelinesVersion
-	resourceAttributes.Resource = common.RbacResourceTypeRuns
-	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
-	if err != nil {
-		return util.Wrapf(err, "Failed to access resource. Check if you have access to namespace %s", resourceAttributes.Namespace)
-	}
-	if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
-		return util.Wrapf(err, "Failed to access run %s", runID)
-	}
-	return nil
 }
 
 func (s *ArtifactServer) canAccessArtifacts(ctx context.Context, artifactID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
@@ -774,9 +592,6 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 	authorizedNamespaces := make(map[string]struct{})
 
 	authorizeRunID := func(runID string) error {
-		if runID == "" {
-			return nil
-		}
 		if _, ok := authorizedRunIDs[runID]; ok {
 			return nil
 		}
@@ -791,9 +606,6 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 	}
 
 	authorizeNamespace := func(namespace string) error {
-		if namespace == "" {
-			return nil
-		}
 		if _, ok := authorizedNamespaces[namespace]; ok {
 			return nil
 		}
@@ -895,9 +707,6 @@ func (s *ArtifactServer) validateCreateArtifactRequest(request *apiv2.CreateArti
 		request.GetArtifact().GetType() == apiv2.Artifact_SlicedClassificationMetric) &&
 		request.GetArtifact().GetMetadata() == nil {
 		return util.NewInvalidInputError("No metric or metadata was found for %s artifact", request.GetArtifact().GetType())
-	}
-	if request.GetProducerKey() == "" {
-		return util.NewInvalidInputError("Producer key is required")
 	}
 	return nil
 }

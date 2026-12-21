@@ -188,7 +188,7 @@ type ArtifactStoreInterface interface {
 	// GetArtifact fetches an artifact with a given id.
 	GetArtifact(id string) (*model.Artifact, error)
 
-	// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+	// GetArtifactsByIDs returns ownership summaries (UUID, namespace and name) keyed by requested ID.
 	GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error)
 
 	// GetArtifactsByURI fetches artifacts with exact Namespace + URI equality.
@@ -1537,18 +1537,6 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-type reqIDRowScanner struct {
-	reqID *string
-	inner rowScanner
-}
-
-func (s *reqIDRowScanner) Scan(dest ...any) error {
-	allDest := make([]any, 0, len(dest)+1)
-	allDest = append(allDest, s.reqID)
-	allDest = append(allDest, dest...)
-	return s.inner.Scan(allDest...)
-}
-
 func scanArtifactRow(scanner rowScanner) (*model.Artifact, error) {
 	var uuid, namespace string
 	var name, uri, uriHash, description, identityKey sql.NullString
@@ -1760,7 +1748,7 @@ func (s *ArtifactStore) GetArtifact(id string) (*model.Artifact, error) {
 // while keeping database-side comparison semantics intact across all dialects.
 const maxIDsPerQuery = 500
 
-// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+// GetArtifactsByIDs returns ownership summaries (UUID, namespace and name) keyed by requested ID.
 // It joins the requested IDs to the stored UUIDs in SQL using the column's
 // own comparison semantics, returning the matching request spelling alongside
 // each row to preserve database collation and trailing whitespace behavior.
@@ -1790,11 +1778,8 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 		return artifactsByID, nil
 	}
 
-	selectCols := make([]string, 0, 1+len(artifactColumns))
-	selectCols = append(selectCols, q("req")+"."+q("req_id"))
-	for _, col := range artifactColumns {
-		selectCols = append(selectCols, q(artifactTableName)+"."+q(col))
-	}
+	artifactColumn := dialect.QualifiedColumn(q, artifactTableName)
+	selectCols := []string{q("req") + "." + q("req_id"), artifactColumn("UUID"), artifactColumn("Namespace"), artifactColumn("Name")}
 
 	for i := 0; i < len(dedupedIDs); i += maxIDsPerQuery {
 		end := i + maxIDsPerQuery
@@ -1835,15 +1820,13 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 
 		for r.Next() {
 			var reqID string
-			scanner := &reqIDRowScanner{
-				reqID: &reqID,
-				inner: r,
-			}
-			artifact, err := scanArtifactRow(scanner)
-			if err != nil {
+			var name sql.NullString
+			artifact := &model.Artifact{}
+			if err := r.Scan(&reqID, &artifact.UUID, &artifact.Namespace, &name); err != nil {
 				r.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan artifacts by IDs: %v", err.Error())
 			}
+			artifact.Name = name.String
 			artifactsByID[reqID] = artifact
 		}
 		if err := r.Err(); err != nil {

@@ -61,8 +61,8 @@ type importedHistoryTaskStore struct {
 	task *model.Task
 }
 
-func (s *importedHistoryTaskStore) GetTask(string) (*model.Task, error) {
-	return s.task, nil
+func (s *importedHistoryTaskStore) GetTasksByIDs([]string) (map[string]*model.Task, error) {
+	return map[string]*model.Task{s.task.UUID: s.task}, nil
 }
 
 func newImportedHistoryManager() (*ResourceManager, *importedHistoryRunStore) {
