@@ -149,6 +149,53 @@ class UpgradeWorkflowTest(unittest.TestCase):
             result.stdout.splitlines(),
         )
 
+    def test_preload_release_mysql_before_deploy(self) -> None:
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/upgrade-test.yml').read_text()
+        )
+        steps = workflow['jobs']['upgrade-test']['steps']
+        names = [step.get('name') for step in steps]
+        name = 'Preload MySQL for pinned KFP 2.18.0'
+        self.assertIn(name, names)
+        self.assertLess(names.index('Create cluster'), names.index(name))
+        self.assertLess(
+            names.index(name), names.index('Deploy pinned KFP 2.18.0')
+        )
+        preload = steps[names.index(name)]
+        self.assertGreater(preload['timeout-minutes'], 0)
+        self.assertNotIn('continue-on-error', preload)
+        mocks = """
+sleep() { :; }
+docker() { echo "docker $*" >&2; [[ "$FAIL" != pull ]]; }
+kind() { echo "kind $*" >&2; [[ "$FAIL" != load ]]; }
+"""
+        for failure in ('', 'pull', 'load'):
+            with self.subTest(failure=failure):
+                result = subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', mocks + preload['run']],
+                    cwd=ROOT,
+                    env={
+                        **os.environ,
+                        'FAIL': failure,
+                        'CLUSTER_NAME': 'test-upgrade',
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(
+                    result.returncode == 0, not failure, result.stderr
+                )
+                output = result.stdout + result.stderr
+                self.assertIn('docker pull mysql:8.4', output)
+                load = 'kind load docker-image --name test-upgrade mysql:8.4'
+                if failure == 'pull':
+                    self.assertNotIn('kind load', output)
+                elif failure == 'load':
+                    self.assertGreater(output.count(load), 1)
+                else:
+                    self.assertEqual(output.count(load), 1)
+
     def test_pinned_deploy_requires_mysql_before_api_rollout(self) -> None:
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/upgrade-test.yml').read_text()

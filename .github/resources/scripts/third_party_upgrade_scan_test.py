@@ -207,7 +207,7 @@ class ImageUpgradeScanTest(unittest.TestCase):
         'Requires release tooling on PYTHONPATH',
     )
     def test_incomplete_alpine_release_warns_and_keeps_advisory(self) -> None:
-        identifier = 'ALPINE-CVE-2025-60876'
+        identifier = 'ALPINE-CVE-2026-38755'
         raw = report([(identifier, [])])
         item = raw['results'][0]['packages'][0]
         item['package'].update(name='busybox', ecosystem='Alpine:v3.24')
@@ -224,6 +224,22 @@ class ImageUpgradeScanTest(unittest.TestCase):
         self.assertEqual(output.getvalue().count('::warning::'), 1)
         for detail in ('candidate', identifier, 'busybox', 'Alpine:v3.24'):
             self.assertIn(detail, output.getvalue())
+        self.assertEqual(
+            comparison['unknown_fixability'],
+            [
+                {
+                    'side': 'candidate',
+                    'id': identifier,
+                    'package': 'busybox',
+                    'missing_alpine_release': 'Alpine:v3.24',
+                }
+            ],
+        )
+        item['vulnerabilities'][0]['id'] = identifier + '%0A\r\n::error::test'
+        with contextlib.redirect_stdout(io.StringIO()) as escaped:
+            scan.compare_reports(raw, report([]))
+        self.assertEqual(len(escaped.getvalue().splitlines()), 1)
+        self.assertIn(r'%250A\r\n::error::test', escaped.getvalue())
         affected.append(complete)
         with contextlib.redirect_stdout(io.StringIO()) as clean:
             scan.compare_reports(raw, raw)

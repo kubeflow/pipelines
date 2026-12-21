@@ -52,7 +52,7 @@ spec:
             privileged: false
             allowPrivilegeEscalation: false
           name: metacontroller
-          image: ghcr.io/metacontroller/metacontroller:v4.22.7@sha256:d132b708ac5290db6024c42ddaa86631169be2f9582db8f83ba94e754fbcfe0f
+          image: ghcr.io/metacontroller/metacontroller:v4.22.9@sha256:b38e9589058f0f904669abecad762ab94bec913ee0148799d4ef669b2ce47835
       serviceAccountName: meta-controller-service
   # Workaround for https://github.com/kubernetes-sigs/kustomize/issues/677
   volumeClaimTemplates: []
