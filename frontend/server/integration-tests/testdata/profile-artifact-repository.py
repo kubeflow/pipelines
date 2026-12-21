@@ -51,14 +51,9 @@ def main():
     producer.policy_client = SimpleNamespace(
         get_bucket_policy=Mock(return_value={'Policy': '{"Statement": []}'}))
     controller_env = {
-        "KFP_VERSION":
-            "test-version",
-        "OBJECT_STORE_HOST":
-            object_store_host,
-        "ALLOWED_ARTIFACT_ENDPOINTS":
-            "",
-        "WEBHOOK_AUTH_TOKEN":
-            "test-only-profile-webhook-token-for-frontend-tests",
+        "KFP_VERSION": "test-version",
+        "OBJECT_STORE_HOST": object_store_host,
+        "ALLOWED_ARTIFACT_ENDPOINTS": "",
     }
     if cluster_domain:
         controller_env["CLUSTER_DOMAIN"] = cluster_domain
