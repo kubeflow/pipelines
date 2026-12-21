@@ -55,6 +55,16 @@ def good_run(**overrides):
     }
 
 
+def success_status(green):
+    return {
+        'state': 'SUCCESS',
+        'context': 'ci-passed',
+        'description': green['description'],
+        'targetUrl': green['target_url'],
+        'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+    }
+
+
 def reconcile(runs=None, lanes=None, event=None, refs=None, **overrides):
     workflows = [lane()] if lanes is None else lanes
     fixture = {
@@ -300,13 +310,7 @@ class MergeGroupTest(unittest.TestCase):
 
     def test_verified_success_survives_unchanged_reconciliation(self):
         initial = reconcile()['writes'][-1]
-        prior = {
-            'state': 'SUCCESS',
-            'context': 'ci-passed',
-            'description': initial['description'],
-            'targetUrl': initial['target_url'],
-            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
-        }
+        prior = success_status(initial)
         repeated = reconcile(priorStatus=prior)
         self.assertNotIn('error', repeated)
         self.assertEqual([], repeated['writes'])
@@ -1327,6 +1331,103 @@ class MergeGroupTest(unittest.TestCase):
         result = reconcile(refs={'heads/' + BRANCH: [HEAD, HEAD, None]})
         self.assertNotIn('error', result)
         self.assertEqual(result['writes'][-1]['state'], 'success', result)
+
+    def test_late_completion_preserves_merged_status(self):
+        from merge_queue_admission_test import entry, pr, queue
+
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for event in ('merge_group', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                run = good_run(event=event)
+                options = dict(
+                    enabledBranches=['master'], event=run, runs=[run]
+                )
+                first = reconcile(queues=[active], queuePRs=[pr()], **options)
+                self.assertNotIn('error', first)
+                green = first['writes'][-1]
+                self.assertEqual(green['state'], 'success')
+                # A sibling completion starts reconciliation after GitHub
+                # merges the exact SHA and deletes the temporary queue ref.
+                late = reconcile(
+                    priorStatus=success_status(green),
+                    refs={'heads/' + BRANCH: [None]},
+                    queues=[queue([])],
+                    **options,
+                )
+                self.assertNotIn('error', late)
+                self.assertEqual(late['writes'], [])
+
+    def test_late_active_event_preserves_merged_status(self):
+        from merge_queue_admission_test import queue
+
+        green = reconcile()['writes'][-1]
+        self.assertEqual(green['state'], 'success')
+        prior = success_status(green)
+        for status in ('requested', 'in_progress'):
+            with self.subTest(status=status):
+                # Even the direct lookup still reports an active attempt.
+                rerun = good_run(run_attempt=2, status=status, conclusion=None)
+                late = reconcile(
+                    event=rerun,
+                    runs=[rerun],
+                    priorStatus=prior,
+                    refs={'heads/' + BRANCH: [None]},
+                    queues=[queue([])],
+                )
+                self.assertNotIn('error', late)
+                self.assertEqual(late['writes'], [])
+
+    def test_trigger_failure_skips_only_confirmed_removal(self):
+        from merge_queue_admission_test import entry, queue
+
+        prior = success_status(reconcile()['writes'][-1])
+        rerun = good_run(run_attempt=2, status='in_progress', conclusion=None)
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for snapshot, refs, removed in [
+            (queue([]), [None], True),
+            (queue([]), [REBUILT], True),
+            (active, [HEAD], False),
+            (active, [None], False),
+            (queue([], totalCount=1), [None], False),
+            (queue([]), [None, HEAD], False),
+        ]:
+            with self.subTest(snapshot=snapshot, refs=refs):
+                result = reconcile(
+                    event=rerun,
+                    runs=[rerun],
+                    priorStatus=prior,
+                    triggerError=True,
+                    refs={'heads/' + BRANCH: refs},
+                    queues=[snapshot],
+                )
+                if removed:
+                    self.assertNotIn('error', result)
+                    self.assertEqual(result['writes'], [])
+                else:
+                    self.assertIn('error', result)
+                    self.assertEqual(
+                        [w['state'] for w in result['writes']], ['failure']
+                    )
+
+    def test_missing_ref_requires_confirmed_candidate_removal(self):
+        from merge_queue_admission_test import entry, queue
+
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for snapshot, refs in [
+            (active, [None]),
+            (queue([], totalCount=1), [None]),
+            (queue([]), [None, HEAD]),
+        ]:
+            with self.subTest(snapshot=snapshot, refs=refs):
+                result = reconcile(
+                    enabledBranches=['master'],
+                    refs={'heads/' + BRANCH: refs},
+                    queues=[snapshot],
+                )
+                self.assertEqual(result.get('error'), 'Ref not found')
+                self.assertEqual(
+                    [w['state'] for w in result['writes']], ['failure']
+                )
 
     def test_master_policy_change_blocks_or_revokes_success(self):
         for values in [[BASE, REBUILT], [BASE, BASE, REBUILT]]:
