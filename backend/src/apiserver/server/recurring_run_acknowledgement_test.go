@@ -27,6 +27,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -260,4 +262,47 @@ func TestRecurringRunPendingAcknowledgementStillRequiresPinnedVersion(t *testing
 			require.Zero(t, f.clients.ExecClientFake.GetWorkflowCount())
 		})
 	}
+}
+
+func TestScheduledRunResponseRequiresRunReadPermission(t *testing.T) {
+	f := newRecurringAcknowledgementFixture(t)
+	// The ScheduledWorkflow controller's role grants runs/create without runs/get.
+	f.review.deniedResource, f.review.deniedVerb = "runs", "get"
+
+	created, err := f.submit("same-tick")
+	require.NoError(t, err)
+	stored, err := f.manager.GetRun(created.RunId)
+	require.NoError(t, err)
+	require.Equal(t, 1, f.clients.ExecClientFake.GetWorkflowCount())
+	acknowledgement := &api.Run{
+		RunId: stored.UUID, ExperimentId: f.job.ExperimentId, Namespace: "ns1",
+		RecurringRunId: f.job.UUID, DisplayName: "same-tick",
+		CreatedAt:   timestamppb.New(time.Unix(stored.CreatedAtInSec, 0)),
+		ScheduledAt: timestamppb.New(time.Unix(stored.ScheduledAtInSec, 0)),
+	}
+	require.True(t, proto.Equal(acknowledgement, created), "a new tick must only be acknowledged: %v", created)
+	denied := f.review.reviews[len(f.review.reviews)-1]
+	require.Equal(t, scheduleControllerIdentity, denied.Spec.User)
+	require.Equal(t, authv1.ResourceAttributes{
+		Namespace: "ns1", Verb: "get", Group: "pipelines.kubeflow.org", Version: "v1beta1", Resource: "runs", Name: stored.K8SName,
+	}, *denied.Spec.ResourceAttributes)
+
+	replayed, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.True(t, proto.Equal(acknowledgement, replayed), "a retained tick must only be acknowledged: %v", replayed)
+
+	f.review.deniedResource, f.review.deniedVerb = "", ""
+	readable, err := f.submit("same-tick")
+	require.NoError(t, err)
+	require.Equal(t, stored.UUID, readable.RunId)
+	require.Equal(t, "custom-sa", readable.ServiceAccount)
+	require.Equal(t, "world", readable.GetRuntimeConfig().GetParameters()["param1"].GetStringValue())
+	require.Equal(t, f.job.PipelineVersionId, readable.GetPipelineVersionReference().GetPipelineVersionId())
+
+	require.NoError(t, f.manager.DeleteRun(scheduleContext(scheduleControllerIdentity), stored.UUID))
+	f.review.deniedResource, f.review.deniedVerb = "runs", "get"
+	replayed, err = f.submit("same-tick")
+	require.NoError(t, err)
+	require.True(t, proto.Equal(acknowledgement, replayed), "a deleted tick must only be acknowledged: %v", replayed)
+	require.Zero(t, f.clients.ExecClientFake.GetWorkflowCount())
 }

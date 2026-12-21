@@ -46,6 +46,12 @@ selected pipeline version, and run identity, with a deterministic workflow name
 to prevent duplicate executions. Saving the run also completes its pending tick
 in the same database transaction.
 
+In multi-user mode the API checks `runs/get` before returning the full run
+for a scheduled submission or replay. A caller allowed to create the run but
+denied read access receives only the run ID, display name, experiment ID,
+namespace, recurring run ID, creation time and scheduled time. The controller
+can acknowledge the tick with these fields. It needs no additional read grant.
+
 If that run is deleted before the controller records the successful submission,
 retrying the same tick returns its retained identity and timestamps with an
 unspecified runtime state. This acknowledgement advances the controller without

@@ -18,8 +18,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/auth"
@@ -306,9 +309,23 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 		)
 	}
 
-	modelRun, err := toModelRun(request.GetRun())
+	if err := s.resourceManager.IsAuthenticated(ctx); err != nil {
+		return nil, util.Wrap(err, "Failed to create a run due to authentication error")
+	}
+
+	// Project only create inputs. A resubmitted run can contain large output
+	// collections, including old tasks and state transitions. Never convert
+	// those into new writes or modify the caller's protobuf.
+	input := request.GetRun()
+	modelRun, err := toModelRun(&apiv2.Run{
+		DisplayName: input.GetDisplayName(), Description: input.GetDescription(),
+		ExperimentId: input.GetExperimentId(), Namespace: input.GetNamespace(),
+		PipelineSource: input.GetPipelineSource(), RuntimeConfig: input.GetRuntimeConfig(),
+		ServiceAccount: input.GetServiceAccount(), PluginsInput: input.GetPluginsInput(),
+		RecurringRunId: input.GetRecurringRunId(), ScheduledAt: input.GetScheduledAt(),
+	})
 	if err != nil {
-		return nil, util.Wrap(err, "CreateJob(job.ToV2())Failed to create a run due to conversion error")
+		return nil, util.Wrap(err, "Failed to create a run due to conversion error")
 	}
 	// run_id is output only. The API server generates run IDs, and those of
 	// scheduled ticks are derived from public values, so a caller must not be
@@ -326,6 +343,27 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 
 	if s.options.CollectMetrics {
 		runCount.Inc()
+	}
+	// A recurring tick can replay an existing run or include inputs from
+	// the stored schedule. Creating a run does not grant read access to it.
+	if common.IsMultiUserMode() && run.RecurringRunId != "" {
+		err := s.authorizeRunScope(ctx, run.UUID, &authorizationv1.ResourceAttributes{
+			Namespace: run.Namespace,
+			Name:      run.K8SName,
+			Verb:      common.RbacResourceVerbGet,
+		})
+		if util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
+			// The scheduler only needs the identity and timestamps to acknowledge a tick.
+			return &apiv2.Run{
+				RunId: run.UUID, ExperimentId: run.ExperimentId, Namespace: run.Namespace,
+				RecurringRunId: run.RecurringRunId, DisplayName: run.DisplayName,
+				CreatedAt:   timestamppb.New(time.Unix(run.CreatedAtInSec, 0)),
+				ScheduledAt: timestamppb.New(time.Unix(run.ScheduledAtInSec, 0)),
+			}, nil
+		}
+		if err != nil {
+			return nil, util.Wrap(err, "Failed to authorize reading the scheduled run")
+		}
 	}
 	return toAPIRun(run), nil
 }

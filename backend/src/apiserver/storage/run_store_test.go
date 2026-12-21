@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/json"
 )
 
@@ -1253,6 +1254,67 @@ func TestTerminateRun_EmptyStateHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, run.StateHistory, 1)
 	assert.Equal(t, model.RuntimeStateCancelling, run.StateHistory[0].State)
+}
+
+func TestRunStateHistory_StoredErrorIsReadable(t *testing.T) {
+	db, _, runStore := initializeRunStore()
+	defer db.Close()
+	// Written by earlier versions for a state history entry carrying an error.
+	_, err := db.Exec(
+		"UPDATE run_details SET StateHistory = ? WHERE UUID = ?",
+		`[{"State":"FAILED","Error":{}},{"UpdateTimeInSec":1,"State":"RUNNING"}]`, "1")
+	require.NoError(t, err)
+	expectedStateHistory := []*model.RuntimeStatus{
+		{State: model.RuntimeStateFailed},
+		{UpdateTimeInSec: 1, State: model.RuntimeStateRunning},
+	}
+
+	run, err := runStore.GetRun("1", false)
+	require.NoError(t, err)
+	assert.Equal(t, expectedStateHistory, run.StateHistory)
+
+	opts, err := list.NewOptions(&model.Run{}, 10, "", nil)
+	require.NoError(t, err)
+	runs, _, _, err := runStore.ListRuns(&model.FilterContext{}, opts, false)
+	require.NoError(t, err)
+	assert.Len(t, runs, 3)
+
+	require.NoError(t, runStore.TerminateRun("1"))
+	run, err = runStore.GetRun("1", false)
+	require.NoError(t, err)
+	require.Len(t, run.StateHistory, 3)
+	assert.Equal(t, model.RuntimeStateCancelling, run.StateHistory[2].State)
+}
+
+func TestCreateRun_StoredStateHistoryErrorRoundTrips(t *testing.T) {
+	db, _, runStore := initializeRunStore()
+	defer db.Close()
+
+	_, err := runStore.CreateRun(&model.Run{
+		UUID:         "4",
+		ExperimentId: defaultFakeExpId,
+		K8SName:      "run4",
+		DisplayName:  "run4",
+		Namespace:    "n4",
+		StorageState: model.StorageStateAvailable,
+		RunDetails: model.RunDetails{
+			CreatedAtInSec: 4,
+			State:          model.RuntimeStateFailed,
+			StateHistory: []*model.RuntimeStatus{
+				{UpdateTimeInSec: 4, State: model.RuntimeStateFailed, Error: status.Error(codes.FailedPrecondition, "stored failure")},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	run, err := runStore.GetRun("4", false)
+	require.NoError(t, err)
+	require.Len(t, run.StateHistory, 1)
+	assert.Equal(t, model.RuntimeStateFailed, run.StateHistory[0].State)
+	saved := status.Convert(run.StateHistory[0].Error)
+	require.NotNil(t, saved)
+	assert.Equal(t, codes.FailedPrecondition, saved.Code())
+	assert.Equal(t, "stored failure", saved.Message())
 }
 
 func TestTerminateRun_FinishedRunKeepsStateHistory(t *testing.T) {

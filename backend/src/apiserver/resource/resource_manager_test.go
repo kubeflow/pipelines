@@ -2549,6 +2549,51 @@ func TestCreateRun_ThroughWorkflowSpecV2(t *testing.T) {
 	assert.Equal(t, expectedRunDetail.ToV2(), runDetail.ToV2(), "CreateRun stored invalid data in database")
 }
 
+func TestCreateRun_IgnoresSuppliedStateHistory(t *testing.T) {
+	store, manager, exp := initWithExperiment(t)
+	defer store.Close()
+	apiRun := &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig: model.RuntimeConfig{
+				Parameters: "{\"text\":\"world\"}",
+			},
+		},
+		ExperimentId: exp.UUID,
+		RunDetails: model.RunDetails{
+			StateHistory: []*model.RuntimeStatus{
+				{
+					UpdateTimeInSec: 1,
+					State:           model.RuntimeStateFailed,
+					Error:           errors.New("supplied by the caller"),
+				},
+			},
+		},
+	}
+	expectedStateHistory := []*model.RuntimeStatus{
+		{
+			UpdateTimeInSec: 3,
+			State:           model.RuntimeStatePending,
+		},
+	}
+
+	runDetail, err := manager.CreateRun(context.Background(), apiRun)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "The CreateRun return has unexpected state history")
+
+	// Both reads must see only the server-seeded state.
+	runDetail, err = manager.GetRun(runDetail.UUID)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "CreateRun stored unexpected state history in database")
+	opts, err := list.NewOptions(&model.Run{}, 10, "", nil)
+	require.Nil(t, err)
+	runs, _, _, err := manager.ListRuns(
+		&model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: exp.UUID}}, opts)
+	require.Nil(t, err)
+	assert.Len(t, runs, 1)
+}
+
 func TestCreateRun_EmptyPipelineSpec(t *testing.T) {
 	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
 	defer store.Close()
