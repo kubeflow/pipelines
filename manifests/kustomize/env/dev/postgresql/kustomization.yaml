@@ -9,7 +9,6 @@ resources:
 namespace: kubeflow
 
 # Retain this label in existing immutable workload selectors during upgrades.
-# The legacy Application controller is no longer installed.
 labels:
 - includeSelectors: true
   pairs:

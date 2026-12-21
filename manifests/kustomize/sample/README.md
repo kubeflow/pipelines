@@ -68,4 +68,3 @@ kubectl rollout status deployment/ml-pipeline-ui -n kubeflow --timeout=1800s
 ```
 
 Access the KFP UI using the [installation guide](../../../docs/operator-guides/installation.md).
-For existing installations, follow the [Application controller retirement guide](../../../docs/operator-guides/application-controller-retirement.md) before upgrading or pruning resources.
