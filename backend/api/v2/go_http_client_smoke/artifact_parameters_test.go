@@ -12,11 +12,15 @@ import (
 )
 
 func TestArtifactTaskFilterSourceCompatibility(t *testing.T) {
-	var params *legacy.ListArtifactTasksParams = service.NewListArtifactTasksParams().
-		WithArtifactIds([]string{"artifact"}).
-		WithRunIds([]string{"run"}).
-		WithTaskIds([]string{"task"})
-	require.Equal(t, []string{"artifact"}, params.ArtifactIds)
-	require.Equal(t, []string{"run"}, params.RunIds)
-	require.Equal(t, []string{"task"}, params.TaskIds)
+	for _, params := range []*service.ListArtifactTasksParams{
+		service.NewListArtifactTasksParams(),
+		legacy.NewListArtifactTasksParams(),
+	} {
+		params.WithArtifactIds([]string{"artifact"}).
+			WithRunIds([]string{"run"}).
+			WithTaskIds([]string{"task"})
+		require.Equal(t, []string{"artifact"}, params.ArtifactIds)
+		require.Equal(t, []string{"run"}, params.RunIds)
+		require.Equal(t, []string{"task"}, params.TaskIds)
+	}
 }
