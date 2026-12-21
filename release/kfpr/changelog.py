@@ -63,6 +63,7 @@ def _notes(lines: list[str], env: dict) -> Iterator[tuple[Hashable, int, int]]:
         ):
             start, end = token.map
             source = ''.join(lines[start:end]).rstrip()
+            source = source.replace('\r\n', '\n').replace('\r', '\n')
             targets = [
                 (
                     link.attrGet('href') or link.attrGet('src'),
@@ -207,17 +208,22 @@ def _pin_links(entry: str, version: str, env: dict, sdk_tag: str | None) -> str:
             prefix = '../'
         elif sdk_tag:
             base += 'sdk/'
-        if token.meta.get('label'):
-            if relative:
-                href = base + href.removeprefix(prefix)
-            dest = _destination(href, token.attrGet('title'))
-            edits.append((label_end, state.pos, f'({dest})'))
-        elif relative:
+        if not token.meta.get('label'):
+            if not relative:
+                return True
             dest = label_end + 1
             while state.src[dest].isspace() or state.src[dest] == '<':
                 dest += 1
-            skip = len(prefix) if state.src.startswith(prefix, dest) else 0
-            edits.append((dest, dest + skip, base))
+            skip = len(prefix) if href.startswith(prefix) else 0
+            if not skip or state.src.startswith(prefix, dest):
+                edits.append((dest, dest + skip, base))
+                return True
+            # An escaped prefix has no literal source span to strip.
+            # Use the parsed destination as for reference links.
+        if relative:
+            href = base + href.removeprefix(prefix)
+        destination = _destination(href, token.attrGet('title'))
+        edits.append((label_end, state.pos, f'({destination})'))
         return True
 
     # Work on the original lines rather than re-rendering Markdown tokens.
@@ -230,7 +236,15 @@ def _pin_links(entry: str, version: str, env: dict, sdk_tag: str | None) -> str:
         start, end = block.map
         if block.type == 'definition':
             # Imported definitions must never shadow development/history links.
-            del lines[start:end]
+            prefix = lines[start].partition('[')[0].rstrip()
+            if prefix:
+                # A list marker followed by a blank line starts an empty
+                # item. Keep its continuation immediately below the marker.
+                while end < len(lines) and not lines[end].strip():
+                    end += 1
+                lines[start:end] = [prefix + '\n']
+            else:
+                del lines[start:end]
             continue
         # Only block parsing knows which quote/list prefixes are Markdown
         # syntax. Map the normalized inline offsets back to the original

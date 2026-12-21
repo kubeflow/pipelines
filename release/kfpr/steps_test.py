@@ -1284,6 +1284,42 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             reviewed,
         )
 
+    def test_sync_compares_multiline_notes_across_line_endings(self) -> None:
+        local = (
+            '## Unreleased\r\n\r\n- Sent\r\n  already\r\n- Keep\r\n  this\r\n'
+        )
+        tagged = '## 3.2.0\n\n- Sent\n  already\n'
+        result = steps.sync_entry(local, tagged, '3.2.0')
+        self.assertEqual(result.count('Sent'), 1)
+        self.assertIn('- Keep\r\n  this\r\n', result)
+
+    def test_sync_pins_escaped_sdk_parent_link(self) -> None:
+        from markdown_it import MarkdownIt
+
+        result = steps.sync_entry(
+            '# Current Version (in development)\n',
+            '# 3.2.0\n\n[Guide](\\../docs/guide.md "Title")\n',
+            '3.2.0',
+            sdk_tag='sdk-3.2.0',
+        )
+        self.assertIn(
+            '/blob/sdk-3.2.0/docs/guide.md" title="Title"',
+            MarkdownIt().render(result),
+        )
+
+    def test_sync_preserves_list_marker_around_definition(self) -> None:
+        from markdown_it import MarkdownIt
+
+        result = steps.sync_entry(
+            '## Unreleased\n',
+            '## 3.2.0\n\n- [g]: docs/g.md\n\n  Keep [g].\n',
+            '3.2.0',
+        )
+        rendered = MarkdownIt().render(result)
+        self.assertRegex(rendered, r'<li>\s*(?:<p>)?Keep ')
+        self.assertIn('/blob/3.2.0/docs/g.md', rendered)
+        self.assertNotIn('[g]:', result)
+
     def test_sync_rejects_missing_sdk_development_heading(self) -> None:
         with self.assertRaisesRegex(ValueError, 'Missing SDK development'):
             steps.sync_entry(
@@ -1324,6 +1360,8 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 '## 3.2.0',
                 'Missing sdk/RELEASE.md',
             ),
+            ('missing SDK', '3.1.0', None, '3.1.0', '## 3.2.0', 'version.py'),
+            ('bad menu', '3.1.0', '3.1.0', None, '## 3.2.0', 'title'),
             ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
             ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
             ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
@@ -1340,6 +1378,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                         indent=4,
                     ),
                 }
+                if sdk is None:
+                    del files['sdk/python/kfp/version.py']
+                if docs is None:
+                    files['docs/sdk/versions.json'] = '[{}]'
                 for relative, text in files.items():
                     path = root / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1350,7 +1392,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     '',
                     '{"default_branch":"main"}',
                     tag,
-                    '# 3.2.01',
+                    '# 3.2.01' if name == 'missing SDK notes' else '# 3.2.0',
                 ]
                 context = core.ReleaseContext(
                     root=root,
@@ -1482,6 +1524,9 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             root = Path(tmpdir)
             sdk_notes = root / 'sdk/RELEASE.md'
             sdk_notes.parent.mkdir()
+            version = root / 'sdk/python/kfp/version.py'
+            version.parent.mkdir(parents=True)
+            version.write_text("__version__ = '3.1.0'\n")
             sdk_notes.write_bytes(
                 b'# Current Version (in development)\n\n# 3.1.0\n'
             )
@@ -1580,6 +1625,9 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             root = Path(tmpdir)
             sdk_notes = root / 'sdk/RELEASE.md'
             sdk_notes.parent.mkdir()
+            version = root / 'sdk/python/kfp/version.py'
+            version.parent.mkdir(parents=True)
+            version.write_text("__version__ = '3.1.0'\n")
             sdk_notes.write_bytes(
                 b'# Current Version (in development)\n\n# 3.1.0\n'
             )
