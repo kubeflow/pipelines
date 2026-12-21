@@ -17,10 +17,7 @@ import * as k8sHelper from '../k8s-helper.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 
-function decodePodQueryParams(
-  podname: unknown,
-  podnamespace: unknown,
-): [string, string] | null {
+function decodePodQueryParams(podname: unknown, podnamespace: unknown): [string, string] | null {
   try {
     return [decodeURIComponent(podname as string), decodeURIComponent(podnamespace as string)];
   } catch {

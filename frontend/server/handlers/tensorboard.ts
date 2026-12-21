@@ -76,7 +76,10 @@ export const getTensorboardHandlers = (
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to list Tensorboard pods: ${details.message}`, details.additionalInfo);
-      res.status(500).type('text/plain').send(`Failed to list Tensorboard pods: ${details.message}`);
+      res
+        .status(500)
+        .type('text/plain')
+        .send(`Failed to list Tensorboard pods: ${details.message}`);
     }
   };
 
@@ -168,7 +171,10 @@ export const getTensorboardHandlers = (
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to start Tensorboard app: ${details.message}`, details.additionalInfo);
-      res.status(500).type('text/plain').send(`Failed to start Tensorboard app: ${details.message}`);
+      res
+        .status(500)
+        .type('text/plain')
+        .send(`Failed to start Tensorboard app: ${details.message}`);
     }
   };
 
@@ -210,7 +216,10 @@ export const getTensorboardHandlers = (
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to delete Tensorboard app: ${details.message}`, details.additionalInfo);
-      res.status(500).type('text/plain').send(`Failed to delete Tensorboard app: ${details.message}`);
+      res
+        .status(500)
+        .type('text/plain')
+        .send(`Failed to delete Tensorboard app: ${details.message}`);
     }
   };
 
