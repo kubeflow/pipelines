@@ -237,6 +237,10 @@ class AnnotationsTest(parameterized.TestCase):
             'original_type_name': 'List[Dict[str, str]]',
             'expected_type_name': 'List',
         },
+        {
+            'original_type_name': 'str | None',
+            'expected_type_name': 'str | None',
+        },
     )
     def test_get_short_type_name(self, original_type_name, expected_type_name):
         self.assertEqual(
