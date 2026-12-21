@@ -125,7 +125,10 @@ function matchingRuns(runs, context, group, path) {
     const invalid = invalidRunMetadata(run);
     if (invalid) throw new Error(`Invalid queue workflow attempt ${invalid}`);
   }
-  const attemptTime = run => Math.max(Date.parse(run.created_at), Date.parse(run.run_started_at) || 0);
+  // A delayed first start must not supersede a newer replacement. Only a
+  // rerun starts a new attempt while retaining the original creation time.
+  const attemptTime = run => run.run_attempt === 1 ? Date.parse(run.created_at) :
+    Math.max(Date.parse(run.created_at), Date.parse(run.run_started_at));
   return matching.sort((a, b) => attemptTime(b) - attemptTime(a) || b.id - a.id);
 }
 
