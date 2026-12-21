@@ -976,6 +976,37 @@ class CliTest(unittest.TestCase):
             self.assertNotIn('Continue from this checkpoint?', result.stdout)
             self.assertIn('Release flow complete for 3.2.1', result.stdout)
 
+    def test_preflight_respects_saved_scope_and_explicit_override(self):
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'state.json'
+            state = ReleaseState(path)
+            state.answers.update(
+                release_type='patch',
+                version='2.18.1',
+                fork_remote='git@github.com:testuser/pipelines.git',
+                patch_prs='123',
+                include_backend=True,
+                include_sdk=False,
+            )
+            state.save()
+            args = ['run', 'preflight', '--state-file', str(path)]
+            with (
+                mock.patch.object(core.CommandRunner, 'run'),
+                mock.patch.object(
+                    core.CommandRunner, 'capture', return_value=''
+                ),
+                mock.patch('kfpr.downstream.check_sdk') as check,
+            ):
+                result = CliRunner().invoke(app, [*args, '--done'])
+                self.assertEqual(result.exit_code, 0, result.stdout)
+                check.assert_not_called()
+                saved = ReleaseState.load(path).answers
+                self.assertFalse(saved['include_sdk'])
+                self.assertEqual(saved['patch_prs'], '123')
+                result = CliRunner().invoke(app, [*args, '--include-sdk'])
+                self.assertEqual(result.exit_code, 0, result.stdout)
+                check.assert_called_once()
+
     def test_single_step_does_not_mark_done_by_default(self):
         with TemporaryDirectory() as tmpdir:
             state_file = Path(tmpdir) / 'state.json'
