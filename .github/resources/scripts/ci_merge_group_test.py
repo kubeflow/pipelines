@@ -1181,6 +1181,46 @@ class MergeGroupTest(unittest.TestCase):
                     reconcile(runs=[good_run(**changes)])
                 )
 
+    def test_late_original_cannot_supersede_replacement(self):
+        from merge_queue_admission_test import entry, pr, queue
+
+        original = good_run(
+            event='workflow_dispatch',
+            status='queued',
+            conclusion=None,
+            run_started_at=None,
+        )
+        for outcome in ['success', 'failure']:
+            opposite = 'failure' if outcome == 'success' else 'success'
+            replacement = good_run(
+                id=101,
+                event='workflow_dispatch',
+                created_at='2026-11-01T12:15:00Z',
+                run_started_at='2026-11-01T12:15:01Z',
+                conclusion=outcome,
+            )
+            late = dict(
+                original,
+                status='completed',
+                conclusion=opposite,
+                run_started_at='2026-11-01T12:16:00Z',
+            )
+            for run, expected in [
+                (original, outcome),
+                (late, outcome),
+                (dict(late, run_attempt=2), opposite),
+            ]:
+                with self.subTest(run=run, outcome=outcome):
+                    result = reconcile(
+                        event=run,
+                        runs=[run, replacement],
+                        liveRuns={101: replacement},
+                        enabledBranches=['master'],
+                        queues=[queue([entry(headCommit={'oid': HEAD})])],
+                        queuePRs=[pr()],
+                    )
+                    self.assertEqual(result['writes'][-1]['state'], expected)
+
     def test_rerun_of_older_execution_supersedes_newer_success(self):
         rerun = good_run(
             id=99,
