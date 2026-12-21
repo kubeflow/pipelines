@@ -83,6 +83,58 @@ class TestRunDockerContainer(DockerMockTestCase):
             auto_remove=True,
         )
 
+    def test_local_images_with_missing_or_none_repodigests(self):
+        unpushed = mock.Mock(
+            tags=['local-only:dev'],
+            attrs={'RepoDigests': None},
+        )
+        untagged = mock.Mock(tags=None, attrs={})
+        self.mocked_docker_client.images.list.return_value = [
+            unpushed,
+            untagged,
+        ]
+
+        docker_task_handler.run_docker_container(
+            client=docker.from_env(),
+            image='alpine',
+            command=['echo', 'foo'],
+            volumes={},
+        )
+
+        self.mocked_docker_client.images.pull.assert_called_once_with(
+            'alpine:latest')
+
+    def test_finds_local_image_when_repodigests_is_none(self):
+        matching = mock.Mock(
+            tags=['alpine:latest'],
+            attrs={'RepoDigests': None},
+        )
+        self.mocked_docker_client.images.list.return_value = [matching]
+
+        docker_task_handler.run_docker_container(
+            client=docker.from_env(),
+            image='alpine',
+            command=['echo', 'foo'],
+            volumes={},
+        )
+
+        self.mocked_docker_client.images.pull.assert_not_called()
+
+    def test_add_latest_tag_if_not_present(self):
+        cases = [
+            ('alpine', 'alpine:latest'),
+            ('alpine:3.19', 'alpine:3.19'),
+            ('localhost:5000/my-image', 'localhost:5000/my-image:latest'),
+            ('localhost:5000/my-image:v1', 'localhost:5000/my-image:v1'),
+            ('alpine@sha256:deadbeef', 'alpine@sha256:deadbeef'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    docker_task_handler.add_latest_tag_if_not_present(raw),
+                    expected,
+                )
+
 
 class TestDockerTaskHandler(DockerMockTestCase):
     def test_get_volumes_to_mount(self):

@@ -127,7 +127,7 @@ class DockerTaskHandler(task_handler_interface.ITaskHandler):
 
 
 def add_latest_tag_if_not_present(image: str) -> str:
-    if ':' not in image:
+    if '@' not in image and ':' not in image.rsplit('/', 1)[-1]:
         image = f'{image}:latest'
     return image
 
@@ -141,7 +141,10 @@ def run_docker_container(
 ) -> int:
     image = add_latest_tag_if_not_present(image=image)
     image_exists = any(
-        image in (existing_image.tags + existing_image.attrs['RepoDigests'])
+        image in (
+            (existing_image.tags or []) +
+            (existing_image.attrs.get('RepoDigests') or [])
+        )
         for existing_image in client.images.list()
     )
     if image_exists:
