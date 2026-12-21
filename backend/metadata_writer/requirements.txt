@@ -92,7 +92,7 @@ typing-inspection==0.4.4
     # via pydantic
 tzdata==2026.6
     # via python-dateutil
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   -r metadata_writer/requirements.in
     #   kubernetes
