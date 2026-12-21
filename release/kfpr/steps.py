@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import qualification, rtd
-from .changelog import sync_entry
+from .changelog import SDK_TEMPLATE_HEADINGS, sync_entry
 from .commands import (
     image_workflow_command,
     kfp_kubernetes_docs_build_command,
@@ -1158,7 +1158,7 @@ def _update_sdk_release_notes(
     text = path.read_text()
     if f'# {version}\n' in text:
         return
-    default_body = '## Features\n\n## Breaking changes\n\n## Deprecations\n\n## Bug fixes and other changes'
+    default_body = '\n\n'.join(SDK_TEMPLATE_HEADINGS)
     match = re.match(
         r'(# Current Version \(in development\)\n\n)(.*?)(\n# \d)',
         text,
@@ -1167,9 +1167,8 @@ def _update_sdk_release_notes(
     if not match:
         return
     authored_body = match.group(2).strip()
-    template_headings = set(default_body.splitlines())
     has_authored_notes = any(
-        line.strip() and line.strip() not in template_headings
+        line.strip() and line.strip() not in SDK_TEMPLATE_HEADINGS
         for line in authored_body.splitlines()
     )
     if release_body and has_authored_notes:
@@ -2170,6 +2169,38 @@ def _check_sync_versions(context: ReleaseContext) -> None:
                 check('SDK docs', entry['title'])
 
 
+def _prepare_sync_notes(context: ReleaseContext) -> dict[Path, bytes]:
+    """Validate both documents before creating the branch or writing files."""
+    metadata = context.metadata
+    changes = {}
+
+    def prepare(path: str, ref: str, *, sdk_tag: str | None = None) -> None:
+        tagged = context.runner.capture(
+            ['git', 'show', f'{ref}:{path}'], cwd=context.root, encoding='utf-8'
+        )
+        if context.runner.dry_run:
+            return
+        file = context.root / path
+        original = file.read_bytes().decode('utf-8')
+        updated = sync_entry(original, tagged, metadata.tag, sdk_tag=sdk_tag)
+        if updated != original:
+            changes[file] = updated.encode('utf-8')
+
+    prepare('CHANGELOG.md', metadata.tag)
+    if context.include_sdk:
+        # The backend tag check already fetched the qualified commit. Verify
+        # the published SDK tag points there without creating a missing tag.
+        ref = metadata.sdk_tag
+        if not context.runner.dry_run:
+            ref = _remote_release_sha(context.root, metadata.sdk_tag)
+            if not ref or ref != context.state.answers.get('release_sha'):
+                raise ValueError(
+                    f'Verify that {metadata.sdk_tag} is published at the qualified release commit before syncing.'
+                )
+        prepare('sdk/RELEASE.md', ref, sdk_tag=metadata.sdk_tag)
+    return changes
+
+
 def step_sync_master(context: ReleaseContext) -> None:
     """Sync release version to the upstream default branch.
 
@@ -2203,16 +2234,9 @@ def step_sync_master(context: ReleaseContext) -> None:
 
     # Validate against the updated development checkout before creating the
     # named branch. A rejected input must leave the next attempt unblocked.
-    tagged = context.runner.capture(
-        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'],
-        cwd=root,
-        encoding='utf-8',
-    )
-    changelog = root / 'CHANGELOG.md'
     if not context.runner.dry_run:
         _check_sync_versions(context)
-        original = changelog.read_text(encoding='utf-8')
-        updated = sync_entry(original, tagged, metadata.tag)
+    notes = _prepare_sync_notes(context)
 
     context.runner.run(['git', 'checkout', '-b', branch], cwd=root)
 
@@ -2220,8 +2244,8 @@ def step_sync_master(context: ReleaseContext) -> None:
     if context.runner.dry_run:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
-        if updated != original:
-            _write_atomic(changelog, updated.encode('utf-8'))
+        for path, contents in notes.items():
+            _write_atomic(path, contents)
         (root / 'VERSION').write_text(metadata.tag + '\n')
 
     # The version bump below generates the Python API client, which takes its

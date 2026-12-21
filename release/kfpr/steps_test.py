@@ -1230,6 +1230,11 @@ class PublishSdksStepTest(QualifiedPublicationTest):
 class SyncMasterStepTest(QualifiedPublicationTest):
     def setUp(self) -> None:
         super().setUp()
+        self.sdk_sha = self.enterContext(
+            mock.patch.object(
+                steps, '_remote_release_sha', return_value='a' * 40
+            )
+        )
         self.open_docs = self.enterContext(mock.patch('urllib.request.urlopen'))
         self.response = self.open_docs.return_value.__enter__.return_value
         self.response.status = 200
@@ -1260,6 +1265,14 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 '## 3.2.01',
                 'Missing CHANGELOG',
             ),
+            (
+                'missing SDK notes',
+                '3.1.0',
+                '3.1.0',
+                '3.1.0',
+                '## 3.2.0',
+                'Missing sdk/RELEASE.md',
+            ),
             ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
             ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
             ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
@@ -1267,6 +1280,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             with self.subTest(name=name), TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
                 files = {
+                    'sdk/RELEASE.md': '# Current Version (in development)\n',
                     'VERSION': current + '\n',
                     'CHANGELOG.md': 'Changelog\n\n## Unreleased\n',
                     'sdk/python/kfp/version.py': f"__version__ = '{sdk}'\n",
@@ -1285,6 +1299,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     '',
                     '{"default_branch":"main"}',
                     tag,
+                    '# 3.2.01',
                 ]
                 context = core.ReleaseContext(
                     root=root,
@@ -1297,6 +1312,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     include_backend=True,
                     include_sdk=True,
                 )
+                context.state.answers['release_sha'] = 'a' * 40
                 with mock.patch.object(
                     steps,
                     '_run_reviewed_commit',
@@ -1343,7 +1359,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     encoding: str | None = None,
                 ) -> str:
                     self.commands.append(command)
-                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                    if command[:2] == ['git', 'show']:
                         return ''
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps(
@@ -1377,6 +1393,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     'git@github.com:testuser/pipelines.git',
                     f'chore-release-3.2.0-{development_branch}',
                 ],
+                context.runner.commands,
+            )
+            self.sdk_sha.assert_not_called()
+            self.assertIn(
+                ['git', 'show', 'sdk-3.2.0:sdk/RELEASE.md'],
                 context.runner.commands,
             )
             self.assertIn(
@@ -1468,7 +1489,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 metadata=core.ReleaseMetadata.from_version('minor', '3.2.0'),
                 fork_remote='git@github.com:testuser/pipelines.git',
                 include_backend=True,
-                include_sdk=True,
+                include_sdk=False,
             )
 
             with (
@@ -1542,7 +1563,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 metadata=core.ReleaseMetadata.from_version('minor', '3.2.0'),
                 fork_remote='git@github.com:testuser/pipelines.git',
                 include_backend=True,
-                include_sdk=True,
+                include_sdk=False,
             )
 
             with (
@@ -1557,11 +1578,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             )
             input_mock.assert_not_called()
 
-    def _sync_sdk_files(self, include_sdk: bool) -> tuple[str, str, str]:
+    def _sync_sdk_files(self, include_sdk: bool) -> tuple[str, str, str, str]:
         """Sync 3.2.0 over a 3.1.0 checkout.
 
         Returns version.py as the version bump container saw it, then
-        version.py and versions.json as they were committed.
+        version.py, versions.json and SDK release notes at commit.
         """
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1569,6 +1590,13 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             version_file = root / 'sdk/python/kfp/version.py'
             version_file.parent.mkdir(parents=True)
             version_file.write_text("__version__ = '3.1.0'\n")
+            notes = root / 'sdk/RELEASE.md'
+            notes.write_text(
+                '# Current Version (in development)\n\n## Features\n\n'
+                '* Shipped.\n* Future work.\n\n## Breaking changes\n\n'
+                '* Removed old API.\n\n# 3.1.0\n\nReviewed history.\n',
+                encoding='utf-8',
+            )
             docs_versions = root / 'docs/sdk/versions.json'
             docs_versions.parent.mkdir(parents=True)
             docs_versions.write_text(
@@ -1585,6 +1613,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             )
             state = core.ReleaseState(root / 'state.json')
             state.answers['skip_local_review'] = True
+            state.answers['release_sha'] = 'a' * 40
             seen_by_bump = []
 
             class SyncMasterRunner(core.CommandRunner):
@@ -1607,6 +1636,15 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     encoding: str | None = None,
                 ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', 'a' * 40 + ':sdk/RELEASE.md']:
+                        if not include_sdk or encoding != 'utf-8':
+                            raise AssertionError('Unexpected SDK notes read')
+                        return (
+                            '# Current Version (in development)\n\n# 3.2.0\n\n'
+                            '## Features\n\n* Shipped.\n\n## Breaking changes\n\n'
+                            '* Removed old API.\n\n[Guide](../docs/guide.md#sdk) and [API](python/README.md).\n\n'
+                            '# 3.1.0\n\nOld history.\n'
+                        )
                     if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
                         return (
                             'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
@@ -1637,6 +1675,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 seen_by_bump[0],
                 version_file.read_text(),
                 docs_versions.read_text(),
+                notes.read_text(encoding='utf-8'),
             )
 
     def test_promote_listed_sdk_docs_without_duplicating_entry(self) -> None:
@@ -1664,10 +1703,36 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             steps._update_sdk_docs_versions(menu, '3.2.0')
             self.assertEqual(menu.read_text(), promoted)
 
+    def test_sync_master_imports_sdk_release_notes(self) -> None:
+        *_, notes = self._sync_sdk_files(include_sdk=True)
+        base = 'https://github.com/kubeflow/pipelines/blob/sdk-3.2.0/'
+        self.assertEqual(
+            notes,
+            '# Current Version (in development)\n\n## Features\n\n'
+            '* Future work.\n\n## Breaking changes\n\n'
+            '# 3.2.0\n\n## Features\n\n* Shipped.\n\n## Breaking changes\n\n'
+            '* Removed old API.\n\n'
+            f'[Guide]({base}docs/guide.md#sdk) and [API]({base}sdk/python/README.md).\n\n'
+            '# 3.1.0\n\nReviewed history.\n',
+        )
+        self.assertEqual(self.sdk_sha.call_args.args[1], 'sdk-3.2.0')
+        reviewed = notes.replace('Shipped.', 'Reviewed.')
+        self.assertEqual(
+            steps.sync_entry(reviewed, notes, '3.2.0', sdk_tag='sdk-3.2.0'),
+            reviewed,
+        )
+
+    def test_sync_rejects_unqualified_sdk_notes(self) -> None:
+        for sha in ('', 'b' * 40):
+            with self.subTest(sha=sha):
+                self.sdk_sha.return_value = sha
+                with self.assertRaisesRegex(ValueError, 'sdk-3.2.0'):
+                    self._sync_sdk_files(include_sdk=True)
+
     def test_sync_master_updates_sdk_version_before_generating_clients(
         self,
     ) -> None:
-        seen_by_bump, version, docs_versions = self._sync_sdk_files(
+        seen_by_bump, version, docs_versions, _ = self._sync_sdk_files(
             include_sdk=True
         )
 
@@ -1690,7 +1755,12 @@ class SyncMasterStepTest(QualifiedPublicationTest):
     def test_sync_master_keeps_sdk_version_for_backend_only_release(
         self,
     ) -> None:
-        _, version, docs_versions = self._sync_sdk_files(include_sdk=False)
+        _, version, docs_versions, notes = self._sync_sdk_files(
+            include_sdk=False
+        )
+        self.assertNotIn('# 3.2.0', notes)
+        self.assertIn('* Shipped.', notes)
+        self.sdk_sha.assert_not_called()
         self.open_docs.assert_not_called()
 
         self.assertEqual(version, "__version__ = '3.1.0'\n")

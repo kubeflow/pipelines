@@ -1152,9 +1152,13 @@ These comparisons require numeric `X.Y.Z` versions. A prerelease such as
 `3.0.0a1` stops sync with `Cannot compare`. There is no override. Review the
 development branch version before retrying.
 
-For combined releases, reconcile `sdk/RELEASE.md` separately against the SDK
-tag. Sync updates the SDK version and documentation menu but leaves that file
-unchanged. Preserve notes for changes that have not shipped.
+For combined major and minor releases, sync also imports the matching
+`# X.Y.Z` section from the published `sdk-X.Y.Z` tag into `sdk/RELEASE.md`
+below `# Current Version (in development)`. It keeps the SDK template headings,
+new or edited notes, and reviewed history. Relative links resolve from the
+tagged file's `sdk/` directory. The SDK tag must point to the qualified release
+commit. A missing or mismatched tag or missing release section stops sync
+before the branch is created. Backend-only releases leave SDK notes alone.
 
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published
