@@ -43,15 +43,23 @@ def _secure_credentials_directory(create: bool) -> bool:
     elif not os.path.lexists(directory):
         return False
 
-    info = os.lstat(directory)
-    if not stat.S_ISDIR(info.st_mode):
-        raise PermissionError(f'KFP credential directory is not a directory: {directory}')
     if os.name == 'posix':
-        if info.st_uid != os.geteuid():
-            raise PermissionError(
-                f'KFP credential directory is not owned by this user: {directory}'
-            )
-        os.chmod(directory, 0o700)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise PermissionError(
+                    f'KFP credential directory is not a directory: {directory}'
+                )
+            if info.st_uid != os.geteuid():
+                raise PermissionError(
+                    f'KFP credential directory is not owned by this user: {directory}'
+                )
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    elif not stat.S_ISDIR(os.lstat(directory).st_mode):
+        raise PermissionError(f'KFP credential directory is not a directory: {directory}')
     return True
 
 

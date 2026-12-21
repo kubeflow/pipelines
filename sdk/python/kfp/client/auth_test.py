@@ -88,6 +88,22 @@ class TestAuth(parameterized.TestCase):
                     auth.get_auth_token('audience', None, None)
             self.assertEqual(target.read_text(), '{}')
 
+    def test_iap_credential_cache_rejects_symlinked_directory(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home) / 'other'
+            target.mkdir(mode=0o755)
+            target.chmod(0o755)
+            config = Path(home) / '.config'
+            config.mkdir()
+            (config / 'kfp').symlink_to(target, target_is_directory=True)
+            cache = config / 'kfp' / 'credentials.json'
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaises(OSError):
+                    auth.get_auth_token('audience', None, None)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+
     @patch('kfp.client.auth.google.auth.default')
     def test_user_credentials_skip_service_account_auth(self, mock_default):
         credentials = MagicMock(spec=google.oauth2.credentials.Credentials)
