@@ -15,6 +15,7 @@
 import json
 import logging
 import os
+import stat
 import wsgiref.simple_server
 import wsgiref.util
 from contextlib import contextmanager
@@ -33,6 +34,66 @@ from google.auth.transport.requests import Request
 IAM_SCOPE = 'https://www.googleapis.com/auth/iam'
 OAUTH_TOKEN_URI = 'https://www.googleapis.com/oauth2/v4/token'
 LOCAL_KFP_CREDENTIAL = os.path.expanduser('~/.config/kfp/credentials.json')
+
+
+def _secure_credentials_directory(create: bool) -> bool:
+    directory = os.path.dirname(LOCAL_KFP_CREDENTIAL)
+    if create:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    elif not os.path.lexists(directory):
+        return False
+
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode):
+        raise PermissionError(f'KFP credential directory is not a directory: {directory}')
+    if os.name == 'posix':
+        if info.st_uid != os.geteuid():
+            raise PermissionError(
+                f'KFP credential directory is not owned by this user: {directory}'
+            )
+        os.chmod(directory, 0o700)
+    return True
+
+
+def _secure_credentials_file(fd: int) -> None:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError('KFP credential cache is not a regular file')
+    if os.name == 'posix':
+        if info.st_uid != os.geteuid():
+            raise PermissionError('KFP credential cache is not owned by this user')
+        os.fchmod(fd, 0o600)
+
+
+def _read_local_credentials() -> Dict[str, Any]:
+    if not _secure_credentials_directory(create=False):
+        return {}
+    if os.path.islink(LOCAL_KFP_CREDENTIAL):
+        raise PermissionError('KFP credential cache must not be a symbolic link')
+    try:
+        fd = os.open(
+            LOCAL_KFP_CREDENTIAL, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+        )
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, 'r') as file:
+        _secure_credentials_file(file.fileno())
+        return json.load(file)
+
+
+def _write_local_credentials(credentials: Dict[str, Any]) -> None:
+    _secure_credentials_directory(create=True)
+    if os.path.islink(LOCAL_KFP_CREDENTIAL):
+        raise PermissionError('KFP credential cache must not be a symbolic link')
+    fd = os.open(
+        LOCAL_KFP_CREDENTIAL,
+        os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0),
+        0o600,
+    )
+    with os.fdopen(fd, 'w') as file:
+        _secure_credentials_file(file.fileno())
+        file.truncate(0)
+        json.dump(credentials, file)
 
 
 def get_gcp_access_token() -> Optional[str]:
@@ -67,29 +128,24 @@ def get_auth_token(
         indicating whether a refresh token has been saved locally)
     """
     is_refresh_token = True
-    if os.path.exists(LOCAL_KFP_CREDENTIAL):
-        # fetch IAP auth token using the locally stored credentials.
-        with open(LOCAL_KFP_CREDENTIAL, 'r') as f:
-            credentials = json.load(f)
-        if client_id in credentials:
-            saved_refresh_token = credentials[client_id].get('refresh_token')
-            saved_other_client_id = credentials[client_id].get(
-                'other_client_id'
-            )
-            saved_other_client_secret = credentials[client_id].get(
-                'other_client_secret'
-            )
-            if None not in {
-                saved_refresh_token,
+    credentials = _read_local_credentials()
+    if client_id in credentials:
+        saved_refresh_token = credentials[client_id].get('refresh_token')
+        saved_other_client_id = credentials[client_id].get('other_client_id')
+        saved_other_client_secret = credentials[client_id].get(
+            'other_client_secret'
+        )
+        if None not in {
+            saved_refresh_token,
+            saved_other_client_id,
+            saved_other_client_secret,
+        }:
+            return id_token_from_refresh_token(
                 saved_other_client_id,
                 saved_other_client_secret,
-            }:
-                return id_token_from_refresh_token(
-                    saved_other_client_id,
-                    saved_other_client_secret,
-                    saved_refresh_token,
-                    client_id,
-                ), is_refresh_token
+                saved_refresh_token,
+                client_id,
+            ), is_refresh_token
     if other_client_id is None or other_client_secret is None:
         # fetch IAP auth token: service accounts
         token = get_auth_token_from_sa(client_id)
@@ -102,10 +158,7 @@ def get_auth_token(
         refresh_token, is_refresh_token = get_refresh_token_from_client_id(
             other_client_id, other_client_secret
         )
-        credentials = {}
-        if os.path.exists(LOCAL_KFP_CREDENTIAL):
-            with open(LOCAL_KFP_CREDENTIAL, 'r') as f:
-                credentials = json.load(f)
+        credentials = _read_local_credentials()
         credentials[client_id] = {
             'other_client_id': other_client_id,
             'other_client_secret': other_client_secret,
@@ -117,10 +170,7 @@ def get_auth_token(
             credentials[client_id]['access_token'] = refresh_token
         # TODO: handle the case when the refresh_token expires, which only
         # happens if the refresh_token is not used once for six months.
-        if not os.path.exists(os.path.dirname(LOCAL_KFP_CREDENTIAL)):
-            os.makedirs(os.path.dirname(LOCAL_KFP_CREDENTIAL))
-        with open(LOCAL_KFP_CREDENTIAL, 'w') as f:
-            json.dump(credentials, f)
+        _write_local_credentials(credentials)
         token = id_token_from_refresh_token(
             other_client_id, other_client_secret, refresh_token, client_id
         )

@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import os
+import stat
+import tempfile
+from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
 import google.auth.compute_engine.credentials
@@ -24,6 +28,66 @@ from kfp.client import auth
 
 
 class TestAuth(parameterized.TestCase):
+    @parameterized.named_parameters(
+        ('new_cache', False), ('existing_cache', True)
+    )
+    def test_iap_credential_cache_is_private_before_token_reuse(self, existing):
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            cache = directory / 'credentials.json'
+            if existing:
+                directory.mkdir(parents=True, mode=0o755)
+                directory.chmod(0o755)
+                cache.write_text(
+                    json.dumps({
+                        'audience': {
+                            'other_client_id': 'oauth-client',
+                            'other_client_secret': 'client-secret',
+                            'refresh_token': 'refresh-token',
+                        }
+                    })
+                )
+                cache.chmod(0o644)
+            old_umask = os.umask(0o022)
+            try:
+                with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)), patch.object(
+                    auth, 'get_refresh_token_from_client_id', return_value=('refresh-token', True)
+                ) as get_refresh, patch.object(
+                    auth, 'id_token_from_refresh_token', return_value='id-token'
+                ) as refresh_id_token:
+                    token, reused = auth.get_auth_token(
+                        'audience', 'oauth-client', 'client-secret'
+                    )
+            finally:
+                os.umask(old_umask)
+
+            self.assertEqual((token, reused), ('id-token', True))
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+            self.assertEqual(
+                json.loads(cache.read_text())['audience']['refresh_token'],
+                'refresh-token',
+            )
+            self.assertEqual(get_refresh.call_count, 0 if existing else 1)
+            refresh_id_token.assert_called_once_with(
+                'oauth-client', 'client-secret', 'refresh-token', 'audience'
+            )
+
+    def test_iap_credential_cache_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            directory.mkdir(parents=True)
+            target = Path(home) / 'other.json'
+            target.write_text('{}')
+            cache = directory / 'credentials.json'
+            cache.symlink_to(target)
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaisesRegex(PermissionError, 'symbolic link'):
+                    auth.get_auth_token('audience', None, None)
+            self.assertEqual(target.read_text(), '{}')
+
     @patch('kfp.client.auth.google.auth.default')
     def test_user_credentials_skip_service_account_auth(self, mock_default):
         credentials = MagicMock(spec=google.oauth2.credentials.Credentials)
