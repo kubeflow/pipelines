@@ -19,11 +19,13 @@ import argparse
 import base64
 import hashlib
 import json
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -87,7 +89,13 @@ def wait_ready(name):
 
 
 @contextmanager
-def forward(deployment, local, remote, evidence):
+def forward(
+    deployment: str,
+    local: int,
+    remote: int,
+    evidence: Path,
+    tls_context: ssl.SSLContext | None = None,
+) -> Iterator[str]:
     with (evidence / f'port-forward-{deployment}-{local}.log').open('a') as log:
         process = subprocess.Popen(
             [
@@ -104,7 +112,8 @@ def forward(deployment, local, remote, evidence):
             stderr=log,
         )
         try:
-            url = f'http://127.0.0.1:{local}'
+            scheme = 'https' if tls_context is not None else 'http'
+            url = f'{scheme}://127.0.0.1:{local}'
             health = '/healthz' if remote == PROFILE_PORT else '/status'
             for _ in range(60):
                 if process.poll() is not None:
@@ -112,7 +121,9 @@ def forward(deployment, local, remote, evidence):
                         f'Port-forward for {deployment} stopped; inspect its log'
                     )
                 try:
-                    with urllib.request.urlopen(url + health, timeout=2):
+                    with urllib.request.urlopen(
+                        url + health, timeout=2, context=tls_context
+                    ):
                         break
                 except OSError:
                     time.sleep(1)
@@ -162,7 +173,15 @@ def client(endpoint, access, secret):
     )
 
 
-def sync_profile(endpoint, namespace, secret=None):
+def sync_profile(
+    endpoint: str,
+    namespace: str,
+    webhook_token: str,
+    tls_context: ssl.SSLContext,
+    secret: dict | None = None,
+) -> dict:
+    if not endpoint.startswith('https://'):
+        raise ValueError('Profile webhook requires HTTPS')
     attachments = {
         kind: {}
         for kind in (
@@ -188,9 +207,14 @@ def sync_profile(endpoint, namespace, secret=None):
     request = urllib.request.Request(
         endpoint + '/sync',
         data=json.dumps(body).encode(),
-        headers={'Content-Type': 'application/json'},
+        headers={
+            'Content-Type': 'application/json',
+            'Authorization': f'Bearer {webhook_token}',
+        },
     )
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(
+        request, timeout=60, context=tls_context
+    ) as response:
         result = json.load(response)
     credentials = [
         item
@@ -343,6 +367,8 @@ def profile_running_image(expected: str) -> dict:
 
 def exercise_profile_rollback(
     candidate: str,
+    webhook_token: str,
+    webhook_tls: ssl.SSLContext,
     secret: dict,
     administrator_credentials: tuple[str, str],
     evidence: Path,
@@ -382,11 +408,21 @@ def exercise_profile_rollback(
         wait_ready(PROFILE_DEPLOYMENT)
         receipt = profile_running_image(image)
         with forward(
-            PROFILE_DEPLOYMENT, PROFILE_LOCAL_PORT, PROFILE_PORT, evidence
+            PROFILE_DEPLOYMENT,
+            PROFILE_LOCAL_PORT,
+            PROFILE_PORT,
+            evidence,
+            tls_context=webhook_tls,
         ) as webhook:
             for _ in range(2):
                 if (
-                    sync_profile(webhook, 'compat-user', secret)['data']
+                    sync_profile(
+                        webhook,
+                        'compat-user',
+                        webhook_token,
+                        webhook_tls,
+                        secret,
+                    )['data']
                     != secret['data']
                 ):
                     raise AssertionError(
@@ -445,6 +481,23 @@ def exercise_profile(administrator_credentials, evidence):
         )
     apply(profile)
     wait_ready('kubeflow-pipelines-profile-controller')
+    webhook_secret = json.loads(
+        kubectl(
+            'get',
+            'secret',
+            'kubeflow-pipelines-profile-webhook-auth',
+            '-o',
+            'json',
+        )
+    )
+    webhook_token = base64.b64decode(webhook_secret['data']['token']).decode(
+        'ascii'
+    )
+    webhook_tls = ssl.create_default_context(
+        cadata=base64.b64decode(webhook_secret['data']['ca.crt']).decode(
+            'ascii'
+        )
+    )
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
         s3 = client(endpoint, *administrator_credentials)
         verify_state(s3)
@@ -453,9 +506,14 @@ def exercise_profile(administrator_credentials, evidence):
             PROFILE_LOCAL_PORT,
             PROFILE_PORT,
             evidence,
+            tls_context=webhook_tls,
         ) as webhook:
-            secret = sync_profile(webhook, 'compat-user')
-            repeated = sync_profile(webhook, 'compat-user', secret)
+            secret = sync_profile(
+                webhook, 'compat-user', webhook_token, webhook_tls
+            )
+            repeated = sync_profile(
+                webhook, 'compat-user', webhook_token, webhook_tls, secret
+            )
             if repeated['data'] != secret['data']:
                 raise AssertionError(
                     'Profile reconciliation replaced existing credentials'
@@ -480,9 +538,12 @@ def exercise_profile(administrator_credentials, evidence):
         PROFILE_LOCAL_PORT,
         PROFILE_PORT,
         evidence,
+        tls_context=webhook_tls,
     ) as webhook:
         if (
-            sync_profile(webhook, 'compat-user', secret)['data']
+            sync_profile(
+                webhook, 'compat-user', webhook_token, webhook_tls, secret
+            )['data']
             != secret['data']
         ):
             raise AssertionError(
@@ -490,6 +551,8 @@ def exercise_profile(administrator_credentials, evidence):
             )
     exercise_profile_rollback(
         build['image'] if build else reference,
+        webhook_token,
+        webhook_tls,
         secret,
         administrator_credentials,
         evidence,
