@@ -178,7 +178,7 @@ func extendPodSpecPatch(
 
 	// Return an error if the podSpec has no user container.
 	if len(podSpec.Containers) == 0 {
-		return fmt.Errorf("failed to patch the pod with kubernetes-specific config due to missing user container: %v", podSpec)
+		return errors.New("failed to patch the pod with kubernetes-specific config due to missing user container")
 	}
 
 	// Get volume mount information

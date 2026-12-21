@@ -43,6 +43,12 @@ SQL
 trap cleanup EXIT
 kind create cluster --name "$cluster" --wait 120s
 kind load docker-image "$LOG_API_IMAGE" --name "$cluster"
+if [[ ${SUBMIT:-0} == 1 ]]; then
+  # Register the API for real submissions. No workflow controller is installed,
+  # so these measurements end at persistence and Workflow creation.
+  kubectl apply -k manifests/kustomize/third-party/argo/installs/namespace/cluster-scoped
+  kubectl wait --for=condition=Established crd/workflows.argoproj.io --timeout=90s
+fi
 kubectl create serviceaccount logs-api
 kubectl create clusterrole logs-review --verb=create --resource=subjectaccessreviews.authorization.k8s.io
 kubectl create clusterrolebinding logs-review --clusterrole=logs-review --serviceaccount=default:logs-api
@@ -50,6 +56,22 @@ kubectl create clusterrolebinding logs-review --clusterrole=logs-review --servic
 for tenant in a b; do
   ns="logs-$tenant"
   kubectl create namespace "$ns"
+  if [[ ${SUBMIT:-0} == 1 ]]; then
+    kubectl -n "$ns" create serviceaccount pipeline-runner
+    kubectl -n "$ns" create role submit-workflows --verb=create --resource=workflows.argoproj.io
+    kubectl -n "$ns" create rolebinding submit-workflows --role=submit-workflows --serviceaccount=default:logs-api
+    kubectl -n "$ns" create -f - <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: submit-runs
+rules:
+- apiGroups: [pipelines.kubeflow.org]
+  resources: [runs, experiments]
+  verbs: [create]
+YAML
+    kubectl -n "$ns" create rolebinding submit-runs --role=submit-runs --user="$tenant@example.test"
+  fi
   kubectl -n "$ns" create role log-pods --verb=get --resource=pods,pods/log
   kubectl -n "$ns" create rolebinding log-pods --role=log-pods --serviceaccount=default:logs-api
   # Runs are API resources checked by SubjectAccessReview, without a matching CRD.
@@ -155,8 +177,10 @@ done
 
 start_api() {
   local mode=$1 db_ip store_ip
+  local namespace='valueFrom: {fieldRef: {fieldPath: metadata.namespace}}'
   local layout=''
   if [[ $mode == false ]]; then
+    namespace="value: logs-a"
     # Standalone opts into the same partitioned layout multi-user uses by default.
     layout='private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}'
   fi
@@ -173,6 +197,7 @@ spec:
   containers:
   - name: server
     resources:
+      requests: {cpu: 500m, memory: 256Mi}
       limits: {cpu: "2", memory: 1Gi}
     image: "$LOG_API_IMAGE"
     imagePullPolicy: Never
@@ -196,12 +221,18 @@ spec:
     - {name: POD_LOG_CONTAINER_NAME, value: main}
     - {name: KUBEFLOW_USERID_HEADER, value: kubeflow-userid}
     - {name: KUBEFLOW_USERID_PREFIX, value: ""}
-    - {name: POD_NAMESPACE, value: logs-a}
+    - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+    - {name: POD_NAMESPACE, $namespace}
     readinessProbe:
       httpGet: {path: /apis/v2/healthz, port: 8888}
       periodSeconds: 3
 YAML
-  kubectl wait --for=condition=Ready "pod/$pod" --timeout=120s
+  kubectl wait --for=condition=Ready "pod/$pod" --timeout=120s || {
+    kubectl get pods -o wide
+    kubectl get events --field-selector "involvedObject.name=$pod" | tail -8
+    kubectl logs "$pod" --tail=120 | grep -Ei 'fatal|fail|error|panic|^F[0-9]|initialized' | grep -Eiv 'secret|password|dsn|mysql:|@tcp' | head -18 || true
+    return 1
+  }
   forward "$pod" 8888
 }
 
@@ -216,4 +247,40 @@ export LOAD_NODE="$cluster-control-plane"
 mkdir "$tmp/static"
 cp frontend/index.html "$tmp/static/"
 
-node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3
+if [[ ${GATES:-0} == 1 ]]; then
+  kubectl -n logs-a create -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: growing
+  labels:
+    pipeline/runid: run-a
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: busybox:1.37
+    command: ["sh", "-c", "while :; do yes live-a-growing | head -n 64; sleep 1; done"]
+YAML
+  kubectl -n logs-a wait --for=condition=Ready pod/growing --timeout=120s
+  for attempt in {1..15}; do
+    if kubectl -n logs-a logs growing -c main --tail=1 | grep -qx live-a-growing; then
+      break
+    fi
+    if (( attempt == 15 )); then
+      echo "Growing pod did not produce the expected logs" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  node test/frontend-integration-test/log-load/gates.mjs "$standalone_port" "$multi_port" "$tmp" "$archive_port" | tee "$tmp/gates.jsonl" >&3
+  for mode in standalone multi; do
+    if ! grep -Fxq "{\"mode\":\"$mode\",\"rollback\":\"passed\"}" "$tmp/gates.jsonl"; then
+      echo "Missing rollback result for $mode" >&2
+      exit 1
+    fi
+  done
+else
+  node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3
+fi

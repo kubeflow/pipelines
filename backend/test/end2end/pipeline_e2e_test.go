@@ -15,6 +15,7 @@
 package end2end
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -269,6 +270,7 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 				updatedRun := testutil.GetPipelineRun(runClient, &createdRunID)
 				Expect(updatedRun.State).NotTo(BeNil(), "Updated pipeline run state is Nil")
 				Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateFAILED), "Pipeline run was expected to fail, but is "+*updatedRun.State)
+				validateExitTasksExecutedOnce(pipelineFile, createdRunID)
 
 			})
 		}
@@ -323,7 +325,35 @@ func validatePipelineRunSuccess(pipelineFile string, pipelineDir string, testCon
 	}
 	compiledWorkflow := workflowutils.UnmarshallWorkflowYAML(filepath.Join(testutil.GetCompiledWorkflowsFilesDir(), pipelineFile))
 	e2e_utils.ValidateComponentStatuses(runClient, k8Client, testContext, createdRunID, compiledWorkflow)
+	validateExitTasksExecutedOnce(pipelineFile, createdRunID)
 	return createdRunID
+}
+
+// exitTasksExecutedOnce names, per fixture, the tasks ignoring upstream
+// failure whose executor must run exactly once. Before #15760 was fixed, a
+// task with several upstream tasks ran once per upstream task.
+var exitTasksExecutedOnce = map[string][]string{
+	"multi_upstream_ignore_upstream_failure.yaml":                       {"cleanup"},
+	"multi_upstream_ignore_upstream_failure_with_failing_producer.yaml": {"cleanup"},
+	"exit_tasks_sharing_producer.yaml":                                  {"cleanup", "cleanup-2"},
+}
+
+// validateExitTasksExecutedOnce checks the exit tasks listed for pipelineFile
+// in exitTasksExecutedOnce against the run's Argo workflow.
+func validateExitTasksExecutedOnce(pipelineFile string, runID string) {
+	taskNames := exitTasksExecutedOnce[filepath.Base(pipelineFile)]
+	if len(taskNames) == 0 {
+		return
+	}
+	argoClient, err := testutil.CreateArgoClient()
+	Expect(err).NotTo(HaveOccurred(), "Failed to initialize Argo Workflows client")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	workflow, err := testutil.GetWorkflowByRunID(ctx, argoClient, testutil.GetNamespace(), runID)
+	Expect(err).NotTo(HaveOccurred(), "Failed to get the workflow of run %s", runID)
+	for _, taskName := range taskNames {
+		e2e_utils.ExpectTaskExecutedOnce(workflow, taskName)
+	}
 }
 
 func cleanupE2ETestResources(testContext *apitests.TestContext) {

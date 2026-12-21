@@ -2,6 +2,7 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
 
+# shellcheck source=.github/resources/scripts/ci-mysql.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ci-mysql.sh"
 
 wait_for_upgrade_mysql() {

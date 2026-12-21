@@ -3031,3 +3031,55 @@ func TestScanRowsToRuns_IterationError(t *testing.T) {
 		require.Empty(t, runs)
 	})
 }
+
+func TestGetRunLogScope(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		db, d := NewFakeDBOrFatal()
+		defer db.Close()
+		checkRunLogScope(t, db, d)
+	})
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			checkRunLogScope(t, dbs[0], d)
+		})
+	}
+}
+
+func checkRunLogScope(t *testing.T, db *sql.DB, d dialect.DBDialect) {
+	t.Helper()
+	clock := util.NewFakeTimeForEpoch()
+	experiments, err := NewExperimentStore(db, clock, util.NewUUIDGenerator(), d)
+	require.NoError(t, err)
+	exp, err := experiments.CreateExperiment(&model.Experiment{Name: "parent", Namespace: "experiment-ns"})
+	require.NoError(t, err)
+	store := NewRunStore(db, clock, d)
+	refs := NewResourceReferenceStore(db, nil, d)
+	for _, tc := range []struct {
+		id, namespace, expected string
+	}{
+		{"column", "run-ns", "run-ns"},
+		{"reference", "", "legacy-ns"},
+		{"experiment", model.NoNamespace, "experiment-ns"},
+	} {
+		_, err := store.CreateRun(&model.Run{UUID: tc.id, DisplayName: tc.id, K8SName: "workflow-" + tc.id, Namespace: tc.namespace})
+		require.NoError(t, err)
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		err = refs.CreateResourceReferences(tx, []*model.ResourceReference{
+			{ResourceUUID: tc.id, ResourceType: model.RunResourceType, ReferenceType: model.ExperimentResourceType, ReferenceUUID: exp.UUID, Relationship: model.OwnerRelationship},
+			{ResourceUUID: tc.id, ResourceType: model.RunResourceType, ReferenceType: model.NamespaceResourceType, ReferenceUUID: "legacy-ns", Relationship: model.OwnerRelationship},
+		})
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		require.NoError(t, tx.Commit())
+		namespace, workflow, err := store.GetRunLogScope(t.Context(), tc.id)
+		require.NoError(t, err)
+		require.Equal(t, tc.expected, namespace)
+		require.Equal(t, "workflow-"+tc.id, workflow)
+	}
+	_, _, err = store.GetRunLogScope(t.Context(), "missing")
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+}

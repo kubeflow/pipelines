@@ -33,37 +33,45 @@ class MigrationDiagnosticsTest(unittest.TestCase):
             / 'mysql-test-previous.log'
         )
         self.assertTrue(early_log.match(upload['with']['path']))
-        for failed, continued, expected in [
-            (True, False, True),
-            (False, True, True),
-            (False, False, False),
+        for deploy_result, failed, continued, cancelled, expected in [
+            ('failure', True, False, False, True),
+            ('success', True, False, False, True),
+            ('success', False, True, False, True),
+            ('success', False, False, False, False),
+            ('cancelled', False, False, True, False),
         ]:
-            outcomes = {
-                s['id']: {'outcome': 'success'} for s in steps if 'id' in s
-            }
-            if failed:
-                outcomes['deploy']['outcome'] = 'failure'
+            outcomes = {}
+            outcome = 'success'
+            for step in steps:
+                if step is deploy:
+                    outcomes['deploy'] = {'outcome': deploy_result}
+                    if deploy_result != 'success':
+                        outcome = 'skipped'
+                elif 'id' in step:
+                    outcomes[step['id']] = {'outcome': outcome}
             if continued:
                 outcomes['run-k8s-mode-tests']['outcome'] = 'failure'
-            condition = collect['if']
-            # GitHub implicitly requires success unless a status function is used.
-            if failed:
-                self.assertIn('failure()', condition)
             self.assertEqual(
                 evaluate(
-                    condition,
+                    collect['if'],
                     {'steps': outcomes},
-                    {'failure': lambda: failed, 'cancelled': lambda: False},
+                    {'failure': lambda: failed, 'cancelled': lambda: cancelled},
                 ),
                 expected,
             )
-        self.assertTrue(
-            evaluate(
-                upload['if'],
-                {},
-                {'failure': lambda: True, 'cancelled': lambda: False},
+            # Collection exits nonzero when it runs. Upload any early
+            # evidence even if cancellation skipped the collection step.
+            self.assertEqual(
+                evaluate(
+                    upload['if'],
+                    {},
+                    {
+                        'failure': lambda: failed or expected,
+                        'cancelled': lambda: cancelled,
+                    },
+                ),
+                expected or cancelled,
             )
-        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             kubectl = root / 'kubectl'

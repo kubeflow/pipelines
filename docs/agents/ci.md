@@ -167,10 +167,29 @@ clears required files before its one retry. Other downloads keep their previous
 behavior. Each minute and at exit, check the attempt's received bytes, average
 bytes per second and seconds since progress. The timer starts before the first
 response and also covers extraction after the last byte.
-Pipeline E2E jobs, including both nested runners, cap the full Deploy KFP step
-at 45 minutes, including image preparation and installation retries. Even an
-active download must fit within this budget. Use the last phase message to
-locate a stall.
+
+Pipeline E2E jobs (including both nested runners) and the API Server, SDK client
+and webhook tests cap the full deployment step at 45 minutes, including image preparation and
+installation retries. Even an active download must fit within this budget.
+The limit leaves the test steps' time budgets unchanged.
+
+If an API Server, SDK client or webhook deployment fails or times out, the next step spends up to one minute
+reporting disk usage, extracted image size, and Kubernetes node and pod status.
+Compare these with the last download progress line to distinguish a slow
+transfer from a cluster startup failure. Cancelling the workflow skips
+these diagnostics.
+
+When an API test fails, `diagnose-api-control-plane.sh` uses Docker to query
+the Kind control plane even if kubectl is unavailable. Correlate the timestamps
+of etcd and API server warnings with the failed request and runner telemetry.
+WAL fsync and backend commit histograms cover the lifetime of the etcd process.
+Disk usage and I/O pressure are snapshots at collection time. Neither alone
+proves contention at the time of the failure. Each probe has a five-second
+timeout. Probe the two newest container attempts, including stopped containers.
+Only etcd's JSON message and error fields contribute to its warning categories.
+A slow apply request can be a read, so it is reported separately from a slow
+disk sync. Only timestamps and fixed categories are printed from the logs.
+The script never retries a write or changes the test result.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
@@ -215,7 +234,8 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - `release-qualification.yml` disables all GitHub Actions cache access with workflow-level `cache-mode: none` (no job overrides), since repository read-only permissions do not isolate cache tokens when executing selected source. It is a read-only `workflow_dispatch` workflow for all release qualification builds and scans. Trusted tooling comes from `github.workflow_sha`; release source is checked out at the requested full SHA with credentials disabled. Source dependency scanning runs before wheel generation and requires root Go/frontend lockfile coverage. Source-only blank-version lockfile declarations without findings are preserved in a verified `unresolved_inventory` as unaudited inputs, matching the limitation of manifest-only scanning; they cannot satisfy required Go/frontend coverage. Installed Python and image inventories remain strict about resolved versions. The SDK job builds wheels once, qualifies every Python minor advertised by that source, and scans each exact installed distribution inventory, including qualified local packages. Executable environments stay outside uploaded evidence; freezes, compiled pipelines, command logs and checksummed wheels are retained. Native AMD64/ARM64 image lanes use the source commit's release matrix and exclusions, build without registry login or push, and scan verified immutable Docker archives. All qualification scans use checksum-pinned OSV Scanner 2.5.0 with empty configuration and complete JSON package/vulnerability output. Source/Python coverage, scanner exits, archive/image identity and all evidence checksums must validate before aggregation. The attempt-bound `kfpr-images-<request_id>-<run_attempt>` artifact binds scope, source/tool SHAs, request/run/attempt, all image/platform lanes and all declared Python minors; source/Python evidence is under `security/`. The local client verifies the complete artifact and live run, then applies the selected fixability/exception policy centrally; CI does not silently waive findings. Exception aliases match only within the exact scope, artifact, package and installed version, and expiry is rechecked at publication. Generated tracked source changes require a new version PR. Qualification is CI-only: legacy local modes and interpreter overrides are rejected, and old Trivy or SARIF-only receipts cannot satisfy the OSV JSON contract. SDK-only releases skip images; backend-only releases skip wheels; source scans always run. The workflow must merge upstream before dispatch. Test using `PYTHONPATH=release python -m unittest kfpr.ci_qualification_client_test kfpr.ci_qualification_runner_test kfpr.ci_security_runner_test kfpr.osv_reports_test` plus the image runner and workflow contract tests.
 - `release-branch-image-scanning.yml` runs centrally from master for `release-2.18`: any completed same-repository `pre-commit` push run wakes it, with weekly and manual recovery. Lint failures do not suppress image security scans. The resolver validates the triggering workflow/repository/branch and reads the current release branch SHA, so late events scan current code. Runs serialize per tool branch; unrelated events cannot replace pending scans. Tooling comes from `github.workflow_sha`; the literal release source checkout is immediately checked against its resolved full SHA. Its own VERSION and image/platform matrix define the build. The shared qualification runner builds native lanes without registry login or publication. Branch scans explicitly select checksum-pinned OSV 2.5.0, export each immutable local image to a Docker archive, verify the archive config digest matches the image ID, and scan that archive without registry fallback. Evidence binds the image ID, archive checksum, scanner identity, exit status and unfiltered SARIF to the source/tool/request/run attempt. Exit codes other than 0/1, missing packages/reports, mixed scanners, missing lanes or checksum mismatches fail closed. Complete aggregate validation precedes extraction of the unchanged OSV SARIF; clean scans retain valid empty results. Only the separate master-only upload job has `security-events: write`, with exact release SHA/ref and stable image/platform categories. Manual candidate-branch dispatches build and validate all artifacts but skip upload; they cannot clear release alerts. Release qualification also uses OSV, but retains full JSON evidence for fixability policy; branch alert uploads retain SARIF. Test using `PYTHONPATH=release python -m unittest kfpr.branch_scan_test kfpr.ci_images_runner_test kfpr.osv_image_scan_test` plus the release branch workflow contract test. Scanner migrations require successful merged-workflow uploads for every expected lane before deleting old scanner configurations.
 
-- The first standalone MySQL deploy on `kind-kfp` and the pinned upgrade deploy on `kind-kfp-mlmd-upgrade` check for an existing claim before applying manifests. On GitHub Actions only, if the claim was absent and the server reports `MY-010457` during initial TCP readiness, `ci-mysql.sh` retries once using a fresh subdirectory of the same volume. It preserves the original files and records the first observed MySQL error code. Existing claims, later migration checks and PostgreSQL never opt into recovery. The replacement must pass `SELECT 1`. Run `mysql_fixture_test` and `upgrade_pause_test` when changing this path.
+- The MLMD upgrade rehearsal preloads the MySQL tag from the pinned KFP 2.18.0 manifest into Kind before deployment. When changing the source release, verify the rendered MySQL image and pull policy. Keep image pulls outside the 240-second TCP readiness window.
+- The first single-user MySQL deploy (standalone or Kubernetes-native) on `kind-kfp` and the pinned upgrade deploy on `kind-kfp-mlmd-upgrade` check for an existing claim before applying manifests. On GitHub Actions only, if the claim was absent and the server reports `MY-010457` during initial TCP readiness, `ci-mysql.sh` retries once using a fresh subdirectory of the same volume. The patch checks the Deployment UID and generation so status updates are harmless. It preserves the original files. Diagnostics report distinct error codes from aborted containers only, excluding the benign `MY-010338` message. Multi-user deployments, existing claims, later migration checks and PostgreSQL never opt into recovery. After the replacement rolls out, it gets a fresh 240 seconds to pass `SELECT 1` over TCP. Run `mysql_fixture_test` and `upgrade_pause_test` when changing this path.
 - The bundled MySQL database stays on 8.4 LTS. Pin its exact patch and multi-platform index digest in `manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml` and keep `.github/resources/runtime-base-images.txt` identical after registry-name normalization. Dependabot ignores versions outside 8.4, while patch and digest refreshes remain enabled. Review future proposals for both references; the preload consistency test rejects drift. Major/LTS migrations require explicit authentication, persisted-data upgrade, and recovery validation, not an image-only bump.
 - The analyzer lockfile is generated with gh-aw v1.4.8 (`gh aw compile ai-analyzer`); keep `.github/aw/actions-lock.json` with the generated update. The compiler reserves job-wide OIDC token issuance in activation and conclusion for its admission protocol, even when admission is disabled. The agent and detection jobs only receive the Copilot inference grant. The `github/gh-aw-actions/setup` version in the lockfile must equal its `compiler_version`, because the setup action only trusts the firewall and Copilot CLI releases its own compiler pins. A Dependabot bump of the setup action alone fails every analyzer run before the agent starts; recompile with the matching gh-aw instead. `analyzer_lock_versions_test.py` enforces this. Actionlint v1.7.12 does not yet understand GitHub's `concurrency.queue`, `copilot-requests` permission, or `job.workflow_sha`. `.github/actionlint.yaml` ignores only those exact diagnostics in `ai-analyzer.lock.yml`; `actionlint_compatibility_test.py` checks the exception scope and generated values. Remove these exceptions once actionlint supports the fields; do not exclude the generated workflow from linting. The compiler excludes collector endpoint/header credentials from both the primary agent and threat-detection sandboxes while retaining host/API-proxy telemetry; `analyzer_telemetry_isolation_test.py` guards both boundaries.
 - Automatic `E2EEssential` and `E2EParallelNested` tests use `e2e-nested.yml` with ten and three workers respectively per cache and Argo combination. After image loading, three or more slow etcd WAL syncs in 90 seconds plus a scheduler/controller-manager restart or an unsuccessful API readiness probe trigger a 30-second observation window. Two or more new slow syncs move that configuration to one fresh runner with the same image state. A second degraded runner fails the lane. Inconclusive probes continue through normal deployment and tests. Deployment and test failures never request replacement. Manual dispatch retains its label and worker overrides.
@@ -294,6 +314,10 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - Positive E2E pipeline waits report image-pull failures after two minutes of continuously observed `ErrImagePull`/`ImagePullBackOff` for a pod/container/image. Reports preserve registry error details and supplement them with pod events. Recovery, pod replacement, and observation gaps reset the grace period; negative fixtures opt out. This does not change product runtime behavior or extend test timeouts.
 - For workflow-only changes, verify referenced working directories, Docker contexts/files, scripts, and local action paths exist.
 - The KFP Manifests suite also checks the rendered profile-controller NetworkPolicy for the base multi-user install and the plain, platform-agnostic, and PostgreSQL multi-user overlays. These selector/namespace/port assertions run through `manifests/kustomize/hack/test.sh`; they do not verify live CNI enforcement or override additive allowances from other policies.
+- When the CI Check reader reports a changed total or a duplicate across
+  pages, it has already retried that collection three times. Check whether
+  jobs are still registering before rerunning the gate. See the
+  [pagination policy](ci-passed.md) for retry limits and validation rules.
 - CI Check publishes the `ci-passed` status from trusted base-branch code. It derives workflow expectations from the current PR base SHA, parsing upstream YAML as data with the shared pinned PyYAML dependency. The MLMD upgrade lane is paused only when every job has an explicit checked-in false condition; changing a repository variable cannot change gate requirements. Successful statuses record a fingerprint of their validated base branch and SHA, and recovery revisits green statuses with a missing or different base stamp. Queued and running evidence reports pending; actual failures and evidence errors remain red, and missing workflows fail after a bounded registration grace. The finalizer uses the structured check reader for fresh external-check assessment before and after green publication; successful preparation is required, and no separate checker repeats discovery. Changed explanations refresh the status and run link, while identical state and bounded explanation do not consume another status. Scheduled recovery can use a validated latest-workflow failure without rereading policy or every check; only full assessment can publish success. Base-push revocation batches status discovery and individually revalidates stale-green candidates before writing. See [the merge-gate contract](ci-passed.md) for evidence requirements, trigger-inventory updates, and rollout validation.
 - `.github/workflows/ci-passed-stale-revoke.yml` runs on every push to `master` or `main` and flips a stale `ci-passed` success to failure the moment the base advances, before the 15-minute sweep. It is a second writer of the `ci-passed` status but only ever writes `failure`; CI Check remains the sole writer of `success`. It reuses the publisher's freshness stamp, resolves the live triggering branch tip and skips when the tip has already moved past the triggering push, and serializes its jobs with a concurrency group. Permissions are `contents: read`, `pull-requests: read`, `statuses: write`; it never touches labels.
 - `.github/actions/arm64-smoke` validates the standalone `env/platform-agnostic` installation on a native ARM64 Kind node after master image publication and in the path-filtered `arm64-presubmit.yml` workflow. Its image records must cover all nine KFP images from the checked-out source SHA. Published records reference immutable shared AMD64/ARM64 OCI indexes from the same workflow attempt; presubmit records reference the nine Kind-loaded `:ci` images, whose Linux ARM64 architecture is inspected before loading. The multi-user profile-controller image is built and architecture-checked but is not deployed by this standalone smoke. The overlay changes five control-plane image references and the API server's driver/launcher settings; local mode also makes the viewer controller use its loaded image. The smoke submits a cache-disabled container pipeline through the v2 API, requires a successful run, and records successful driver, launcher initialization, and launcher-executed main containers on verified ARM64 nodes. It uploads deployment, run, workflow, pod, and log evidence. The broad functional suites continue to run on AMD64; this ARM lane supplies targeted native execution coverage. Kind node cache keys include `runner.arch` to prevent cross-architecture restores.
@@ -584,12 +608,8 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
-  `deploy-kfp.sh` sources the pin from `.github/resources/scripts/ci-istio.sh`.
-  Check the final `kubectl apply -k` target in `apply_ci_istio`. For a remote
-  `common/istio/istio-install/base` target, advance `KUBEFLOW_MANIFESTS_SHA`
-  in that helper. No local overlay or injector copy is required.
-  Only for revisions that install `manifests/kustomize/third-party/istio/install`,
-  update the revision in that directory's `kustomization.yaml` too. Follow the
+  Update the revision in `manifests/kustomize/third-party/istio/install/kustomization.yaml`
+  alongside the helper. Follow the
   overlay README to regenerate `injector-values.json` from the rendered
   upstream `istio-sidecar-injector` ConfigMap. Compare the parsed JSON and
   verify that only `global.tag` differs. Kustomize replaces the entire
@@ -653,7 +673,9 @@ release-2.18 branch scan workflow. It resolves both branch heads and uses the
 shared source-derived inventory: all Kustomize environment and legacy metadata
 profiles, configured executor/cache images where present, UI/controller
 TensorBoard defaults, and pinned
-cluster prerequisites. Prerequisites and legacy/runtime roles remain separately
+cluster prerequisites. Kustomize Components are rendered through the profiles
+that include them, directly or through a base, not built alone; a Component
+that no profile includes fails the inventory after its inputs are saved. Prerequisites and legacy/runtime roles remain separately
 identified. Arbitrary workloads, operator overrides and non-default TensorBoard
 menu choices are outside this inventory. It scans each distinct external image
 on Linux AMD64, retaining both JSON and SARIF reports from
@@ -736,8 +758,15 @@ token Secrets can precede it in reconciliation output. The workflow is registere
 in the trigger inventory and the CI Check completion subscription.
 
 Linux AMD64 scan jobs use the checkout's release OSV tooling and retain raw JSON,
-SARIF, immutable image identities and advisory-alias comparisons. Success means
-complete evidence, not zero findings, applicability exemptions or release approval.
+SARIF, immutable image identities and advisory-alias comparisons. If an Alpine
+advisory lists the same package only for other numbered Alpine releases, the
+comparison keeps the advisory, warns once per package, advisory and scanned
+release on each side, and records these cases in
+`comparison.json` under `comparison.unknown_fixability`. When the scanned
+release is present, only its ranges count. Check the raw report
+for the missing release before drawing conclusions about available fixes.
+Release qualification independently rejects this incomplete evidence. A green
+comparison provides no release exemption.
 
 OSV archive verification accepts classic Docker config IDs and containerd
 manifest/index IDs only when SHA-256-verified archived descriptors bind the
@@ -860,28 +889,6 @@ already failed. Discovery and admission cleanup retain their existing error
 handling, including possible dequeue after an enqueue. Invalid identities,
 truncation and policy failures still fail verification.
 
-If the dispatch guard is the only failing job in `ci-images.yml` and it
-confirms a stale base, scheduled recovery can redispatch the producer.
-Consumers that passed their guard but failed producer verification are
-ineligible for this retry. Confirm that the exact candidate is still queued
-and the new producer succeeded on that SHA. If the producer and consumer use different bases, both bases
-must be verified ancestors of that candidate and the queue refs must match.
-Stop if either ancestry check fails. Compare the consumer's original
-`queue_base_sha` with the current target branch SHA.
-
-- If they match, rerun the entire affected consumer workflow.
-- If they differ, a rerun retains the stale input and will fail the guard.
-  Revalidate the candidate and its ancestry, then request a fresh dispatch
-  with the current base SHA and unchanged candidate ref and head SHA.
-  Stop if the candidate changed or no longer contains the base.
-
-On the first live stale-base failure, inspect the original attempt with
-`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
-In the guard job, confirm that `Validate exact queue dispatch identity` failed
-and the successful step name is `Stale queue base <sha>` with the original
-reserved base SHA substituted. A missing or unevaluated marker prevents
-automatic redispatch.
-
 When a candidate disappears during scheduled dispatch or status reconciliation,
 skip the obsolete SHA only after a complete fresh queue read excludes it and
 the exact candidate ref is missing or points elsewhere. A partial queue, an
@@ -938,8 +945,16 @@ the bot's first attempt. If someone already reran it, use a fresh dispatch.
 Any workflow with another failed job needs manual investigation, even if
 both its guard and image readiness failed.
 
+If only the producer dispatch guard failed, allow one scheduled recovery sweep.
+On the first live stale-base failure, inspect the original attempt with
+`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
+In the guard job, confirm that `Validate exact queue dispatch identity` failed
+and the successful step name is `Stale queue base <sha>` with the original
+reserved base SHA substituted. A missing or unevaluated marker prevents
+automatic redispatch.
+
 1. Confirm the exact SHA and branch are still queued. If removed, follow
-   the [post-removal admission policy](merge-queue-activation.md). Stop if
+   the [post-removal admission policy](merge-queue-activation.md#builtin-token-and-explicit-queue-ci). Stop if
    the queue branch changed or either base is not an ancestor of the candidate.
 2. Read the original `queue_base_sha` from the description of the matching
    `ci-queue-dispatch/<workflow>` status on the candidate. Compare it with
@@ -1028,18 +1043,14 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 ### Istio prerequisite patch coverage
 
-The CI and release deployment scripts use the local
-`manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
-1.31 image patches only when the candidate explicitly installs that overlay.
-Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio`. When its
-last command applies the pinned remote `istio-install/base`, CI installs
-that remote base and release inventory renders the same URL. Editing local
-overlay files has no effect on those candidates.
+Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio` to install
+`manifests/kustomize/third-party/istio/install` with the Istio 1.31 image patches.
 
-Release inventory reads the captured installer to select the render target.
-It does not deploy Istio. Only for a local install does it retain and hash
-the overlay and injector values, render the local target and enforce
-agreement among the three runtime images, CNI and injected sidecars.
+Release inventory renders the target selected by the captured installer.
+It does not deploy Istio. For this overlay, inventory retains and hashes
+the overlay and injector values and checks agreement among the three
+runtime images, CNI and injected sidecars. Older installers that apply the
+pinned remote `istio-install/base` directly use that URL for inventory.
 
 The bounded Istio qualification overlay requires both injector selectors
 (`global.proxy.image` and `global.proxy_init.image`) to be `proxyv2`, with no

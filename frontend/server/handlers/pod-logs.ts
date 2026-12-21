@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { Handler } from 'express';
+import { ApiException } from '@kubernetes/client-node';
 import {
   createAuthorizedPodLogsReader,
   PodLogAccessError,
@@ -30,6 +31,7 @@ import { ArgoConfigs, MinioConfigs, AWSConfigs } from '../configs.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 import { getArtifactStoreOrigin } from '../artifact-store.js';
+import { ArtifactEndpointNotAllowedError } from './domain-checker.js';
 
 /**
  * Multi-user reads authorize native run identity through the API and constrain archive keys.
@@ -150,11 +152,27 @@ export function getPodLogsHandler(
         res.setHeader('X-KFP-Log-Source', 'unavailable');
       }
       if (error instanceof PodLogAccessError) {
+        if (error.statusCode === 429 && error.retryAfter) {
+          res.setHeader('Retry-After', error.retryAfter);
+        }
         res.status(error.statusCode).send(error.message);
         return;
       }
+      // A rejected artifact store endpoint is the same 400 that artifact reads return.
+      if (error instanceof ArtifactEndpointNotAllowedError) {
+        res.status(400).send('Could not get main container logs: ' + error);
+        return;
+      }
       if (requiresContext) {
-        const status = errorStatus(error instanceof Error ? (error.cause ?? error) : error);
+        // Standalone wraps the Kubernetes error while multi-user reads return it directly.
+        const cause = error instanceof Error ? (error.cause ?? error) : error;
+        if (cause instanceof ApiException && cause.code === 429) {
+          const retryAfter = cause.headers['retry-after'];
+          if (retryAfter) res.setHeader('Retry-After', retryAfter);
+          res.status(429).send('Log service busy. Retry later.');
+          return;
+        }
+        const status = errorStatus(cause);
         res.status(status === 401 || status === 403 ? 403 : 500).send('Could not read run logs');
         return;
       }

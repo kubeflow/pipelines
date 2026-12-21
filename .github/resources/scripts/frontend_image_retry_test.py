@@ -60,6 +60,65 @@ class FrontendImageRetryTest(unittest.TestCase):
         self.assertTrue(self.retry['with']['no-cache'])
         self.assertFalse(self.job['strategy']['fail-fast'])
 
+    def test_exported_node_version_before_upload(self):
+        steps = {s.get('id'): s for s in self.steps}
+        self.assertIn('verify-frontend', steps)
+        verify = steps['verify-frontend']
+        self.assertEqual(verify['if'], self.frontend['if'])
+        self.assertNotIn('continue-on-error', verify)
+        self.assertLess(
+            self.steps.index(self.frontend), self.steps.index(verify)
+        )
+        self.assertLess(
+            self.steps.index(verify), self.steps.index(steps['upload-image'])
+        )
+        self.assertEqual(
+            verify['env']['NODE_VERSION'],
+            '${{ steps.frontend_node.outputs.version }}',
+        )
+
+        # Model a stale digest with the expected tag but an older binary.
+        docker = """
+docker() {
+  case "$1" in
+    load) [[ "$*" == "load --input images/$ARTIFACT_NAME.tar" ]] || return 1
+          loaded=true ;;
+    run) [[ "$loaded" == true ]] || return 1
+         [[ " $* " == *" --pull=never "* ]] || return 1
+         [[ " $* " == *" --network=none "* ]] || return 1
+         [[ " $* " == *" --platform linux/$TARGET_ARCH "* ]] || return 1
+         [[ "$*" == *" registry/frontend:ci node --version" ]] || return 1
+         echo "$ACTUAL" ;;
+    *) return 1 ;;
+  esac
+}
+"""
+        for arch, actual in itertools.product(
+            ('amd64', 'arm64'), ('v24.1.1', 'v24.1.0')
+        ):
+            with self.subTest(arch=arch, actual=actual):
+                result = subprocess.run(
+                    ['bash', '-eu', '-c', docker + verify['run']],
+                    env={
+                        **os.environ,
+                        'REGISTRY': 'registry',
+                        'TARGET_ARCH': arch,
+                        'ARTIFACTS_PATH': 'images',
+                        'ARTIFACT_NAME': 'frontend-arm64'
+                        if arch == 'arm64'
+                        else 'frontend',
+                        'NODE_VERSION': '24.1.1',
+                        'ACTUAL': actual,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode == 0, actual == 'v24.1.1', result.stderr
+                )
+                if result.returncode:
+                    self.assertIn(actual, result.stderr)
+
     def test_workflow_arguments_reach_helper_with_native_platform_and_tags(
         self,
     ):

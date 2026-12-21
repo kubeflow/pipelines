@@ -221,6 +221,15 @@ jobs:
           DOCKERFILE
           kind load docker-image --name "$CLUSTER_NAME" kfp-api-server:mlmd-rehearsal
 
+      - name: Preload MySQL for pinned KFP 2.18.0
+        timeout-minutes: 10
+        run: |
+          source .github/resources/scripts/helper-functions.sh
+          # The released manifest uses this tag, distinct from the current runtime archive.
+          image=mysql:8.4
+          pull_image_with_backoff "$image"
+          retry 3 10 kind load docker-image --name "$CLUSTER_NAME" "$image"
+
       - name: Deploy pinned KFP 2.18.0
         run: |
           release=555bfa60a70da88c594960bdacfd78fa7c061043
