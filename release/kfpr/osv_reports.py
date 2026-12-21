@@ -243,7 +243,8 @@ def findings(
 
 
 def image_updates(report: dict) -> list[dict]:
-    """Group advisory fixes by installed package, preserving OS binary names."""
+    """Group advisory fixes by installed package, preserving OS binary
+    names."""
     updates = []
     for path, ecosystem, name, version, item in _packages(report):
         advisories = {}
