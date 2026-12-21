@@ -5864,6 +5864,31 @@ class TestFanInTaskOutputs(unittest.TestCase):
             type_utils.STRUCT,
         )
 
+    def test_nullable_loop_record_field_list_compiles(self) -> None:
+
+        @dsl.component
+        def consume(values: List[int]) -> None:
+            print(values)
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, Optional[int]]]:
+            return [{'score': 1}]
+
+        @dsl.pipeline
+        def my_pipeline() -> None:
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(values=[record.score])
+
+        loop_component = my_pipeline.pipeline_spec.components['comp-for-loop-1']
+        consume_input = loop_component.dag.tasks['consume'].inputs.parameters[
+            'values'
+        ]
+        self.assertEqual(consume_input.WhichOneof('kind'), 'parameter_list')
+        self.assertEqual(
+            consume_input.parameter_list.items[0].parameter_expression_selector,
+            'parseJson(string_value)["score"]',
+        )
+
     def test_channel_list_requires_list_typed_destination(self):
 
         @dsl.component
