@@ -29,7 +29,7 @@ type APIPeriodicSchedule struct {
 	StartTime strfmt.DateTime `json:"start_time,omitempty"`
 }
 
-// Validate validates this api periodic schedule
+// Validate validates this API periodic schedule
 func (m *APIPeriodicSchedule) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -71,7 +71,7 @@ func (m *APIPeriodicSchedule) validateStartTime(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api periodic schedule based on context it is used
+// ContextValidate validates this API periodic schedule based on context it is used
 func (m *APIPeriodicSchedule) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

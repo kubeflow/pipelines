@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v1beta1/go_http_client/run_model"
 )
 
@@ -51,32 +52,32 @@ type RunServiceGetRunV1OK struct {
 	Payload *run_model.APIRunDetail
 }
 
-// IsSuccess returns true when this run service get run v1 o k response has a 2xx status code
+// IsSuccess returns true when this run service get run v1 OK response has a 2xx status code
 func (o *RunServiceGetRunV1OK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this run service get run v1 o k response has a 3xx status code
+// IsRedirect returns true when this run service get run v1 OK response has a 3xx status code
 func (o *RunServiceGetRunV1OK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this run service get run v1 o k response has a 4xx status code
+// IsClientError returns true when this run service get run v1 OK response has a 4xx status code
 func (o *RunServiceGetRunV1OK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this run service get run v1 o k response has a 5xx status code
+// IsServerError returns true when this run service get run v1 OK response has a 5xx status code
 func (o *RunServiceGetRunV1OK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this run service get run v1 o k response a status code equal to that given
+// IsCode returns true when this run service get run v1 OK response a status code equal to that given
 func (o *RunServiceGetRunV1OK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the run service get run v1 o k response
+// Code gets the status code for the run service get run v1 OK response
 func (o *RunServiceGetRunV1OK) Code() int {
 	return 200
 }

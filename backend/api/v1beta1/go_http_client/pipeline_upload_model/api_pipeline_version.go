@@ -14,7 +14,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIPipelineVersion api pipeline version
+// APIPipelineVersion API pipeline version
 //
 // swagger:model apiPipelineVersion
 type APIPipelineVersion struct {
@@ -45,7 +45,7 @@ type APIPipelineVersion struct {
 	ResourceReferences []*APIResourceReference `json:"resource_references"`
 }
 
-// Validate validates this api pipeline version
+// Validate validates this API pipeline version
 func (m *APIPipelineVersion) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -112,8 +112,8 @@ func (m *APIPipelineVersion) validateParameters(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Parameters); i++ {
-		if typeutils.IsZero(m.Parameters[i]) { // not required
-			continue
+		if m.Parameters[i] == nil {
+			return validate.Required("parameters"+"."+strconv.Itoa(i), "body", m.Parameters[i])
 		}
 
 		if m.Parameters[i] != nil {
@@ -142,8 +142,8 @@ func (m *APIPipelineVersion) validateResourceReferences(formats strfmt.Registry)
 	}
 
 	for i := 0; i < len(m.ResourceReferences); i++ {
-		if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-			continue
+		if m.ResourceReferences[i] == nil {
+			return validate.Required("resource_references"+"."+strconv.Itoa(i), "body", m.ResourceReferences[i])
 		}
 
 		if m.ResourceReferences[i] != nil {
@@ -166,7 +166,7 @@ func (m *APIPipelineVersion) validateResourceReferences(formats strfmt.Registry)
 	return nil
 }
 
-// ContextValidate validate this api pipeline version based on the context it is used
+// ContextValidate validate this API pipeline version based on the context it is used
 func (m *APIPipelineVersion) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -220,7 +220,7 @@ func (m *APIPipelineVersion) contextValidateParameters(ctx context.Context, form
 		if m.Parameters[i] != nil {
 
 			if typeutils.IsZero(m.Parameters[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Parameters[i].ContextValidate(ctx, formats); err != nil {
@@ -249,7 +249,7 @@ func (m *APIPipelineVersion) contextValidateResourceReferences(ctx context.Conte
 		if m.ResourceReferences[i] != nil {
 
 			if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.ResourceReferences[i].ContextValidate(ctx, formats); err != nil {

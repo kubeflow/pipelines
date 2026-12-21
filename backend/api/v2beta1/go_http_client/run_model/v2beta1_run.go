@@ -339,8 +339,8 @@ func (m *V2beta1Run) validateStateHistory(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.StateHistory); i++ {
-		if typeutils.IsZero(m.StateHistory[i]) { // not required
-			continue
+		if m.StateHistory[i] == nil {
+			return validate.Required("state_history"+"."+strconv.Itoa(i), "body", m.StateHistory[i])
 		}
 
 		if m.StateHistory[i] != nil {
@@ -575,7 +575,7 @@ func (m *V2beta1Run) contextValidateStateHistory(ctx context.Context, formats st
 		if m.StateHistory[i] != nil {
 
 			if typeutils.IsZero(m.StateHistory[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.StateHistory[i].ContextValidate(ctx, formats); err != nil {

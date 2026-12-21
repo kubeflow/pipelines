@@ -11,7 +11,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIExperimentStorageState api experiment storage state
+// APIExperimentStorageState API experiment storage state
 //
 // swagger:model apiExperimentStorageState
 type APIExperimentStorageState string
@@ -57,7 +57,7 @@ func (m APIExperimentStorageState) validateAPIExperimentStorageStateEnum(path, l
 	return nil
 }
 
-// Validate validates this api experiment storage state
+// Validate validates this API experiment storage state
 func (m APIExperimentStorageState) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -72,7 +72,7 @@ func (m APIExperimentStorageState) Validate(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api experiment storage state based on context it is used
+// ContextValidate validates this API experiment storage state based on context it is used
 func (m APIExperimentStorageState) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

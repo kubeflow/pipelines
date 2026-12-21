@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIListJobsResponse api list jobs response
+// APIListJobsResponse API list jobs response
 //
 // swagger:model apiListJobsResponse
 type APIListJobsResponse struct {
@@ -28,7 +29,7 @@ type APIListJobsResponse struct {
 	TotalSize int32 `json:"total_size,omitempty"`
 }
 
-// Validate validates this api list jobs response
+// Validate validates this API list jobs response
 func (m *APIListJobsResponse) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -48,8 +49,8 @@ func (m *APIListJobsResponse) validateJobs(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Jobs); i++ {
-		if typeutils.IsZero(m.Jobs[i]) { // not required
-			continue
+		if m.Jobs[i] == nil {
+			return validate.Required("jobs"+"."+strconv.Itoa(i), "body", m.Jobs[i])
 		}
 
 		if m.Jobs[i] != nil {
@@ -72,7 +73,7 @@ func (m *APIListJobsResponse) validateJobs(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api list jobs response based on the context it is used
+// ContextValidate validate this API list jobs response based on the context it is used
 func (m *APIListJobsResponse) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -93,7 +94,7 @@ func (m *APIListJobsResponse) contextValidateJobs(ctx context.Context, formats s
 		if m.Jobs[i] != nil {
 
 			if typeutils.IsZero(m.Jobs[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Jobs[i].ContextValidate(ctx, formats); err != nil {

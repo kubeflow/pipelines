@@ -82,7 +82,7 @@ python-dateutil==2.9.0.post0
     # via
     #   kfp-server-api
     #   kubernetes
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via
     #   kfp
     #   kubernetes

@@ -135,7 +135,7 @@ func (o *PipelineServiceGetPipelineVersionParams) WithPipelineID(pipelineID stri
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service get pipeline version params.
+// SetPipelineID adds the pipelineID to the pipeline service get pipeline version params.
 func (o *PipelineServiceGetPipelineVersionParams) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }
@@ -146,7 +146,7 @@ func (o *PipelineServiceGetPipelineVersionParams) WithPipelineVersionID(pipeline
 	return o
 }
 
-// SetPipelineVersionID adds the pipelineVersionId to the pipeline service get pipeline version params.
+// SetPipelineVersionID adds the pipelineVersionID to the pipeline service get pipeline version params.
 func (o *PipelineServiceGetPipelineVersionParams) SetPipelineVersionID(pipelineVersionID string) {
 	o.PipelineVersionID = pipelineVersionID
 }

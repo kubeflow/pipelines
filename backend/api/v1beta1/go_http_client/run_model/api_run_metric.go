@@ -12,7 +12,7 @@ import (
 	"github.com/go-openapi/swag/typeutils"
 )
 
-// APIRunMetric api run metric
+// APIRunMetric API run metric
 //
 // swagger:model apiRunMetric
 type APIRunMetric struct {
@@ -35,7 +35,7 @@ type APIRunMetric struct {
 	NumberValue float64 `json:"number_value,omitempty"`
 }
 
-// Validate validates this api run metric
+// Validate validates this API run metric
 func (m *APIRunMetric) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -72,7 +72,7 @@ func (m *APIRunMetric) validateFormat(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api run metric based on the context it is used
+// ContextValidate validate this API run metric based on the context it is used
 func (m *APIRunMetric) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

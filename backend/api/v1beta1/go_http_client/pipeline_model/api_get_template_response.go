@@ -9,7 +9,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// APIGetTemplateResponse api get template response
+// APIGetTemplateResponse API get template response
 //
 // swagger:model apiGetTemplateResponse
 type APIGetTemplateResponse struct {
@@ -19,12 +19,12 @@ type APIGetTemplateResponse struct {
 	Template string `json:"template,omitempty"`
 }
 
-// Validate validates this api get template response
+// Validate validates this API get template response
 func (m *APIGetTemplateResponse) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api get template response based on context it is used
+// ContextValidate validates this API get template response based on context it is used
 func (m *APIGetTemplateResponse) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

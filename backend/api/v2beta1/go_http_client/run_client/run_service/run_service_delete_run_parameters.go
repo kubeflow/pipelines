@@ -135,7 +135,7 @@ func (o *RunServiceDeleteRunParams) WithExperimentID(experimentID *string) *RunS
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service delete run params.
+// SetExperimentID adds the experimentID to the run service delete run params.
 func (o *RunServiceDeleteRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
@@ -146,7 +146,7 @@ func (o *RunServiceDeleteRunParams) WithRunID(runID string) *RunServiceDeleteRun
 	return o
 }
 
-// SetRunID adds the runId to the run service delete run params.
+// SetRunID adds the runID to the run service delete run params.
 func (o *RunServiceDeleteRunParams) SetRunID(runID string) {
 	o.RunID = runID
 }

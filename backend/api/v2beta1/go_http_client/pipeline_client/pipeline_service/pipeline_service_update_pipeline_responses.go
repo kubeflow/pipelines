@@ -15,6 +15,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
 	"github.com/go-openapi/validate"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/pipeline_model"
 )
 
@@ -56,32 +57,32 @@ type PipelineServiceUpdatePipelineOK struct {
 	Payload *pipeline_model.V2beta1Pipeline
 }
 
-// IsSuccess returns true when this pipeline service update pipeline o k response has a 2xx status code
+// IsSuccess returns true when this pipeline service update pipeline OK response has a 2xx status code
 func (o *PipelineServiceUpdatePipelineOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this pipeline service update pipeline o k response has a 3xx status code
+// IsRedirect returns true when this pipeline service update pipeline OK response has a 3xx status code
 func (o *PipelineServiceUpdatePipelineOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this pipeline service update pipeline o k response has a 4xx status code
+// IsClientError returns true when this pipeline service update pipeline OK response has a 4xx status code
 func (o *PipelineServiceUpdatePipelineOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this pipeline service update pipeline o k response has a 5xx status code
+// IsServerError returns true when this pipeline service update pipeline OK response has a 5xx status code
 func (o *PipelineServiceUpdatePipelineOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this pipeline service update pipeline o k response a status code equal to that given
+// IsCode returns true when this pipeline service update pipeline OK response a status code equal to that given
 func (o *PipelineServiceUpdatePipelineOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the pipeline service update pipeline o k response
+// Code gets the status code for the pipeline service update pipeline OK response
 func (o *PipelineServiceUpdatePipelineOK) Code() int {
 	return 200
 }

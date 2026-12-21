@@ -1,21 +1,17 @@
-import base64
 import copy
 import json
 import os
-import socket
-import ssl
+from pathlib import Path
 import threading
 from unittest import mock
-from urllib.error import HTTPError
 
-import init_webhook_auth
+from botocore.exceptions import ClientError
+from botocore.exceptions import ReadTimeoutError
 import pytest
 import requests
 import sync
 from sync import get_settings_from_env
 from sync import server_factory
-
-WEBHOOK_AUTH_TOKEN = 'test-webhook-token-with-at-least-32-characters'
 
 PARENT = {
     "metadata": {
@@ -168,7 +164,7 @@ def test_artifact_proxy_receives_allowed_endpoints(sync_server):
         },
     }
     response = requests.post(
-        url + '/sync',
+        url,
         json={
             'object': DATA_CORRECT_ATTACHMENTS['object'],
             'attachments': {
@@ -179,8 +175,7 @@ def test_artifact_proxy_receives_allowed_endpoints(sync_server):
                 'Deployment.apps/v1': {},
                 'Service.v1': {},
             },
-        },
-        headers={'Authorization': f'Bearer {WEBHOOK_AUTH_TOKEN}'})
+        })
     results = json.loads(response.text)
     artifact_deployment = next(
         child for child in results['attachments']
@@ -234,12 +229,11 @@ def observed_attachments():
 def post_sync(server, parent, attachments):
     host, port = server.server_address
     response = requests.post(
-        f"http://{host}:{port}/sync",
+        f"http://{host}:{port}",
         json={
             "object": parent,
             "attachments": attachments
         },
-        headers={'Authorization': f'Bearer {WEBHOOK_AUTH_TOKEN}'},
         timeout=5,
     )
     response.raise_for_status()
@@ -247,13 +241,20 @@ def post_sync(server, parent, attachments):
 
 
 @pytest.fixture
-def start_sync_server():
+def bucket_client(monkeypatch):
+    client = mock.Mock()
+    client.get_bucket_policy.return_value = {'Policy': '{"Statement": []}'}
+    monkeypatch.setattr(sync, 's3', client)
+    monkeypatch.setattr(sync, 'policy_client', client, raising=False)
+    return client
+
+
+@pytest.fixture
+def start_sync_server(bucket_client):
     servers = []
 
     def start(**settings):
-        with mock.patch.dict(os.environ,
-                             {'WEBHOOK_AUTH_TOKEN': WEBHOOK_AUTH_TOKEN}):
-            server = server_factory(url="127.0.0.1", **settings)
+        server = server_factory(url="127.0.0.1", **settings)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         servers.append((server, thread))
@@ -266,7 +267,7 @@ def start_sync_server():
         server.server_close()
 
 
-def start_minimal_server(start_sync_server, **extra_settings):
+def start_minimal_server(start_sync_server):
     return start_sync_server(
         frontend_image="image",
         frontend_tag="tag",
@@ -274,7 +275,6 @@ def start_minimal_server(start_sync_server, **extra_settings):
         artifacts_proxy_enabled="false",
         artifact_retention_days=-1,
         controller_port=0,
-        **extra_settings,
     )
 
 
@@ -312,194 +312,14 @@ def test_post_to_healthz_path_is_logged(start_sync_server, capsys):
                 "status": {},
                 "attachments": []
             }):
-        response = requests.post(
+        requests.post(
             f"http://{host}:{port}/healthz",
             json={
                 "object": PARENT,
                 "attachments": {}
             },
-            headers={'Authorization': f'Bearer {WEBHOOK_AUTH_TOKEN}'},
-            timeout=5)
-        assert response.status_code == 404
+            timeout=5).raise_for_status()
     assert '"POST /healthz' in capsys.readouterr().err
-
-
-def test_webhook_rejects_forged_requests_before_sync(start_sync_server):
-    server = start_minimal_server(start_sync_server)
-    host, port = server.server_address
-    body = {'object': PARENT, 'attachments': observed_attachments()}
-    with mock.patch.object(server.RequestHandlerClass, 'sync') as sync_call:
-        for headers in ({}, {'Authorization': 'Bearer wrong-token'}):
-            response = requests.post(
-                f'http://{host}:{port}/sync',
-                json=body,
-                headers=headers,
-                timeout=5)
-            assert response.status_code == 403
-        assert sync_call.call_count == 0
-
-
-def test_webhook_rejects_missing_auth_configuration(monkeypatch):
-    monkeypatch.delenv('WEBHOOK_AUTH_TOKEN', raising=False)
-    with pytest.raises(ValueError, match='WEBHOOK_AUTH_TOKEN'):
-        server_factory(
-            frontend_image='image',
-            frontend_tag='tag',
-            disable_istio_sidecar=False,
-            artifacts_proxy_enabled='false',
-            artifact_retention_days=-1,
-            controller_port=0)
-
-
-def test_webhook_secret_initializer_preserves_existing_key(tmp_path):
-    encoded = base64.b64encode(
-        WEBHOOK_AUTH_TOKEN.encode('ascii')).decode('ascii')
-    secret = {
-        'metadata': {
-            'resourceVersion': '5'
-        },
-        'data': {
-            'token': encoded,
-            'tls.crt': 'cert',
-            'tls.key': 'key',
-            'ca.crt': 'cert'
-        }
-    }
-    request = mock.Mock(return_value=secret)
-
-    init_webhook_auth.initialize_webhook_secret(request, 'test-install',
-                                                tmp_path)
-
-    request.assert_called_once_with('GET', None)
-    assert secret['data']['token'] == encoded
-
-
-def test_token_only_upgrade_adds_verified_tls(tmp_path, start_sync_server):
-    encoded = base64.b64encode(WEBHOOK_AUTH_TOKEN.encode()).decode()
-    secret = {'metadata': {'resourceVersion': '7'}, 'data': {'token': encoded}}
-    request = mock.Mock(return_value=secret)
-    data = init_webhook_auth.initialize_webhook_secret(request, 'my-install',
-                                                       tmp_path)
-    assert request.call_args.args[0] == 'PUT'
-    assert data['token'] == encoded
-    for name in ('tls.crt', 'tls.key', 'ca.crt'):
-        (tmp_path / name).write_bytes(
-            base64.b64decode(data[name], validate=True))
-    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_context.load_cert_chain(tmp_path / 'tls.crt', tmp_path / 'tls.key')
-    server = start_minimal_server(start_sync_server, tls_context=server_context)
-    _, port = server.server_address
-    url = f'https://127.0.0.1:{port}'
-    pinned = str(tmp_path / 'ca.crt')
-    client_context = ssl.create_default_context(cafile=pinned)
-    for hostname in ('kubeflow-pipelines-profile-controller.my-install',
-                     'wrong.invalid'):
-        with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
-            if hostname == 'wrong.invalid':
-                with pytest.raises(ssl.SSLCertVerificationError):
-                    client_context.wrap_socket(raw, server_hostname=hostname)
-            else:
-                with client_context.wrap_socket(raw, server_hostname=hostname):
-                    pass
-    with socket.create_connection(('127.0.0.1', port), timeout=5):
-        # An idle peer must not hold up other TLS handshakes or probes.
-        assert requests.get(
-            url + '/healthz', verify=pinned, timeout=2).text == 'ok'
-    with pytest.raises(requests.exceptions.SSLError):
-        requests.get(url + '/healthz', timeout=5)
-    with mock.patch.object(
-            server.RequestHandlerClass, 'sync', return_value={}) as sync_call:
-        with pytest.raises(requests.exceptions.ConnectionError):
-            requests.get(f'http://127.0.0.1:{port}/healthz', timeout=5)
-        assert requests.post(
-            url + '/sync', verify=pinned, timeout=5).status_code == 403
-        sync_call.assert_not_called()
-        response = requests.post(
-            url + '/sync',
-            json={
-                'object': PARENT,
-                'attachments': {}
-            },
-            headers={'Authorization': f'Bearer {WEBHOOK_AUTH_TOKEN}'},
-            verify=pinned,
-            timeout=5,
-        )
-        assert response.status_code == 200
-        sync_call.assert_called_once()
-
-
-def test_webhook_secret_initializer_fills_stub_without_erasing_data(tmp_path):
-    secret = {
-        'metadata': {
-            'resourceVersion': '5',
-            'labels': {
-                'preserve': 'yes'
-            }
-        },
-        'data': {
-            'other': 'value'
-        },
-    }
-    writes = []
-
-    def request(method, body):
-        if method == 'GET':
-            return secret
-        writes.append(copy.deepcopy(body))
-
-    init_webhook_auth.initialize_webhook_secret(request, 'test-install',
-                                                tmp_path)
-
-    assert len(writes) == 1
-    assert writes[0]['metadata'] == secret['metadata']
-    assert writes[0]['data']['other'] == 'value'
-    token = base64.b64decode(writes[0]['data']['token']).decode('ascii')
-    assert len(token) >= 32
-
-
-def test_webhook_secret_initializer_rejects_invalid_existing_key(tmp_path):
-    request = mock.Mock(
-        return_value={
-            'metadata': {
-                'resourceVersion': '5'
-            },
-            'data': {
-                'token': base64.b64encode(b'short').decode('ascii')
-            },
-        })
-    with pytest.raises(ValueError, match='invalid existing webhook token'):
-        init_webhook_auth.initialize_webhook_secret(request, 'test-install',
-                                                    tmp_path)
-    request.assert_called_once_with('GET', None)
-
-
-def test_webhook_secret_initializer_uses_winner_after_conflict(tmp_path):
-    encoded = base64.b64encode(
-        WEBHOOK_AUTH_TOKEN.encode('ascii')).decode('ascii')
-    calls = []
-
-    def request(method, body):
-        calls.append(method)
-        if calls == ['GET']:
-            return {'metadata': {'resourceVersion': '5'}}
-        if calls == ['GET', 'PUT']:
-            raise HTTPError(None, 409, 'conflict', None, None)
-        return {
-            'metadata': {
-                'resourceVersion': '6'
-            },
-            'data': {
-                'token': encoded,
-                'tls.crt': 'cert',
-                'tls.key': 'key',
-                'ca.crt': 'cert'
-            },
-        }
-
-    init_webhook_auth.initialize_webhook_secret(
-        request, 'test-install', tmp_path, wait=lambda _: None)
-
-    assert calls == ['GET', 'PUT', 'GET']
 
 
 def test_healthz_responds_during_slow_sync(start_sync_server):
@@ -570,3 +390,251 @@ def test_import_does_not_hide_broken_botocore_dependency(monkeypatch):
     monkeypatch.setattr(builtins, '__import__', import_with_broken_dependency)
     with pytest.raises(ModuleNotFoundError, match='Missing dependency'):
         runpy.run_path(sync.__file__)
+
+
+@pytest.fixture
+def policy_server(start_sync_server):
+    return start_minimal_server(start_sync_server)
+
+
+def synchronize_profile_with_credentials(server, existing_secret):
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    if not existing_secret:
+        attachments['Secret.v1'].clear()
+    with mock.patch.object(sync, 'iam') as iam:
+        iam.create_access_key.return_value = {
+            'AccessKey': {
+                'AccessKeyId': 'key',
+                'SecretAccessKey': 'secret'
+            }
+        }
+        result = post_sync(server, PARENT, attachments)
+        if existing_secret:
+            iam.create_access_key.assert_not_called()
+        else:
+            iam.create_access_key.assert_called_once_with(
+                UserName=PARENT["metadata"]["name"])
+        return result
+
+
+def assert_root_browse_statement(statement):
+    assert statement == {
+        'Sid': 'AllowEmptyPrefixDelimitedBrowse',
+        'Effect': 'Allow',
+        'Principal': '*',
+        'Action': 's3:ListBucket',
+        'Resource': 'arn:aws:s3:::mlpipeline',
+        'Condition': {
+            'StringEquals': {
+                's3:prefix': '',
+                's3:delimiter': '/'
+            }
+        },
+    }
+
+
+@pytest.fixture
+def legacy_policy():
+    fixture = Path(__file__).with_name('testdata') / '4.54-bucket-policy.json'
+    return json.loads(fixture.read_text())
+
+
+def test_existing_profile_upgrades_bucket_policy_once(policy_server,
+                                                      bucket_client,
+                                                      legacy_policy):
+    operator_rule = {
+        'Sid': 'OperatorRead',
+        'Effect': 'Allow',
+        'Principal': '*',
+        'Action': 's3:GetBucketLocation',
+        'Resource': 'arn:aws:s3:::mlpipeline',
+    }
+    legacy_policy['Id'] = 'operator-policy'
+    legacy_policy['Statement'].reverse()
+    legacy_policy['Statement'].insert(0, operator_rule)
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    result = synchronize_profile_with_credentials(
+        policy_server, existing_secret=True)
+    assert EXISTING_SECRET in result['attachments']
+    bucket_client.put_bucket_policy.assert_called_once()
+    updated = json.loads(
+        bucket_client.put_bucket_policy.call_args.kwargs['Policy'])
+    assert_root_browse_statement(updated['Statement'][-1])
+    assert {**updated, 'Statement': updated['Statement'][:-1]} == legacy_policy
+
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(updated)
+    }
+    synchronize_profile_with_credentials(policy_server, existing_secret=True)
+    synchronize_profile_with_credentials(policy_server, existing_secret=False)
+    bucket_client.put_bucket_policy.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'change', ['customized', 'missing', 'duplicate', 'collision', 'version'])
+def test_preserve_operator_changes_to_managed_rules(policy_server,
+                                                    bucket_client,
+                                                    legacy_policy, change):
+    statements = legacy_policy['Statement']
+    if change == 'customized':
+        statements[0]['Principal'] = {'AWS': 'operator'}
+    elif change == 'missing':
+        statements.pop(0)
+    elif change == 'duplicate':
+        statements.append(statements[0])
+    elif change == 'collision':
+        statements.append({
+            'Sid': 'AllowEmptyPrefixDelimitedBrowse',
+            'Effect': 'Deny'
+        })
+    else:
+        legacy_policy['Version'] = '2008-10-17'
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    result = synchronize_profile_with_credentials(
+        policy_server, existing_secret=True)
+    assert EXISTING_SECRET in result['attachments']
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        'missing',
+        'modified',
+        's3:ListBucket',
+        's3:ListBucketVersions',
+        's3:ListBucketMultipartUploads',
+        ['s3:GetBucketLocation', 's3:List*'],
+    ],
+)
+def test_new_profile_requires_listing_isolation(policy_server, bucket_client,
+                                                legacy_policy, change):
+    rules = legacy_policy['Statement']
+    deny = next(rule for rule in rules if rule['Sid'] == 'DenyOtherDeepList')
+    if change == 'missing':
+        rules.remove(deny)
+    elif change == 'modified':
+        deny['Principal'] = {'AWS': 'operator'}
+    else:
+        rules.append({
+            'Effect': 'Allow',
+            'Action': change,
+            'Principal': '*',
+            'Resource': deny['Resource'],
+        })
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    attachments['Secret.v1'].clear()
+    with mock.patch.object(sync, 'iam') as iam:
+        iam.create_access_key.return_value = {
+            'AccessKey': {
+                'AccessKeyId': 'key',
+                'SecretAccessKey': 'secret'
+            }
+        }
+        with pytest.raises(requests.HTTPError, match='503'):
+            post_sync(policy_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'stored',
+    ['{', '[]', '{"Statement": [null]}', '{"Statement": [{"Sid": []}]}'],
+)
+@pytest.mark.parametrize('existing_secret', [False, True])
+def test_invalid_bucket_policy_preserves_existing_profiles(
+        policy_server, bucket_client, stored, existing_secret):
+    bucket_client.get_bucket_policy.return_value = {'Policy': stored}
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    with mock.patch.object(sync, 'iam') as iam:
+        if existing_secret:
+            result = post_sync(policy_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert any(
+                item["kind"] == "ConfigMap" for item in result["attachments"])
+        else:
+            attachments['Secret.v1'].clear()
+            with pytest.raises(requests.HTTPError, match='503'):
+                post_sync(policy_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+def test_new_bucket_gets_delimited_root_policy(policy_server, bucket_client):
+    bucket_client.get_bucket_policy.side_effect = ClientError(
+        {'Error': {
+            'Code': 'NoSuchBucketPolicy'
+        }}, 'GetBucketPolicy')
+    synchronize_profile_with_credentials(policy_server, existing_secret=False)
+    bucket_client.put_bucket_policy.assert_called_once()
+    policy = json.loads(
+        bucket_client.put_bucket_policy.call_args.kwargs['Policy'])
+    statements = {rule['Sid']: rule for rule in policy['Statement']}
+    assert set(statements) == {
+        'AllowEmptyPrefixDelimitedBrowse',
+        'AllowOwnDeepList',
+        'AllowHeadBucket',
+        'DenyOtherDeepList',
+    }
+    assert_root_browse_statement(statements['AllowEmptyPrefixDelimitedBrowse'])
+    assert statements['DenyOtherDeepList']['Effect'] == 'Deny'
+
+
+@pytest.mark.parametrize('operation', ['read', 'write'])
+@pytest.mark.parametrize('existing_secret', [False, True])
+@pytest.mark.parametrize('error_name',
+                         ['ServiceUnavailable', 'ReadTimeoutError'])
+def test_profile_retries_when_bucket_policy_unavailable(
+    error_name,
+    policy_server,
+    bucket_client,
+    operation,
+    existing_secret,
+    legacy_policy,
+    capsys,
+):
+    missing = ClientError({'Error': {
+        'Code': 'NoSuchBucketPolicy'
+    }}, 'GetBucketPolicy')
+    unavailable = ClientError({'Error': {
+        'Code': 'ServiceUnavailable'
+    }}, 'BucketPolicy')
+    if error_name == 'ReadTimeoutError':
+        unavailable = ReadTimeoutError(endpoint_url='http://storage')
+    stored = ({
+        'Policy': json.dumps(legacy_policy)
+    } if existing_secret else missing)
+    bucket_client.get_bucket_policy.side_effect = [
+        unavailable if operation == 'read' else stored,
+        stored,
+    ]
+    if operation == 'write':
+        bucket_client.put_bucket_policy.side_effect = [unavailable, None]
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    with mock.patch.object(sync, 'iam') as iam:
+        if existing_secret:
+            result = post_sync(policy_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert any(
+                item["kind"] == "ConfigMap" for item in result["attachments"])
+        else:
+            attachments['Secret.v1'].clear()
+            with pytest.raises(requests.HTTPError, match='503') as failure:
+                post_sync(policy_server, PARENT, attachments)
+            assert error_name not in failure.value.response.text
+        assert (f'{operation} bucket policy: {error_name}'
+                in capsys.readouterr().err)
+        iam.create_access_key.assert_not_called()
+    bucket_client.reset_mock()
+    result = synchronize_profile_with_credentials(policy_server,
+                                                  existing_secret)
+    bucket_client.put_bucket_policy.assert_called_once()
+    assert any(resource['metadata']['name'] == 'mlpipeline-minio-artifact'
+               for resource in result['attachments'])

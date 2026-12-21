@@ -25,7 +25,7 @@ google-api-core==2.30.3 ; python_full_version < '3.10'
     #   -r requirements.in
     #   google-cloud-core
     #   google-cloud-storage
-google-api-core==2.46.1 ; python_full_version >= '3.10'
+google-api-core==2.46.2 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   google-cloud-core
@@ -125,7 +125,7 @@ urllib3==2.6.3 ; python_full_version < '3.10'
     #   kfp-server-api
     #   kubernetes
     #   requests
-urllib3==2.8.0 ; python_full_version >= '3.10'
+urllib3==2.8.1 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   kfp-server-api

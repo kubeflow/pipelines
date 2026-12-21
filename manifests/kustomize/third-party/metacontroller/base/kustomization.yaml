@@ -14,4 +14,4 @@ labels:
 
 # Update metacontroller CRD:
 # Copy the upstream file at the controller image tag to crd.yaml.
-# Upstream file: https://github.com/metacontroller/metacontroller/blob/v4.22.7/manifests/production/metacontroller-crds-v1.yaml
+# Upstream file: https://github.com/metacontroller/metacontroller/blob/v4.22.9/manifests/production/metacontroller-crds-v1.yaml

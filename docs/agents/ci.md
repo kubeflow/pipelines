@@ -330,7 +330,9 @@ can use that image without contacting the registry. The shipped bootstrap
 keeps `Always`. The rendered manifest tests check both policies.
 The Kind component check preserves seeded S3 objects, admin access and lifecycle
 rules on the same PVC across a SeaweedFS upgrade and restart. It issues reusable
-profile IAM credentials on the candidate and verifies them after restart. It invokes
+profile IAM credentials, restores the 4.54 bucket policy and checks root
+browsing with the same key before and after the upgrade and restart. Changes
+under `test/seaweedfs/` also trigger these checks. The test invokes
 the actual profile webhook without Metacontroller; it does not run an MLMD,
 whole-installation or Argo upgrade. Existing API/E2E lanes cover Argo behavior.
 The helper phases retain command stderr and make cluster deletion best-effort.
@@ -450,7 +452,7 @@ handling against Dependabot's preparer rather than requiring a full checkout
 for every isolated project. Keep the hosted post-merge check separate from these
 local resolver checks.
 
-- Regenerate `ai-analyzer.lock.yml` with gh-aw v1.4.8 (`gh aw compile ai-analyzer`) and commit `.github/aw/actions-lock.json`. Setup action and compiler versions must match. The generated activation and conclusion jobs reserve OIDC token issuance for the compiler’s admission protocol, even when admission is disabled. Actionlint v1.7.12 lacks the generated `concurrency.queue`, `copilot-requests`, `job.workflow_ref`, `job.workflow_sha`, and job `cache-mode` fields; `.github/actionlint.yaml` limits exact diagnostic exceptions to this generated workflow. The analyzer version, telemetry isolation, and actionlint compatibility tests guard these contracts.
+- Regenerate `ai-analyzer.lock.yml` with gh-aw v1.4.14 (`gh aw compile ai-analyzer`) and commit `.github/aw/actions-lock.json`. Setup action and compiler versions must match. The generated activation and conclusion jobs reserve OIDC token issuance for the compiler’s admission protocol, even when admission is disabled. Actionlint v1.7.12 lacks the generated `concurrency.queue`, `copilot-requests`, `job.workflow_ref`, `job.workflow_sha`, and job `cache-mode` fields; `.github/actionlint.yaml` limits exact diagnostic exceptions to this generated workflow. The analyzer version, telemetry isolation, and actionlint compatibility tests guard these contracts.
 
 - Release image readiness emits one `github_request_accounting` summary on exit. It counts GitHub CLI invocations and observed artifact/producer response headers separately, including producer pagination, and reports status/exit counts plus numeric quota snapshots. Its temporary journal survives command substitutions; accounting errors do not change readiness success or failure. Bodies, URLs, ETags, tokens and arbitrary header values are excluded. Opaque CLI transport retries/redirects are outside this measurement. This instrumentation adds no API requests and preserves the combined same-workflow image download; release does not use master's cross-workflow shared image publisher.
 

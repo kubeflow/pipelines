@@ -130,7 +130,7 @@ func (o *RunServiceGetRunV1Params) WithRunID(runID string) *RunServiceGetRunV1Pa
 	return o
 }
 
-// SetRunID adds the runId to the run service get run v1 params.
+// SetRunID adds the runID to the run service get run v1 params.
 func (o *RunServiceGetRunV1Params) SetRunID(runID string) {
 	o.RunID = runID
 }

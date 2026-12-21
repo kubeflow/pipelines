@@ -55,46 +55,46 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// JobServiceCreateJob creates a new job.
+	// JobServiceCreateJob creates a new job dot.
 	JobServiceCreateJob(params *JobServiceCreateJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceCreateJobOK, error)
 
-	// JobServiceCreateJobContext creates a new job.
+	// JobServiceCreateJobContext creates a new job dot.
 	JobServiceCreateJobContext(ctx context.Context, params *JobServiceCreateJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceCreateJobOK, error)
 
-	// JobServiceDeleteJob deletes a job.
+	// JobServiceDeleteJob deletes a job dot.
 	JobServiceDeleteJob(params *JobServiceDeleteJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDeleteJobOK, error)
 
-	// JobServiceDeleteJobContext deletes a job.
+	// JobServiceDeleteJobContext deletes a job dot.
 	JobServiceDeleteJobContext(ctx context.Context, params *JobServiceDeleteJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDeleteJobOK, error)
 
-	// JobServiceDisableJob stops a job and all its associated runs the job is not deleted.
+	// JobServiceDisableJob stops a job and all its associated runs the job is not deleted dot.
 	JobServiceDisableJob(params *JobServiceDisableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDisableJobOK, error)
 
-	// JobServiceDisableJobContext stops a job and all its associated runs the job is not deleted.
+	// JobServiceDisableJobContext stops a job and all its associated runs the job is not deleted dot.
 	JobServiceDisableJobContext(ctx context.Context, params *JobServiceDisableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDisableJobOK, error)
 
-	// JobServiceEnableJob restarts a job that was previously stopped all runs associated with the job will continue.
+	// JobServiceEnableJob restarts a job that was previously stopped all runs associated with the job will continue dot.
 	JobServiceEnableJob(params *JobServiceEnableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceEnableJobOK, error)
 
-	// JobServiceEnableJobContext restarts a job that was previously stopped all runs associated with the job will continue.
+	// JobServiceEnableJobContext restarts a job that was previously stopped all runs associated with the job will continue dot.
 	JobServiceEnableJobContext(ctx context.Context, params *JobServiceEnableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceEnableJobOK, error)
 
-	// JobServiceGetJob finds a specific job by ID.
+	// JobServiceGetJob finds a specific job by ID dot.
 	JobServiceGetJob(params *JobServiceGetJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceGetJobOK, error)
 
-	// JobServiceGetJobContext finds a specific job by ID.
+	// JobServiceGetJobContext finds a specific job by ID dot.
 	JobServiceGetJobContext(ctx context.Context, params *JobServiceGetJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceGetJobOK, error)
 
-	// JobServiceListJobs finds all jobs.
+	// JobServiceListJobs finds all jobs dot.
 	JobServiceListJobs(params *JobServiceListJobsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceListJobsOK, error)
 
-	// JobServiceListJobsContext finds all jobs.
+	// JobServiceListJobsContext finds all jobs dot.
 	JobServiceListJobsContext(ctx context.Context, params *JobServiceListJobsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceListJobsOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// JobServiceCreateJob creates a new job.
+// JobServiceCreateJob creates a new job dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -111,7 +111,7 @@ func (a *Client) JobServiceCreateJob(params *JobServiceCreateJobParams, authInfo
 	return a.JobServiceCreateJobContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceCreateJobContext creates a new job.
+// JobServiceCreateJobContext creates a new job dot.
 //
 // Do not use the deprecated [JobServiceCreateJobParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceCreateJobContext(ctx context.Context, params *JobServiceCreateJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceCreateJobOK, error) {
@@ -156,7 +156,7 @@ func (a *Client) JobServiceCreateJobContext(ctx context.Context, params *JobServ
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// JobServiceDeleteJob deletes a job.
+// JobServiceDeleteJob deletes a job dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -173,7 +173,7 @@ func (a *Client) JobServiceDeleteJob(params *JobServiceDeleteJobParams, authInfo
 	return a.JobServiceDeleteJobContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceDeleteJobContext deletes a job.
+// JobServiceDeleteJobContext deletes a job dot.
 //
 // Do not use the deprecated [JobServiceDeleteJobParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceDeleteJobContext(ctx context.Context, params *JobServiceDeleteJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDeleteJobOK, error) {
@@ -218,7 +218,7 @@ func (a *Client) JobServiceDeleteJobContext(ctx context.Context, params *JobServ
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// JobServiceDisableJob stops a job and all its associated runs the job is not deleted.
+// JobServiceDisableJob stops a job and all its associated runs the job is not deleted dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -235,7 +235,7 @@ func (a *Client) JobServiceDisableJob(params *JobServiceDisableJobParams, authIn
 	return a.JobServiceDisableJobContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceDisableJobContext stops a job and all its associated runs the job is not deleted.
+// JobServiceDisableJobContext stops a job and all its associated runs the job is not deleted dot.
 //
 // Do not use the deprecated [JobServiceDisableJobParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceDisableJobContext(ctx context.Context, params *JobServiceDisableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceDisableJobOK, error) {
@@ -280,7 +280,7 @@ func (a *Client) JobServiceDisableJobContext(ctx context.Context, params *JobSer
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// JobServiceEnableJob restarts a job that was previously stopped all runs associated with the job will continue.
+// JobServiceEnableJob restarts a job that was previously stopped all runs associated with the job will continue dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -297,7 +297,7 @@ func (a *Client) JobServiceEnableJob(params *JobServiceEnableJobParams, authInfo
 	return a.JobServiceEnableJobContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceEnableJobContext restarts a job that was previously stopped all runs associated with the job will continue.
+// JobServiceEnableJobContext restarts a job that was previously stopped all runs associated with the job will continue dot.
 //
 // Do not use the deprecated [JobServiceEnableJobParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceEnableJobContext(ctx context.Context, params *JobServiceEnableJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceEnableJobOK, error) {
@@ -342,7 +342,7 @@ func (a *Client) JobServiceEnableJobContext(ctx context.Context, params *JobServ
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// JobServiceGetJob finds a specific job by ID.
+// JobServiceGetJob finds a specific job by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -359,7 +359,7 @@ func (a *Client) JobServiceGetJob(params *JobServiceGetJobParams, authInfo runti
 	return a.JobServiceGetJobContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceGetJobContext finds a specific job by ID.
+// JobServiceGetJobContext finds a specific job by ID dot.
 //
 // Do not use the deprecated [JobServiceGetJobParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceGetJobContext(ctx context.Context, params *JobServiceGetJobParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceGetJobOK, error) {
@@ -404,7 +404,7 @@ func (a *Client) JobServiceGetJobContext(ctx context.Context, params *JobService
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// JobServiceListJobs finds all jobs.
+// JobServiceListJobs finds all jobs dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -421,7 +421,7 @@ func (a *Client) JobServiceListJobs(params *JobServiceListJobsParams, authInfo r
 	return a.JobServiceListJobsContext(ctx, params, authInfo, opts...)
 }
 
-// JobServiceListJobsContext finds all jobs.
+// JobServiceListJobsContext finds all jobs dot.
 //
 // Do not use the deprecated [JobServiceListJobsParams.Context] with this method: it would be ignored.
 func (a *Client) JobServiceListJobsContext(ctx context.Context, params *JobServiceListJobsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*JobServiceListJobsOK, error) {

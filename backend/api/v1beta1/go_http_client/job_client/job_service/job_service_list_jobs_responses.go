@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v1beta1/go_http_client/job_model"
 )
 
@@ -51,32 +52,32 @@ type JobServiceListJobsOK struct {
 	Payload *job_model.APIListJobsResponse
 }
 
-// IsSuccess returns true when this job service list jobs o k response has a 2xx status code
+// IsSuccess returns true when this job service list jobs OK response has a 2xx status code
 func (o *JobServiceListJobsOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this job service list jobs o k response has a 3xx status code
+// IsRedirect returns true when this job service list jobs OK response has a 3xx status code
 func (o *JobServiceListJobsOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this job service list jobs o k response has a 4xx status code
+// IsClientError returns true when this job service list jobs OK response has a 4xx status code
 func (o *JobServiceListJobsOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this job service list jobs o k response has a 5xx status code
+// IsServerError returns true when this job service list jobs OK response has a 5xx status code
 func (o *JobServiceListJobsOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this job service list jobs o k response a status code equal to that given
+// IsCode returns true when this job service list jobs OK response a status code equal to that given
 func (o *JobServiceListJobsOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the job service list jobs o k response
+// Code gets the status code for the job service list jobs OK response
 func (o *JobServiceListJobsOK) Code() int {
 	return 200
 }

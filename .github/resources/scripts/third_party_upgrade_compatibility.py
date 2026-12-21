@@ -26,7 +26,6 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-import ssl
 import subprocess
 import sys
 import time
@@ -116,8 +115,7 @@ def wait_ready(name: str) -> None:
 def forward(deployment: str,
             local: int,
             remote: int,
-            evidence: Path,
-            tls_context: ssl.SSLContext | None = None) -> Iterator[str]:
+            evidence: Path) -> Iterator[str]:
     with (evidence / f'port-forward-{deployment}-{local}.log').open('a') as log:
         process = subprocess.Popen(
             [
@@ -134,8 +132,7 @@ def forward(deployment: str,
             stderr=log,
         )
         try:
-            scheme = 'https' if tls_context is not None else 'http'
-            url = f'{scheme}://127.0.0.1:{local}'
+            url = f'http://127.0.0.1:{local}'
             health = '/healthz' if remote == PROFILE_PORT else '/status'
             for _ in range(60):
                 if process.poll() is not None:
@@ -143,8 +140,7 @@ def forward(deployment: str,
                         f'Port-forward for {deployment} stopped; inspect its log'
                     )
                 try:
-                    with urllib.request.urlopen(
-                            url + health, timeout=2, context=tls_context):
+                    with urllib.request.urlopen(url + health, timeout=2):
                         break
                 except urllib.error.HTTPError:
                     if remote == IAM_PORT:
@@ -214,11 +210,7 @@ def iam_client(endpoint: str, access: str, secret: str) -> BaseClient:
 
 def sync_profile(endpoint: str,
                  namespace: str,
-                 webhook_token: str,
-                 tls_context: ssl.SSLContext,
                  secret: dict | None = None) -> dict:
-    if not endpoint.startswith('https://') or tls_context is None:
-        raise ValueError('The profile webhook requires verified HTTPS')
     attachments = {
         kind: {} for kind in (
             'Secret.v1',
@@ -244,13 +236,9 @@ def sync_profile(endpoint: str,
     request = urllib.request.Request(
         endpoint + '/sync',
         data=json.dumps(body).encode(),
-        headers={
-            'Content-Type': 'application/json',
-            'Authorization': f'Bearer {webhook_token}',
-        },
+        headers={'Content-Type': 'application/json'},
     )
-    with urllib.request.urlopen(
-            request, timeout=60, context=tls_context) as response:
+    with urllib.request.urlopen(request, timeout=60) as response:
         result = json.load(response)
     credentials = [
         item for item in result['attachments']
@@ -646,9 +634,24 @@ def verify_old_credentials_rejected(old: Credentials, current: Credentials,
             f'Pre-upgrade default credential still accepted on port {port}')
 
 
+def verify_root_browse(user):
+    for parameters in ({'Prefix': ''}, {}):
+        pages = user.get_paginator('list_objects_v2').paginate(
+            Bucket=BUCKET, Delimiter='/', **parameters)
+        found_shared = False
+        for page in pages:
+            if any(prefix['Prefix'] == 'shared/'
+                   for prefix in page.get('CommonPrefixes', [])):
+                found_shared = True
+        if not found_shared:
+            raise AssertionError(
+                'Retained profile could not browse shared/ after upgrade')
+
+
 def exercise_profile(admin_credentials: Credentials,
                      evidence: Path,
-                     namespace: str = 'compat-user') -> dict:
+                     namespace: str = 'compat-user',
+                     retained_secret: dict | None = None) -> dict:
     """Check retained data and issue reusable credentials through the
     webhook."""
     # The webhook is invoked directly; installing Metacontroller is unnecessary for this contract test.
@@ -675,28 +678,27 @@ def exercise_profile(admin_credentials: Credentials,
          'profile-runtime.json').write_text(json.dumps(build, indent=2) + '\n')
     apply(profile)
     wait_ready('kubeflow-pipelines-profile-controller')
-    webhook_secret = json.loads(
-        kubectl('get', 'secret', 'kubeflow-pipelines-profile-webhook-auth',
-                '-o', 'json'))
-    webhook_token = base64.b64decode(
-        webhook_secret['data']['token']).decode('ascii')
-    tls_context = ssl.create_default_context(
-        cadata=base64.b64decode(webhook_secret['data']['ca.crt']).decode(
-            'ascii'))
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
         s3 = client(endpoint, *admin_credentials)
         verify_state(s3)
+        if retained_secret:
+            # Check controller-first migration before another sync can repair it.
+            verify_root_browse(
+                client(endpoint, *secret_credentials(retained_secret)))
         with forward(
                 'kubeflow-pipelines-profile-controller',
                 PROFILE_LOCAL_PORT,
                 PROFILE_PORT,
                 evidence,
-                tls_context,
         ) as webhook:
-            secret = sync_profile(webhook, namespace, webhook_token,
-                                  tls_context)
-            repeated = sync_profile(webhook, namespace, webhook_token,
-                                    tls_context, secret)
+            secret = sync_profile(webhook, namespace)
+            # Exercise migration with an existing key on both the old and
+            # upgraded stores, corresponding to the two rollout orders.
+            s3.put_bucket_policy(
+                Bucket=BUCKET,
+                Policy=(PROFILE /
+                        'testdata/4.54-bucket-policy.json').read_text())
+            repeated = sync_profile(webhook, namespace, secret)
             if repeated['data'] != secret['data']:
                 raise AssertionError(
                     'Profile reconciliation replaced existing credentials')
@@ -709,6 +711,7 @@ def exercise_profile(admin_credentials: Credentials,
             Key=f'private-artifacts/{namespace}/after-upgrade',
             Body=PAYLOAD,
         )
+        verify_root_browse(user)
         verify_payload(user, f'private-artifacts/{namespace}/after-upgrade')
         verify_state(s3)
     kubectl('rollout', 'restart',
@@ -719,10 +722,8 @@ def exercise_profile(admin_credentials: Credentials,
             PROFILE_LOCAL_PORT,
             PROFILE_PORT,
             evidence,
-            tls_context,
     ) as webhook:
-        if (sync_profile(webhook, namespace, webhook_token, tls_context,
-                         secret)['data'] != secret['data']):
+        if (sync_profile(webhook, namespace, secret)['data'] != secret['data']):
             raise AssertionError(
                 'Profile restart replaced existing credentials')
     return secret
@@ -764,6 +765,7 @@ def verify_after_restart(admin_credentials: Credentials, secret: dict,
             endpoint,
             *secret_credentials(secret),
         )
+        verify_root_browse(user)
         verify_payload(user, 'private-artifacts/compat-user/after-upgrade')
     final_uid = json.loads(
         kubectl('get', 'pvc', 'seaweedfs-pvc', '-o', 'json'))['metadata']['uid']
@@ -846,7 +848,11 @@ def exercise(evidence: Path,
     verify_workload_drain(storage, old_credentials, evidence)
     credentials = current_admin_credentials()
     verify_manifest_reapply(storage)
-    exercise_profile(credentials, evidence, namespace='compat-after-upgrade')
+    exercise_profile(
+        credentials,
+        evidence,
+        namespace='compat-after-upgrade',
+        retained_secret=secret)
     verify_old_credentials_rejected(old_credentials, credentials, evidence)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     verify_old_credentials_rejected(old_credentials, credentials, evidence)

@@ -130,7 +130,7 @@ func (o *RunServiceRetryRunV1Params) WithRunID(runID string) *RunServiceRetryRun
 	return o
 }
 
-// SetRunID adds the runId to the run service retry run v1 params.
+// SetRunID adds the runID to the run service retry run v1 params.
 func (o *RunServiceRetryRunV1Params) SetRunID(runID string) {
 	o.RunID = runID
 }

@@ -186,8 +186,8 @@ class PythonPackagingTest(unittest.TestCase):
                 for line in (ROOT / path).read_text().splitlines()
                 if line.startswith('google-api-core')
             ]
-            for version, expected in (('3.9', '2.30.3'), ('3.10', '2.46.1'),
-                                      ('3.13', '2.46.1')):
+            for version, expected in (('3.9', '2.30.3'), ('3.10', '2.46.2'),
+                                      ('3.13', '2.46.2')):
                 with self.subTest(path=path, python=version):
                     selected = [
                         r for r in requirements

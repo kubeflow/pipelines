@@ -12,7 +12,7 @@ import (
 	"github.com/go-openapi/swag/typeutils"
 )
 
-// APIResourceReference api resource reference
+// APIResourceReference API resource reference
 //
 // swagger:model apiResourceReference
 type APIResourceReference struct {
@@ -27,7 +27,7 @@ type APIResourceReference struct {
 	Relationship *APIRelationship `json:"relationship,omitempty"`
 }
 
-// Validate validates this api resource reference
+// Validate validates this API resource reference
 func (m *APIResourceReference) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -91,7 +91,7 @@ func (m *APIResourceReference) validateRelationship(formats strfmt.Registry) err
 	return nil
 }
 
-// ContextValidate validate this api resource reference based on the context it is used
+// ContextValidate validate this API resource reference based on the context it is used
 func (m *APIResourceReference) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

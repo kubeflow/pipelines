@@ -40,21 +40,20 @@ def main():
     spec = importlib.util.spec_from_file_location("profile_sync", producer_path)
     producer = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
-    with patch.dict(sys.modules, {
-            "botocore": botocore,
-            "botocore.session": botocore.session,
-    }):
+    with patch.dict(
+            sys.modules, {
+                "botocore": botocore,
+                "botocore.session": botocore.session,
+                "botocore.config": Mock(Config=dict),
+            }):
         spec.loader.exec_module(producer)
 
+    producer.policy_client = SimpleNamespace(
+        get_bucket_policy=Mock(return_value={'Policy': '{"Statement": []}'}))
     controller_env = {
-        "KFP_VERSION":
-            "test-version",
-        "OBJECT_STORE_HOST":
-            object_store_host,
-        "ALLOWED_ARTIFACT_ENDPOINTS":
-            "",
-        "WEBHOOK_AUTH_TOKEN":
-            "test-only-profile-webhook-token-for-frontend-tests",
+        "KFP_VERSION": "test-version",
+        "OBJECT_STORE_HOST": object_store_host,
+        "ALLOWED_ARTIFACT_ENDPOINTS": "",
     }
     if cluster_domain:
         controller_env["CLUSTER_DOMAIN"] = cluster_domain

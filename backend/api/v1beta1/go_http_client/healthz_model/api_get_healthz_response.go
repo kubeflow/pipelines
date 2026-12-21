@@ -9,7 +9,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// APIGetHealthzResponse api get healthz response
+// APIGetHealthzResponse API get healthz response
 //
 // swagger:model apiGetHealthzResponse
 type APIGetHealthzResponse struct {
@@ -18,12 +18,12 @@ type APIGetHealthzResponse struct {
 	MultiUser bool `json:"multi_user,omitempty"`
 }
 
-// Validate validates this api get healthz response
+// Validate validates this API get healthz response
 func (m *APIGetHealthzResponse) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api get healthz response based on context it is used
+// ContextValidate validates this API get healthz response based on context it is used
 func (m *APIGetHealthzResponse) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/run_model"
 )
 
@@ -51,32 +52,32 @@ type RunServiceCreateRunOK struct {
 	Payload *run_model.V2beta1Run
 }
 
-// IsSuccess returns true when this run service create run o k response has a 2xx status code
+// IsSuccess returns true when this run service create run OK response has a 2xx status code
 func (o *RunServiceCreateRunOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this run service create run o k response has a 3xx status code
+// IsRedirect returns true when this run service create run OK response has a 3xx status code
 func (o *RunServiceCreateRunOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this run service create run o k response has a 4xx status code
+// IsClientError returns true when this run service create run OK response has a 4xx status code
 func (o *RunServiceCreateRunOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this run service create run o k response has a 5xx status code
+// IsServerError returns true when this run service create run OK response has a 5xx status code
 func (o *RunServiceCreateRunOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this run service create run o k response a status code equal to that given
+// IsCode returns true when this run service create run OK response a status code equal to that given
 func (o *RunServiceCreateRunOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the run service create run o k response
+// Code gets the status code for the run service create run OK response
 func (o *RunServiceCreateRunOK) Code() int {
 	return 200
 }

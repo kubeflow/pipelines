@@ -9,7 +9,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// APIParameter api parameter
+// APIParameter API parameter
 //
 // swagger:model apiParameter
 type APIParameter struct {
@@ -21,12 +21,12 @@ type APIParameter struct {
 	Value string `json:"value,omitempty"`
 }
 
-// Validate validates this api parameter
+// Validate validates this API parameter
 func (m *APIParameter) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api parameter based on context it is used
+// ContextValidate validates this API parameter based on context it is used
 func (m *APIParameter) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

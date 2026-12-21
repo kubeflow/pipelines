@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/runtime"
 	cr "github.com/go-openapi/runtime/client"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2beta1/go_http_client/run_model"
 )
 
@@ -141,7 +142,7 @@ func (o *RunServiceCreateRunParams) WithExperimentID(experimentID *string) *RunS
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service create run params.
+// SetExperimentID adds the experimentID to the run service create run params.
 func (o *RunServiceCreateRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
