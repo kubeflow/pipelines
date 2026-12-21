@@ -33,6 +33,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
         concurrency: str = '2',
         fail_archive: str = '',
         stall_archive: str = '',
+        kill_archive: str = '',
     ) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, object]]:
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
@@ -68,6 +69,8 @@ class LoadKindImageArchivesTest(unittest.TestCase):
                     state_file.seek(0)
                     json.dump(state, state_file)
                     state_file.truncate()
+                if archive == os.environ.get('KILL_ARCHIVE'):
+                    os.kill(os.getpid(), signal.SIGKILL)
                 if archive == os.environ.get('STALL_ARCHIVE'):
                     signal.signal(signal.SIGTERM, signal.SIG_IGN)
                     time.sleep(5)
@@ -111,6 +114,7 @@ class LoadKindImageArchivesTest(unittest.TestCase):
             {
                 'FAIL_ARCHIVE': fail_archive,
                 'STALL_ARCHIVE': stall_archive,
+                'KILL_ARCHIVE': kill_archive,
                 'KIND_STATE': str(state_path),
                 'PATH': f'{fake_bin}{os.pathsep}{environment["PATH"]}',
             }
@@ -158,12 +162,21 @@ class LoadKindImageArchivesTest(unittest.TestCase):
             ('slow.tar', 'ok.tar', 'later.tar'), stall_archive='slow.tar'
         )
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('Timed out', result.stderr)
+        # The stalled import was killed before decrementing its active count.
+        self.assertEqual(state['active'], 1)
+        self.assertIn('SIGKILL', result.stderr)
         self.assertIn('slow.tar', result.stderr)
         self.assertCountEqual(state['archives'], ['slow.tar', 'ok.tar'])
         self.assertTrue((root / 'slow.tar').exists())
         self.assertFalse((root / 'ok.tar').exists())
         self.assertTrue((root / 'later.tar').exists())
+
+    def test_early_kill_does_not_claim_timeout(self):
+        result, root, _ = self._run(('oom.tar',), kill_archive='oom.tar')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('SIGKILL', result.stderr)
+        self.assertNotIn('Timed out', result.stderr)
+        self.assertTrue((root / 'oom.tar').exists())
 
     def test_rejects_invalid_parallelism(self):
         result, root, state = self._run(('one.tar',), concurrency='0')

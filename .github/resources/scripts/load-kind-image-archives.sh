@@ -62,8 +62,10 @@ for archive in "$@"; do
       rm "$archive"
     else
       status=$?
-      if (( status == 124 || status == 137 )); then
+      if (( status == 124 )); then
         echo "Timed out loading Kind image archive after 300s: $archive" >&2
+      elif (( status == 137 )); then
+        echo "SIGKILL loading Kind image archive (300s timeout escalation or external kill such as OOM): $archive" >&2
       fi
       exit "$status"
     fi
