@@ -22,14 +22,15 @@ probe curl -fsS --max-time 4 http://127.0.0.1:2381/metrics |
 # request bodies, keys and identities. crictl forwards both container streams.
 for component in etcd kube-apiserver; do
   echo "=== $component warnings from the last 1000 lines ==="
-  # Include the previous attempt when a container has just restarted.
-  ids=$(probe crictl ps -a --name "^$component$" --last 2 -q)
+  # --last includes stopped containers, so a restart preserves the prior attempt.
+  ids=$(probe crictl ps --name "^$component$" --last 2 -q)
   if [[ -z "$ids" ]]; then
     echo "$component container unavailable"
     continue
   fi
   while read -r id; do
     [[ "$id" =~ ^[0-9a-f]+$ ]] || continue
+    echo "=== $component container ${id:0:12} ==="
     probe crictl logs --timestamps --tail 1000 "$id" 2>&1 |
       jq -Rr --arg component "$component" '
         capture("^(?<time>[0-9-]+T[0-9:.+-]+Z?) (?<line>.*)$")
