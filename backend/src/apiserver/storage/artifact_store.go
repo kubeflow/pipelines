@@ -254,75 +254,117 @@ func (s *ArtifactStore) createArtifactWithExecutorWithID(
 	artifact *model.Artifact,
 	artifactID string,
 ) (*model.Artifact, error) {
+	created, row, err := s.prepareArtifactRow(artifact, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertArtifactRows(exec, s.dbDialect, artifactTableName, artifactColumns, [][]any{row}); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// prepareArtifactRow builds the returned copy and its values in artifactColumns order.
+func (s *ArtifactStore) prepareArtifactRow(artifact *model.Artifact, artifactID string) (*model.Artifact, []any, error) {
 	if artifactID == "" {
-		return nil, util.NewInvalidInputError(
-			"artifact id is required",
-		)
+		return nil, nil, util.NewInvalidInputError("artifact id is required")
 	}
 
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-
-	newArtifact := *artifact
-	newArtifact.UUID = artifactID
-
-	// Set creation timestamps
-	now := s.time.Now().Unix()
-	newArtifact.CreatedAtInSec = now
-	newArtifact.LastUpdateInSec = now
-
-	// Convert metadata to JSON string for storage
-	metadataJSON, err := newArtifact.Metadata.Value()
+	created := *artifact
+	created.UUID = artifactID
+	created.CreatedAtInSec = s.time.Now().Unix()
+	created.LastUpdateInSec = created.CreatedAtInSec
+	metadataJSON, err := created.Metadata.Value()
 	if err != nil {
-		return nil, util.NewInternalServerError(
-			err,
-			"Failed to marshal artifact metadata",
-		)
+		return nil, nil, util.NewInternalServerError(err, "Failed to marshal artifact metadata")
 	}
 
 	uri := ""
-	if newArtifact.URI != nil {
-		uri = *newArtifact.URI
+	if created.URI != nil {
+		uri = *created.URI
 	}
-	newArtifact.URIHash = artifactURIHash(uri)
+	created.URIHash = artifactURIHash(uri)
+	return &created, []any{
+		created.UUID, created.Namespace, created.Type, created.URI, created.URIHash, created.Name,
+		created.Description, created.CreatedAtInSec, created.LastUpdateInSec, metadataJSON,
+		created.NumberValue, created.IdentityKey,
+	}, nil
+}
 
-	sql, args, err := qb.
-		Insert(q(artifactTableName)).
-		SetMap(
-			sq.Eq{
-				q("UUID"):            newArtifact.UUID,
-				q("Namespace"):       newArtifact.Namespace,
-				q("Type"):            newArtifact.Type,
-				q("URI"):             newArtifact.URI,
-				q("URIHash"):         newArtifact.URIHash,
-				q("Name"):            newArtifact.Name,
-				q("Description"):     newArtifact.Description,
-				q("CreatedAtInSec"):  newArtifact.CreatedAtInSec,
-				q("LastUpdateInSec"): newArtifact.LastUpdateInSec,
-				q("Metadata"):        metadataJSON,
-				q("NumberValue"):     newArtifact.NumberValue,
-				q("IdentityKey"):     newArtifact.IdentityKey,
-			},
-		).
-		ToSql()
+// Limit each statement to 768 bind parameters at most (64 artifacts with
+// 12 columns). Flush large payloads earlier. A single large row goes alone.
+const (
+	maxArtifactInsertRows  = 64
+	maxArtifactInsertBytes = 512 << 10
+)
+
+type artifactInsertBatch struct {
+	artifacts [][]any
+	links     [][]any
+	bytes     int
+}
+
+func artifactPayloadBytes(row []any) int {
+	size := 0
+	for _, value := range row {
+		switch v := value.(type) {
+		case string:
+			size += len(v)
+		case *string:
+			if v != nil {
+				size += len(*v)
+			}
+		case []byte:
+			size += len(v)
+		}
+	}
+	return size
+}
+
+func (b *artifactInsertBatch) add(tx *sql.Tx, d dialect.DBDialect, artifact, link []any) error {
+	size := artifactPayloadBytes(artifact) + artifactPayloadBytes(link)
+	if len(b.links) == maxArtifactInsertRows || (len(b.links) > 0 && size > maxArtifactInsertBytes-b.bytes) {
+		if err := b.flush(tx, d); err != nil {
+			return err
+		}
+	}
+	if artifact != nil {
+		b.artifacts = append(b.artifacts, artifact)
+	}
+	b.links = append(b.links, link)
+	b.bytes += size
+	return nil
+}
+
+// Insert parents before their links, always on the caller's transaction.
+func (b *artifactInsertBatch) flush(tx *sql.Tx, d dialect.DBDialect) error {
+	if err := insertArtifactRows(tx.Exec, d, artifactTableName, artifactColumns, b.artifacts); err != nil {
+		return err
+	}
+	if err := insertArtifactRows(tx.Exec, d, artifactTaskTableName, artifactTaskColumns, b.links); err != nil {
+		return err
+	}
+	*b = artifactInsertBatch{}
+	return nil
+}
+
+func insertArtifactRows(exec func(string, ...any) (sql.Result, error), d dialect.DBDialect, table string, columns []string, rows [][]any) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	q := d.QuoteIdentifier
+	builder := d.QueryBuilder().Insert(q(table)).Columns(dialect.QuoteAll(q, columns)...)
+	for _, row := range rows {
+		builder = builder.Values(row...)
+	}
+	query, args, err := builder.ToSql()
 	if err != nil {
-		return nil, util.NewInternalServerError(
-			err,
-			"Failed to create query to insert artifact to artifact table: %v",
-			err.Error(),
-		)
+		return util.NewInternalServerError(err, "Failed to build insert for %s", table)
 	}
-
-	_, err = exec(sql, args...)
-	if err != nil {
-		return nil, util.NewInternalServerError(
-			err,
-			"Failed to add artifact to artifact table: %v",
-			err.Error(),
-		)
+	if _, err := exec(query, args...); err != nil {
+		return util.NewInternalServerError(err, "Failed to insert into %s: %v", table, err)
 	}
-
-	return &newArtifact, nil
+	return nil
 }
 
 func (s *ArtifactStore) getArtifactWriteResult(
@@ -760,41 +802,38 @@ func (s *ArtifactStore) CreateArtifactsWithTasks(
 
 	createdArtifacts := make([]*model.Artifact, 0, len(artifacts))
 	createdArtifactTasks := make([]*model.ArtifactTask, 0, len(artifactTasks))
+	var pending artifactInsertBatch
 	for index, artifact := range artifacts {
 		artifactTaskCopy := *artifactTasks[index]
-
-		if err := artifactTaskCopy.SyncIterationFromProducer(); err != nil {
-			return nil, nil, util.Wrap(err, fmt.Sprintf("Failed to sync artifact-task iteration %d", index))
+		operationID := operationIDs[index]
+		if operationID == "" {
+			id, err := s.uuid.NewRandom()
+			if err != nil {
+				return nil, nil, util.NewInternalServerError(err, "Failed to create an artifact id")
+			}
+			created, artifactRow, err := s.prepareArtifactRow(artifact, id.String())
+			if err != nil {
+				return nil, nil, err
+			}
+			artifactTaskCopy.ArtifactID = created.UUID
+			link, linkRow, err := prepareArtifactTaskRow(s.uuid, artifactTaskCopy)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := pending.add(tx, s.dbDialect, artifactRow, linkRow); err != nil {
+				return nil, nil, err
+			}
+			createdArtifacts = append(createdArtifacts, created)
+			createdArtifactTasks = append(createdArtifactTasks, link)
+			continue
 		}
 
-		operationID := operationIDs[index]
-
-		if operationID == "" {
-			newArtifact, newArtifactTask, err :=
-				s.createArtifactWithTaskInTransaction(
-					tx,
-					artifact,
-					&artifactTaskCopy,
-				)
-			if err != nil {
-				return nil, nil, util.Wrap(
-					err,
-					fmt.Sprintf(
-						"Failed to create artifact and artifact-task relationship %d",
-						index,
-					),
-				)
-			}
-
-			createdArtifacts = append(
-				createdArtifacts,
-				newArtifact,
-			)
-			createdArtifactTasks = append(
-				createdArtifactTasks,
-				newArtifactTask,
-			)
-			continue
+		// Replay lookup and claiming must observe all earlier rows in this batch.
+		if err := pending.flush(tx, s.dbDialect); err != nil {
+			return nil, nil, err
+		}
+		if err := artifactTaskCopy.SyncIterationFromProducer(); err != nil {
+			return nil, nil, util.Wrap(err, fmt.Sprintf("Failed to sync artifact-task iteration %d", index))
 		}
 
 		identity, err := computeArtifactWriteIdentity(
@@ -951,6 +990,9 @@ func (s *ArtifactStore) CreateArtifactsWithTasks(
 		)
 	}
 
+	if err := pending.flush(tx, s.dbDialect); err != nil {
+		return nil, nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, util.NewInternalServerError(err, "Failed to commit transaction for bulk artifact creation")
 	}
@@ -991,7 +1033,8 @@ func (s *ArtifactStore) FindOrCreateArtifactWithTask(artifact *model.Artifact, a
 			return nil, nil, err
 		}
 		for _, candidate := range candidates {
-			if modelArtifactsEqualForReuse(artifact, candidate) {
+			candidateKey, keyErr := computeArtifactIdentityKey(candidate)
+			if keyErr == nil && candidateKey == identityKey {
 				return s.linkExistingArtifact(candidate, artifactTask)
 			}
 		}
@@ -1410,38 +1453,6 @@ func canonicalArtifactMetadataBytes(metadata model.JSONData) ([]byte, error) {
 		ordered[key] = metadata[key]
 	}
 	return json.Marshal(ordered)
-}
-
-func modelArtifactsEqualForReuse(left, right *model.Artifact) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	if left.Type != right.Type {
-		return false
-	}
-	leftURI := ""
-	if left.URI != nil {
-		leftURI = *left.URI
-	}
-	rightURI := ""
-	if right.URI != nil {
-		rightURI = *right.URI
-	}
-	if leftURI != rightURI {
-		return false
-	}
-	if left.Name != right.Name || left.Description != right.Description {
-		return false
-	}
-	leftMetadata, err := canonicalArtifactMetadataBytes(left.Metadata)
-	if err != nil {
-		return false
-	}
-	rightMetadata, err := canonicalArtifactMetadataBytes(right.Metadata)
-	if err != nil {
-		return false
-	}
-	return bytes.Equal(leftMetadata, rightMetadata)
 }
 
 func (s *ArtifactStore) getArtifactWithExecutor(

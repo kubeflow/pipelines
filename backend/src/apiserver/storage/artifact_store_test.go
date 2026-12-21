@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/mattn/go-sqlite3"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -718,60 +720,151 @@ func TestCreateArtifactWithTask_RollsBackOnIdentityFailure(t *testing.T) {
 	assert.Equal(t, 0, identityCount)
 }
 
+func artifactBatchRows(count int) ([]*model.Artifact, []*model.ArtifactTask, []string) {
+	artifacts := make([]*model.Artifact, count)
+	links := make([]*model.ArtifactTask, count)
+	for i := range count {
+		artifacts[i] = &model.Artifact{
+			Namespace: "ns1", Type: model.ArtifactType(apiv2.Artifact_Model), Name: fmt.Sprintf("model-%d", i),
+		}
+		links[i] = &model.ArtifactTask{
+			TaskID: taskID1, RunUUID: runID1, Type: model.IOType(apiv2.IOType_ITERATOR_OUTPUT),
+			ArtifactKey: "model", Producer: model.JSONData{"taskName": "task", "iteration": i},
+		}
+	}
+	return artifacts, links, make([]string, count)
+}
+
+func TestBulkArtifactInsertWork(t *testing.T) {
+	db, store, tasks, _, linkStore := initializeArtifactTaskDeps()
+	defer db.Close()
+	store.uuid, linkStore.uuid = util.NewUUIDGenerator(), util.NewUUIDGenerator()
+	_, err := tasks.CreateTask(&model.Task{RunUUID: runID1, Name: "task", Namespace: "ns1"})
+	require.NoError(t, err)
+
+	// SQLite authorizes each INSERT statement once, regardless of its row count.
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	inserts := make(map[string]int)
+	err = conn.Raw(func(driverConn any) error {
+		driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(op int, table, _, _ string) int {
+			if op == sqlite3.SQLITE_INSERT {
+				inserts[table]++
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	const count = 1001
+	artifacts, links, operations := artifactBatchRows(count)
+	created, outputs, err := store.CreateArtifactsWithTasks(artifacts, links, operations)
+	require.NoError(t, err)
+	require.Len(t, created, count)
+	require.Len(t, outputs, count)
+	t.Logf("%d outputs used %d artifact and %d link INSERTs", count, inserts[artifactTableName], inserts[artifactTaskTableName])
+	for _, table := range []string{artifactTableName, artifactTaskTableName} {
+		assert.Positive(t, inserts[table])
+		assert.Less(t, inserts[table], count/10)
+	}
+	clear(inserts)
+	for i, output := range outputs {
+		require.Equal(t, created[i].UUID, output.ArtifactID)
+		require.Equal(t, int64(i), output.Iteration)
+		require.Empty(t, links[i].ArtifactID)
+		links[i].ArtifactID = created[i].UUID
+		links[i].Type = model.IOType(apiv2.IOType_COMPONENT_INPUT)
+	}
+	inputs, err := linkStore.CreateArtifactTasks(links)
+	require.NoError(t, err)
+	require.Len(t, inputs, count)
+	t.Logf("%d input links used %d INSERTs", count, inserts[artifactTaskTableName])
+	assert.Positive(t, inserts[artifactTaskTableName])
+	assert.Less(t, inserts[artifactTaskTableName], count/10)
+	for _, i := range []int{0, count / 2, count - 1} {
+		stored, err := linkStore.GetArtifactTask(inputs[i].UUID)
+		require.NoError(t, err)
+		require.Equal(t, created[i].UUID, stored.ArtifactID)
+		require.Equal(t, int64(i), stored.Iteration)
+	}
+
+	// A large payload flushes the block. A row larger than the target
+	// still succeeds in a statement of its own.
+	clear(inserts)
+	artifacts, links, operations = artifactBatchRows(3)
+	artifacts[1].Metadata = model.JSONData{"note": strings.Repeat("x", maxArtifactInsertBytes+1)}
+	_, _, err = store.CreateArtifactsWithTasks(artifacts, links, operations)
+	require.NoError(t, err)
+	require.Equal(t, 3, inserts[artifactTableName])
+}
+
 func TestCreateArtifactsWithTasks_RollsBackWholeBatchOnFailure(t *testing.T) {
 	db, store := initializeArtifactStore()
 	defer db.Close()
+	store.uuid = util.NewUUIDGenerator()
 
-	callCount := 0
-	store.createArtifactTaskInTransaction = func(tx *sql.Tx, artifactTask *model.ArtifactTask) (*model.ArtifactTask, error) {
-		callCount++
-		if callCount == 2 {
-			return nil, errors.New("injected artifact-task failure")
-		}
-		return createArtifactTaskWithExecutor(tx.Exec, store.uuid, artifactTask, store.dbDialect)
+	// Fail the final link after earlier INSERTs and an identity claim.
+	_, err := db.Exec(`CREATE TRIGGER fail_last_link BEFORE INSERT ON artifact_tasks
+		WHEN NEW.ArtifactKey = 'reject' BEGIN SELECT RAISE(ABORT, 'late link failure'); END`)
+	require.NoError(t, err)
+	outputs, links, operations := artifactBatchRows(maxArtifactInsertRows + 2)
+	operations[0] = "publish"
+	links[len(links)-1].ArtifactKey = "reject"
+	_, _, err = store.CreateArtifactsWithTasks(outputs, links, operations)
+	require.ErrorContains(t, err, "late link failure")
+	artifacts, linkCount, identities := countArtifactReplayRows(t, db)
+	require.Equal(t, []int{0, 0, 0}, []int{artifacts, linkCount, identities})
+}
+
+func TestBulkArtifactReplayAndRollbackAcrossStatements(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			var dbs []*sql.DB
+			var d dialect.DBDialect
+			if driver == "sqlite" {
+				db, testDialect := NewFakeDBOrFatal()
+				defer db.Close()
+				dbs, d = []*sql.DB{db}, testDialect
+			} else {
+				dbs, d = recurringIntegrationDatabases(t, driver)
+			}
+			f := newProductionWriteFixture(t, dbs, d, "bulk-run")
+			artifacts, links, operations := artifactBatchRows(maxArtifactInsertRows + 3)
+			for i := range links {
+				links[i].TaskID, links[i].RunUUID = f.task.UUID, f.runID
+				artifacts[i].Namespace = f.task.Namespace
+				artifacts[i].Metadata = model.JSONData{"key": "value"}
+			}
+			last := len(links) - 1
+			operations[0], operations[last] = "publish", "publish"
+			artifacts[last], links[last] = artifacts[0], links[0]
+			created, outputs, err := f.store(0).CreateArtifactsWithTasks(artifacts, links, operations)
+			require.NoError(t, err)
+			require.Equal(t, created[0].UUID, created[last].UUID)
+			require.Equal(t, outputs[0].UUID, outputs[last].UUID)
+
+			artifacts[last] = f.artifact("conflicting-replay")
+			_, _, err = f.store(0).CreateArtifactsWithTasks(artifacts, links, operations)
+			requireUserErrorCode(t, err, codes.InvalidArgument)
+
+			// A duplicate in the final link statement must undo all earlier inserts.
+			inputs := make([]*model.ArtifactTask, len(links))
+			for i := range inputs {
+				inputs[i] = f.link(fmt.Sprintf("input-%d", i))
+				inputs[i].ArtifactID = created[0].UUID
+				inputs[i].Type = model.IOType(apiv2.IOType_COMPONENT_INPUT)
+			}
+			inputs[last] = inputs[0]
+			store := NewArtifactTaskStore(dbs[0], util.NewUUIDGenerator(), d)
+			_, err = store.CreateArtifactTasks(inputs)
+			require.Error(t, err)
+			artifactCount, linkCount, identities := countArtifactReplayRows(t, dbs[0])
+			require.Equal(t, []int{last, last, 1}, []int{artifactCount, linkCount, identities})
+		})
 	}
-
-	_, _, err := store.CreateArtifactsWithTasks(
-		[]*model.Artifact{
-			{
-				Namespace: "ns1",
-				Type:      model.ArtifactType(apiv2.Artifact_Model),
-				Name:      "first-artifact",
-			},
-			{
-				Namespace: "ns1",
-				Type:      model.ArtifactType(apiv2.Artifact_Model),
-				Name:      "second-artifact",
-			},
-		},
-		[]*model.ArtifactTask{
-			{
-				TaskID:      "task-id-1",
-				RunUUID:     "run-id-1",
-				Type:        model.IOType(apiv2.IOType_OUTPUT),
-				ArtifactKey: "first-output",
-				Producer: model.JSONData{
-					"taskName": "task-1",
-				},
-			},
-			{
-				TaskID:      "task-id-2",
-				RunUUID:     "run-id-2",
-				Type:        model.IOType(apiv2.IOType_OUTPUT),
-				ArtifactKey: "second-output",
-				Producer: model.JSONData{
-					"taskName": "task-2",
-				},
-			},
-		},
-		[]string{"", ""},
-	)
-	require.Error(t, err)
-
-	var artifactCount int
-	row := db.QueryRow("SELECT count(*) FROM artifacts")
-	require.NoError(t, row.Scan(&artifactCount))
-	assert.Equal(t, 0, artifactCount)
 }
 
 func TestFindOrCreateArtifactWithTask_ConcurrentReuseCreatesOneArtifact(t *testing.T) {
@@ -2075,4 +2168,42 @@ func TestCreateArtifactsWithTasks_StaleReplayAfterRetryCleanupFailsWholeBatch(t 
 	assert.Equal(t, 1, artifacts, "the fresh item must roll back with the stale one")
 	assert.Equal(t, 0, linkCount)
 	assert.Equal(t, 1, identities)
+}
+
+type artifactMetadataCounter int
+
+func (calls *artifactMetadataCounter) MarshalJSON() ([]byte, error) {
+	(*calls)++
+	return []byte(`"requested"`), nil
+}
+
+func TestFindOrCreateArtifactWithTask_ReusesLegacyRowWithoutRepeatedMarshaling(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	artifact := model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"),
+		Type: model.ArtifactType(apiv2.Artifact_Model),
+	}
+	for _, id := range []string{artifactUUID1, artifactUUID2} {
+		store.uuid = util.NewFakeUUIDGeneratorOrFatal(id, nil)
+		artifact.Metadata = model.JSONData{"version": id}
+		_, err := store.CreateArtifact(&artifact)
+		require.NoError(t, err)
+	}
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil)
+	artifact.Metadata = model.JSONData{"version": "requested"}
+	legacy, err := store.CreateArtifact(&artifact)
+	require.NoError(t, err)
+	require.Nil(t, legacy.IdentityKey)
+
+	var calls artifactMetadataCounter
+	artifact.Metadata = model.JSONData{"version": &calls}
+	reused, link, err := store.FindOrCreateArtifactWithTask(&artifact, &model.ArtifactTask{
+		TaskID: "task-1", RunUUID: "run-1", ArtifactKey: "model", Type: model.IOType(apiv2.IOType_OUTPUT),
+	})
+	require.NoError(t, err)
+	require.Equal(t, legacy.UUID, reused.UUID)
+	require.Equal(t, legacy.UUID, link.ArtifactID)
+	require.Equal(t, 1, int(calls), "request metadata should be serialized once for the identity")
 }
