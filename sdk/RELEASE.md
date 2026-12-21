@@ -23,12 +23,6 @@
   cancel the stream; there is no dedicated server-side timeout. The UI's API-log
   proxy does not forward `follow`.
 
-* Add Kubernetes Dynamic Resource Allocation support. This feature requires
-  Kubernetes 1.31 or later with the `DynamicResourceAllocation` feature gate
-  enabled (GA and enabled by default in Kubernetes 1.34), an installed DRA
-  driver, and the KFP backend from the same release as this SDK. Older backends
-  reject pipelines containing the new DRA platform field.
-
 * `Client.run_pipeline`, `create_run_from_pipeline_func`,
   `create_run_from_pipeline_package` and `create_recurring_run` accept a
   `plugins_input` argument, keyed by plugin name, that is sent as the run's
@@ -195,6 +189,43 @@
   `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
+
+# 2.18.0
+
+## Features
+
+* Add Kubernetes Dynamic Resource Allocation support. This feature requires
+  Kubernetes 1.31 or later with the `DynamicResourceAllocation` feature gate
+  enabled (GA and enabled by default in Kubernetes 1.34), an installed DRA
+  driver, and the KFP backend from the same release as this SDK. Older backends
+  reject pipelines containing the new DRA platform field.
+
+* Add standalone HTML/Mermaid pipeline previews with local watch mode (#15064).
+* Allow explicit namespaces when creating immediate and recurring runs (#14812).
+* add pydantic BaseModel support for component I/O (#13995)
+
+## Python compatibility
+
+* **Python 3.9 remains supported** by the 2.18 SDK and Kubernetes SDK extension.
+  Python 3.9 selects Requests 2.32.5 and urllib3 2.6.3; newer interpreters retain
+  the patched Requests 2.33.0 and urllib3 2.8.0 selections. The older dependency
+  line retains security findings whose upstream fixes require Python 3.10.
+  The reviewed findings have scoped deferrals for 2.18.0, restricted to their
+  exact package/version/advisory/artifact identities. Changed findings require
+  review; these deferrals do not resolve the vulnerabilities. See the
+  [security tracker](https://github.com/kubeflow/pipelines/issues/14421).
+  Prefer a newer interpreter when possible and refresh dependency locks when
+  changing Python. Master has a separate Python support policy.
+
+## Bug fixes and other changes
+
+* backport pipeline_id-only run creation to 2.18 (#14711)
+* backport server-side pipeline filter to 2.18 (#14660)
+* backport get_pipeline_id() namespace support for private pipelines to 2.18 (#14611)
+* check comment index bounds in extract_description (#13619)
+* align parallelfor taskInfo name with system key (#13707)
+* surface the cause when loading kube config fails. Fixes #13870 (#13871)
+* do not automatically add --trusted-host to pip commands by default. Fixes #11155 (#13780)
 
 # 2.15.2
 
