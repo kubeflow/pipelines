@@ -14,9 +14,9 @@
 
 import json
 import os
+from pathlib import Path
 import stat
 import tempfile
-from pathlib import Path
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
