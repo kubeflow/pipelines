@@ -94,8 +94,8 @@ type Job struct {
 	ResourceReferences []*ResourceReference `gorm:"-"`
 	Trigger
 	PipelineSpec
-	Conditions         string     `gorm:"column:Conditions; not null;"`
-	PluginsInputString *LargeText `gorm:"column:PluginsInput; default:null;"`
+	Conditions                string     `gorm:"column:Conditions; not null;"`
+	PluginsInputString        *LargeText `gorm:"column:PluginsInput; default:null;"`
 	DesiredGeneration         int64      `gorm:"-"`
 	ObservedGeneration        int64      `gorm:"-"`
 	ObservedEnabled           *bool      `gorm:"-"`

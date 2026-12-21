@@ -306,7 +306,7 @@ func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder,
 			filter.QualifyIdentifier(q, "rra.Ready")+" AS "+q("AdoptionReady"),
 		).
 		FromSelect(filteredSelectBuilder, q("jobs")).
-		LeftJoin(q("recurring_run_report_states")+" AS "+q("rrs")+" ON "+filter.QualifyIdentifier(q, "rrs.JobUUID")+" = "+filter.QualifyIdentifier(q, "jobs.UUID")).
+		LeftJoin(q("recurring_run_report_states") + " AS " + q("rrs") + " ON " + filter.QualifyIdentifier(q, "rrs.JobUUID") + " = " + filter.QualifyIdentifier(q, "jobs.UUID")).
 		LeftJoin(q("recurring_run_adoptions") + " AS " + q("rra") + " ON " + filter.QualifyIdentifier(q, "rra.ID") + " = " + adoptionIDExpr)
 }
 
