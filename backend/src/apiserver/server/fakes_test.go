@@ -178,10 +178,8 @@ func initWithOneTimeRunV2(t *testing.T) (*resource.FakeClientManager, *resource.
 func getPermissionDeniedError(userIdentity string, resourceAttributes *authorizationv1.ResourceAttributes) error {
 	return util.NewPermissionDeniedError(
 		errors.New("Unauthorized access"),
-		"User '%s' is not authorized with reason: %s (request: %+v)",
-		userIdentity,
-		"this is not allowed",
-		resourceAttributes,
+		"User '%s' is not authorized (verb: %s, group: %s, resource: %s)",
+		userIdentity, resourceAttributes.Verb, resourceAttributes.Group, resourceAttributes.Resource,
 	)
 }
 

@@ -36,11 +36,16 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-const installationNamespace = "kubeflow"
+const (
+	installationNamespace = "kubeflow"
+	tenantPipelineID      = "00000000-0000-0000-0000-00000000000b"
+	tenantVersionID       = "00000000-0000-0000-0000-0000000000b1"
+)
 
 // k8sPipelineClient returns a Kubernetes-backed store holding one pipeline in
 // the installation namespace and one in a tenant namespace, so a lookup that
-// omits the namespace can be distinguished from one that names it.
+// omits the namespace can be distinguished from one that names it. The tenant
+// pipeline owns the only pipeline version.
 func k8sPipelineClient(t *testing.T) (ctrlclient.Client, ctrlclient.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -55,15 +60,39 @@ func k8sPipelineClient(t *testing.T) (ctrlclient.Client, ctrlclient.Client) {
 	}
 	tenantPipeline := &v2beta1.Pipeline{
 		ObjectMeta: metav1.ObjectMeta{
-			UID:       "00000000-0000-0000-0000-00000000000b",
+			UID:       tenantPipelineID,
 			Name:      "shared-name",
 			Namespace: "tenant-a",
+		},
+	}
+	tenantVersion := &v2beta1.PipelineVersion{
+		ObjectMeta: metav1.ObjectMeta{
+			UID:       tenantVersionID,
+			Name:      "shared-name-v1",
+			Namespace: "tenant-a",
+			Labels:    map[string]string{"pipelines.kubeflow.org/pipeline-id": tenantPipelineID},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v2beta1.GroupVersion.String(),
+				Kind:       "Pipeline",
+				Name:       "shared-name",
+				UID:        tenantPipelineID,
+			}},
+		},
+		Spec: v2beta1.PipelineVersionSpec{
+			PipelineName: "shared-name",
+			VersionName:  "v1",
+			PipelineSpec: v2beta1.IRSpec{Value: map[string]interface{}{
+				"pipelineInfo":  map[string]interface{}{"name": "shared-name"},
+				"root":          map[string]interface{}{"dag": map[string]interface{}{}},
+				"schemaVersion": "2.1.0",
+				"sdkVersion":    "kfp-2.13.0",
+			}},
 		},
 	}
 
 	c := ctrlfake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(installPipeline, tenantPipeline).
+		WithObjects(installPipeline, tenantPipeline, tenantVersion).
 		Build()
 	return c, c
 }
@@ -153,4 +182,76 @@ func TestGetPipelineByName_MultiUser_UnauthorizedNamespaceIsDenied(t *testing.T)
 
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, err.(*util.UserError).ExternalStatusCode())
+}
+
+// GetPipelineVersion authorizes against the namespace of the version it looks
+// up. An empty version ID resolves no namespace and would be authorized as the
+// shared-read path, so it must be rejected instead of being answered with
+// whichever pipeline version the store lists first.
+func TestGetPipelineVersion_MultiUser_EmptyVersionIDIsRejected(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+	viper.Set("POD_NAMESPACE", installationNamespace)
+	defer viper.Set("POD_NAMESPACE", "")
+
+	pipelineServer, cleanup := multiUserPipelineServer(t, false)
+	defer cleanup()
+
+	_, err := pipelineServer.GetPipelineVersion(userContext(),
+		&apiv2.GetPipelineVersionRequest{PipelineId: tenantPipelineID, PipelineVersionId: tenantVersionID})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, err.(*util.UserError).ExternalStatusCode())
+
+	pipelineVersion, err := pipelineServer.GetPipelineVersion(userContext(),
+		&apiv2.GetPipelineVersionRequest{PipelineId: tenantPipelineID, PipelineVersionId: ""})
+	require.Error(t, err, "an empty pipeline version id must not resolve to a pipeline version")
+	assert.Nil(t, pipelineVersion)
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+}
+
+func TestGetPipelineVersion_MultiUser_AuthorizedVersionSucceeds(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+	viper.Set("POD_NAMESPACE", installationNamespace)
+	defer viper.Set("POD_NAMESPACE", "")
+
+	pipelineServer, cleanup := multiUserPipelineServer(t, true)
+	defer cleanup()
+
+	pipelineVersion, err := pipelineServer.GetPipelineVersion(userContext(),
+		&apiv2.GetPipelineVersionRequest{PipelineId: tenantPipelineID, PipelineVersionId: tenantVersionID})
+
+	require.NoError(t, err)
+	require.NotNil(t, pipelineVersion)
+	assert.Equal(t, tenantVersionID, pipelineVersion.GetPipelineVersionId())
+}
+
+func TestListPipelines_KubernetesMultiUserNamespace(t *testing.T) {
+	for _, key := range []string{common.MultiUserMode, common.RequireNamespaceForPipelines, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.MultiUserMode, true)
+	viper.Set(common.RequireNamespaceForPipelines, false)
+	server, cleanup := multiUserPipelineServer(t, true)
+	defer cleanup()
+	// Omitted namespace means shared pipelines only, including for the
+	// SDK's get_pipeline_id(name). Kubernetes has no namespace-less rows.
+	shared, err := server.ListPipelines(t.Context(), &apiv2.ListPipelinesRequest{})
+	require.NoError(t, err)
+	require.Empty(t, shared.GetPipelines())
+	require.Zero(t, shared.GetTotalSize())
+	require.Empty(t, shared.GetNextPageToken())
+
+	viper.Set(common.RequireNamespaceForPipelines, true)
+	for _, namespace := range []string{"", "-"} {
+		page, err := server.ListPipelines(t.Context(), &apiv2.ListPipelinesRequest{Namespace: namespace})
+		require.Error(t, err)
+		require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument))
+		require.Nil(t, page)
+	}
+	page, err := server.ListPipelines(userContext(), &apiv2.ListPipelinesRequest{Namespace: "tenant-a"})
+	require.NoError(t, err)
+	require.Len(t, page.Pipelines, 1)
+	require.Equal(t, tenantPipelineID, page.Pipelines[0].GetPipelineId())
 }

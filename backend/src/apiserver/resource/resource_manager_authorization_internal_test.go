@@ -16,6 +16,9 @@ package resource
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -23,16 +26,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type authorizationStatusSAR struct {
 	status authorizationv1.SubjectAccessReviewStatus
+	err    error
 }
 
 func (c authorizationStatusSAR) Create(context.Context, *authorizationv1.SubjectAccessReview, metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
-	return &authorizationv1.SubjectAccessReview{Status: c.status}, nil
+	return &authorizationv1.SubjectAccessReview{Status: c.status}, c.err
 }
 
 func TestIsAuthorized_EvaluationErrorsFailClosedForOrdinaryResources(t *testing.T) {
@@ -68,5 +73,36 @@ func TestIsAuthorized_EvaluationErrorsFailClosedForOrdinaryResources(t *testing.
 				assert.NotContains(t, err.Error(), "private-authorization-details")
 			})
 		}
+	}
+}
+
+func TestReviewAccessOmitsPrivateDetails(t *testing.T) {
+	for _, tc := range []struct {
+		code codes.Code
+		err  error
+	}{
+		{codes.PermissionDenied, nil},
+		{codes.Internal, errors.New("private-service-error")},
+		{codes.Unavailable, fmt.Errorf("private-service-details: %w", context.DeadlineExceeded)},
+		{codes.Unavailable, &net.DNSError{IsTimeout: true, Name: "private-host"}},
+	} {
+		t.Run(tc.code.String(), func(t *testing.T) {
+			manager := ResourceManager{subjectAccessReviewClient: authorizationStatusSAR{
+				status: authorizationv1.SubjectAccessReviewStatus{Reason: "private-review-reason"},
+				err:    tc.err,
+			}}
+			err := manager.reviewAccess(context.Background(), "caller", &authorizationv1.ResourceAttributes{
+				Verb: "get", Group: "pipelines.kubeflow.org", Resource: "runs", Name: "private-name", Namespace: "private-namespace",
+			})
+			require.Error(t, err)
+			reply := status.Convert(util.ToGRPCError(err))
+			require.Equal(t, tc.code, reply.Code())
+			assert.NotContains(t, reply.Message(), "private-")
+			for _, detail := range reply.Proto().GetDetails() {
+				assert.NotContains(t, string(detail.Value), "private-")
+			}
+			manager.subjectAccessReviewClient = authorizationStatusSAR{status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}
+			require.NoError(t, manager.reviewAccess(context.Background(), "caller", &authorizationv1.ResourceAttributes{Verb: "get", Resource: "runs"}))
+		})
 	}
 }

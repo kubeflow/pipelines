@@ -59,7 +59,9 @@ func (s *AuthServer) Authorize(ctx context.Context, request *api.AuthorizeReques
 		Subresource: "",
 		Name:        "",
 	}
-	err = s.resourceManager.IsAuthorized(ctx, resourceAttributes)
+	// A delegated decision may guard pod logs and other resources outside
+	// the set of shared pipeline objects.
+	err = s.resourceManager.IsAuthorizedWithoutSharedRead(ctx, resourceAttributes)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}

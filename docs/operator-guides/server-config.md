@@ -596,6 +596,15 @@ To return to defaults, remove the overrides and roll out the deployment. Before
 lowering `MAX_PIPELINE_SPEC_BYTES`, check stored pipelines accepted under the higher
 limit: object-store specifications may no longer be readable for subsequent execution. This
 setting does not add a new size check to the existing direct database-spec read path.
+### Pipeline lists in multi-user deployments
+
+Pass an explicit namespace to list private pipelines. When
+`REQUIRE_NAMESPACE_FOR_PIPELINES` is enabled, omitting the namespace returns
+`InvalidArgument`. Otherwise, an omitted namespace requests shared pipelines.
+Kubernetes-backed storage returns an empty page for that request because every
+pipeline belongs to a namespace. This also applies to the Python SDK's
+`get_pipeline_id(name)` lookup, which uses the list API.
+
 ## Recurring runs and custom service accounts
 
 See [Service accounts for recurring runs](scheduled-service-accounts.md) for

@@ -98,7 +98,7 @@ func (s *BaseJobServer) createJob(ctx context.Context, job *model.Job) (*model.J
 			Verb:      common.RbacResourceVerbCreate,
 			Name:      job.DisplayName,
 		}); err != nil {
-			return nil, util.Wrapf(err, "Failed to create a recurring run due to authorization error. Check if you have write permission to namespace %s", job.Namespace)
+			return nil, util.Wrap(err, "Failed to create a recurring run due to authorization error. Check if you have write permission to the requested namespace or experiment")
 		}
 	}
 	experimentID, namespace, err := s.resourceManager.GetValidExperimentNamespacePair(ctx, job.ExperimentId, job.Namespace)
@@ -117,7 +117,7 @@ func (s *BaseJobServer) createJob(ctx context.Context, job *model.Job) (*model.J
 		Name:      job.DisplayName,
 	}
 	if err := s.canAccessJob(ctx, "", resourceAttributes); err != nil {
-		return nil, util.Wrapf(err, "Failed to create a recurring run due to authorization error. Check if you have write permission to namespace %s", job.Namespace)
+		return nil, util.Wrap(err, "Failed to create a recurring run due to authorization error. Check if you have write permission to the requested namespace or experiment")
 	}
 	if err := resolvePipelineNameRef(ctx, s.resourceManager, &job.PipelineSpec, job.Namespace); err != nil {
 		return nil, util.Wrap(err, "Failed to create a recurring run due to an invalid pipeline reference")
@@ -154,7 +154,7 @@ func (s *BaseJobServer) listJobs(ctx context.Context, pageToken string, pageSize
 	}
 	err := s.canAccessJob(ctx, "", resourceAttributes)
 	if err != nil {
-		return nil, 0, "", util.Wrapf(err, "Failed to list recurring runs due to authorization error. Check if you have permission to access namespace %s", namespace)
+		return nil, 0, "", util.Wrap(err, "Failed to list recurring runs due to authorization error. Check if you have permission to access the requested namespace or experiment")
 	}
 
 	filterContext := &model.FilterContext{

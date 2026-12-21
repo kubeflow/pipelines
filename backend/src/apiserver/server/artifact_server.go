@@ -756,7 +756,7 @@ func (s *ArtifactServer) canAccessArtifacts(ctx context.Context, artifactID stri
 	resourceAttributes.Resource = common.RbacResourceTypeArtifacts
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrapf(err, "Failed to access resource. Check if you have access to namespace %s", resourceAttributes.Namespace)
+		return util.Wrap(err, "Failed to access resource. Check if you have access to the resource's namespace")
 	}
 	if runID, ok := auth.RequestedRunIDFromContext(ctx); ok {
 		if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
