@@ -60,6 +60,7 @@ const scopes = {
   },
   '../package-lock.json': {
     ...tooling,
+    semver: '>=5.7.3 <6 || >=6.3.2 <7 || >=7.8.6',
     storybook: '>=10.6.2 <11 || >=11.0.2 <12',
     zod: '>=4.6.6 <5',
   },
@@ -70,14 +71,27 @@ const scopes = {
   },
 };
 
+function installedCopies(packages, name) {
+  return Object.entries(packages).filter(
+    ([path, entry]) => path.endsWith(`node_modules/${name}`) || entry.name === name,
+  );
+}
+
+it('includes npm aliases alongside direct copies in the version check', () => {
+  const packages = {
+    'node_modules/semver': { version: '7.8.6' },
+    'node_modules/old-semver': { name: 'semver', version: '6.3.1' },
+  };
+  const copies = installedCopies(packages, 'semver');
+  expect(copies.map(([, entry]) => entry.version)).toContain('6.3.1');
+});
+
 for (const [file, requirements] of Object.entries(scopes)) {
   describe(file, () => {
     const lock = JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
     for (const [name, range] of Object.entries(requirements)) {
       it(`locks every ${name} copy to a qualified patched release`, () => {
-        const copies = Object.entries(lock.packages).filter(([path]) =>
-          path.endsWith(`node_modules/${name}`),
-        );
+        const copies = installedCopies(lock.packages, name);
         expect(copies.length).toBeGreaterThan(0);
         for (const [path, entry] of copies) {
           expect(satisfies(entry.version, range), `${path}@${entry.version}`).toBe(true);
