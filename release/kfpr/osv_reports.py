@@ -97,8 +97,9 @@ def unresolved(report: dict) -> list[dict]:
 
 def _fixed_versions(vulnerability, name, ecosystem, *, comparison_only):
     affected = _list(vulnerability.get('affected'), 'affected packages')
-    matched = False
-    other_alpine_release = False
+    scanned_channel = _ecosystem(ecosystem)
+    matched = []
+    other_alpine_releases = []
     fixed = set()
     support_channels = {}
     for entry in affected:
@@ -110,7 +111,6 @@ def _fixed_versions(vulnerability, name, ecosystem, *, comparison_only):
         )
         if _name(affected_name, ecosystem) != _name(name, ecosystem):
             continue
-        scanned_channel = _ecosystem(ecosystem)
         affected_channel = _ecosystem(affected_ecosystem)
         same_channel = affected_channel == scanned_channel
         # OSV indexes Pro advisories under the standard release as well:
@@ -130,12 +130,13 @@ def _fixed_versions(vulnerability, name, ecosystem, *, comparison_only):
             and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', scanned_channel)
             and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', affected_channel)
         )
-        if not same_channel and not pro_channel and not alpine_release:
-            continue
         if same_channel or pro_channel:
-            matched = True
-        else:
-            other_alpine_release = True
+            matched.append((entry, affected_channel))
+        elif alpine_release:
+            other_alpine_releases.append((entry, affected_channel))
+
+    # Only validate fallback ranges when the scanned release is missing.
+    for entry, affected_channel in matched or other_alpine_releases:
         entry_fixes = set()
         versions = _list(entry.get('versions', []), 'affected versions')
         for version in versions:
@@ -172,14 +173,14 @@ def _fixed_versions(vulnerability, name, ecosystem, *, comparison_only):
                     entry_fixes.add(value)
             if not introduced:
                 raise ValueError('OSV range is missing its introduction event')
-        if same_channel:
+        if affected_channel == scanned_channel:
             fixed.update(entry_fixes)
-        elif pro_channel:
+        elif matched:
             support_channels.setdefault(affected_channel, set()).update(
                 entry_fixes
             )
     if not matched:
-        if other_alpine_release:
+        if other_alpine_releases:
             # Unknown fixability is distinct from a validated empty fix list.
             return None, []
         raise ValueError(

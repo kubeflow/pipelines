@@ -508,6 +508,14 @@ runs:
       run: ./.github/resources/scripts/runner-telemetry.sh render /tmp/runner-telemetry.csv /tmp/kfp-runner-contention.tsv
       continue-on-error: true
 
+    - name: Diagnose Kind control plane after API test failure
+      if: ${{ !cancelled() && inputs.test_directory == './backend/test/v2/api' && steps.run-tests.outcome == 'failure' }}
+      shell: bash
+      continue-on-error: true
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+      run: bash .github/resources/scripts/diagnose-api-control-plane.sh
+
     - name: Collect Pod logs in case of Test Failures
       id: collect-logs
       shell: bash

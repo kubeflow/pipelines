@@ -14,4 +14,4 @@ else
   echo "No $images directory"
 fi
 timeout -k 2 10 kubectl --request-timeout=8s get nodes || true
-timeout -k 2 10 kubectl --request-timeout=8s get pods -n "$NAMESPACE" || true
+timeout -k 2 10 kubectl --request-timeout=8s get pods -n "${NAMESPACE:-kubeflow}" || true

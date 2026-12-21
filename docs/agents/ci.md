@@ -168,16 +168,28 @@ behavior. Each minute and at exit, check the attempt's received bytes, average
 bytes per second and seconds since progress. The timer starts before the first
 response and also covers extraction after the last byte.
 
-Pipeline E2E jobs (including both nested runners) and API Server tests cap
-the full Deploy KFP step at 45 minutes, including image preparation and
+Pipeline E2E jobs (including both nested runners) and the API Server, SDK client
+and webhook tests cap the full deployment step at 45 minutes, including image preparation and
 installation retries. Even an active download must fit within this budget.
 The limit leaves the test steps' time budgets unchanged.
 
-If API deployment fails or times out, the next step spends up to one minute
+If an API Server, SDK client or webhook deployment fails or times out, the next step spends up to one minute
 reporting disk usage, extracted image size, and Kubernetes node and pod status.
 Compare these with the last download progress line to distinguish a slow
 transfer from a cluster startup failure. Cancelling the workflow skips
 these diagnostics.
+
+When an API test fails, `diagnose-api-control-plane.sh` uses Docker to query
+the Kind control plane even if kubectl is unavailable. Correlate the timestamps
+of etcd and API server warnings with the failed request and runner telemetry.
+WAL fsync and backend commit histograms cover the lifetime of the etcd process.
+Disk usage and I/O pressure are snapshots at collection time. Neither alone
+proves contention at the time of the failure. Each probe has a five-second
+timeout. Probe the two newest container attempts, including stopped containers.
+Only etcd's JSON message and error fields contribute to its warning categories.
+A slow apply request can be a read, so it is reported separately from a slow
+disk sync. Only timestamps and fixed categories are printed from the logs.
+The script never retries a write or changes the test result.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
@@ -749,7 +761,9 @@ Linux AMD64 scan jobs use the checkout's release OSV tooling and retain raw JSON
 SARIF, immutable image identities and advisory-alias comparisons. If an Alpine
 advisory lists the same package only for other numbered Alpine releases, the
 comparison keeps the advisory, warns once per package, advisory and scanned
-release on each side, and treats fixability as unknown. Check the raw report
+release on each side, and records these cases in
+`comparison.json` under `comparison.unknown_fixability`. When the scanned
+release is present, only its ranges count. Check the raw report
 for the missing release before drawing conclusions about available fixes.
 Release qualification independently rejects this incomplete evidence. A green
 comparison provides no release exemption.

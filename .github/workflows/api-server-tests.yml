@@ -146,7 +146,7 @@ jobs:
           image_registry: kind-registry:5000
 
       - name: Diagnose failed API deployment
-        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
         timeout-minutes: 1
         run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
@@ -243,7 +243,7 @@ jobs:
           image_registry: kind-registry:5000
 
       - name: Diagnose failed API deployment
-        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
         timeout-minutes: 1
         run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
@@ -380,7 +380,7 @@ jobs:
           image_registry: kind-registry:5000
 
       - name: Diagnose failed API deployment
-        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
         timeout-minutes: 1
         run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
@@ -473,7 +473,7 @@ jobs:
           image_registry: kind-registry:5000
 
       - name: Diagnose failed API deployment
-        if: ${{ !cancelled() && (steps.deploy.outcome == 'failure' || steps.deploy.outcome == 'cancelled') }}
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
         timeout-minutes: 1
         run: bash .github/resources/scripts/diagnose-api-deploy.sh
 

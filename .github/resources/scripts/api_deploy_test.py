@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,13 +12,23 @@ import yaml
 from artifact_workflow_test_support import evaluate
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = ROOT / '.github/workflows/api-server-tests.yml'
+WORKFLOWS = ROOT / '.github/workflows'
 DIAGNOSTICS = '.github/resources/scripts/diagnose-api-deploy.sh'
 
 
 class ApiDeployTest(unittest.TestCase):
     def test_bound_deployment_and_diagnose_before_tests(self) -> None:
-        jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+        for workflow in (
+            'api-server-tests.yml',
+            'kfp-sdk-client-tests.yml',
+            'kfp-webhooks.yml',
+        ):
+            with self.subTest(workflow=workflow):
+                self.assert_deploy_steps(
+                    yaml.safe_load((WORKFLOWS / workflow).read_text())['jobs']
+                )
+
+    def assert_deploy_steps(self, jobs: dict) -> None:
         deploys = [
             (steps, i)
             for job in jobs.values()
@@ -36,7 +47,8 @@ class ApiDeployTest(unittest.TestCase):
                 ('success', False, False),
                 ('skipped', False, False),
                 ('failure', False, True),
-                ('cancelled', False, True),
+                ('cancelled', False, False),
+                ('failure', True, False),
                 ('cancelled', True, False),
             ]:
                 self.assertEqual(
@@ -48,6 +60,7 @@ class ApiDeployTest(unittest.TestCase):
                     expected,
                 )
 
+    @unittest.skipUnless(shutil.which('timeout'), 'requires GNU timeout')
     def test_missing_images_and_unreachable_cluster_are_best_effort(
         self,
     ) -> None:
@@ -62,11 +75,11 @@ class ApiDeployTest(unittest.TestCase):
                     os.environ,
                     PATH=f'{directory}:{os.environ["PATH"]}',
                     GITHUB_RUN_ID='123',
-                    NAMESPACE='kubeflow',
+                    NAMESPACE='',
                 ),
                 text=True,
             )
             self.assertIn('images_123', output)
             self.assertIn('get nodes', output)
-            self.assertIn('get pods', output)
+            self.assertIn('get pods -n kubeflow', output)
             self.assertNotIn('describe', output)
