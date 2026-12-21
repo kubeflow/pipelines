@@ -14,11 +14,6 @@ Starting with 3.0, the GCP and development overlays no longer install the GCP
 inverse-proxy agent. See [replacement access and cleanup guidance](gcp-inverse-proxy-removal.md)
 if you use that integration. Existing 2.x releases are unchanged.
 
-KFP 3.0 also retires the legacy Application controller and stops installing the
-shared Application CRD. Before upgrading, follow the
-[retirement guide](application-controller-retirement.md) to preserve existing
-shared CRDs against pruning. Existing 2.x releases are unchanged.
-
 > **Note:** Replace `2.17.0` with the Kubeflow Pipelines release you want to
 > install. See the [releases page](https://github.com/kubeflow/pipelines/releases)
 > for available versions.
@@ -29,6 +24,15 @@ Existing installations must upgrade through **2.18** before moving to 3.0 or the
 Complete the [2.18 upgrade and verification steps](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/upgrade-2.18.md),
 including recurring-run adoption where applicable and the UI shared signing-key
 rollout. Do not apply manifests from `main` directly to an older installation.
+
+> **Warning:** KFP 3.0 stops installing the legacy Application controller and CRD.
+> Before upgrading, pause reconciliation and protect the shared
+> `applications.app.k8s.io` CRD from pruning. Deleting it removes Applications
+> across all namespaces. If the legacy controller manages only your KFP installation,
+> stop it and delete only the verified KFP Application with `--cascade=orphan`
+> to preserve its workloads. Verify the workloads before removing the old controller
+> resources and resuming reconciliation. Applying the new manifests alone leaves
+> the old controller running.
 
 Before upgrading a multi-user installation, verify the
 [3.0 recurring-run prerequisite](upgrade-3.0-schedules.md) on 2.18. This check
