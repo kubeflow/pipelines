@@ -99,6 +99,43 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertNotIn('secrets', self.caller)
         self.assertNotIn('concurrency', self.caller)
 
+    def test_checkout_defaults_only_for_matching_merged_revision(self):
+        step = self.job['steps'][0]
+        self.assertTrue(step['uses'].startswith('actions/checkout@'))
+        checkout = step['with']
+        self.assertEqual(set(checkout), {'ref', 'persist-credentials'})
+        self.assertEqual(checkout['persist-credentials'], 'false')
+
+        def checkout_ref(event, action='', merged=False, sha='trusted'):
+            return render(
+                checkout['ref'],
+                {
+                    'github': {
+                        'event_name': event,
+                        'sha': sha,
+                        'workflow_sha': 'trusted',
+                        'event': {
+                            'action': action,
+                            'pull_request': {
+                                'merged': merged,
+                                'head': {'sha': 'fork'},
+                                'merge_commit_sha': sha,
+                            },
+                        },
+                    }
+                },
+            )
+
+        target = 'pull_request_target'
+        self.assertEqual(checkout_ref(target, 'closed', True), '')
+        self.assertEqual(
+            checkout_ref(target, 'closed', True, 'other'), 'trusted'
+        )
+        self.assertEqual(checkout_ref(target, 'closed'), 'trusted')
+        self.assertEqual(checkout_ref(target, 'opened'), 'trusted')
+        self.assertEqual(checkout_ref('schedule'), 'trusted')
+        self.assertEqual(checkout_ref('workflow_run', 'completed'), 'trusted')
+
     def test_default_branch_activation_retains_trusted_policy_guard(self):
         policy = json.loads(
             (ROOT / '.github/merge-queue-policy.json').read_text()
@@ -111,8 +148,6 @@ class AdmissionWorkflowTest(unittest.TestCase):
             },
         )
         steps = self.job['steps']
-        self.assertEqual(steps[0]['with']['ref'], '${{ github.workflow_sha }}')
-        self.assertEqual(steps[0]['with']['persist-credentials'], 'false')
         self.assertEqual(steps[1]['id'], 'policy')
         for step in steps[2:]:
             self.assertEqual(
