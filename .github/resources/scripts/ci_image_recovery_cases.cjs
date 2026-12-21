@@ -461,3 +461,38 @@ test('fail-fast cancellation permits recovery only alongside a verified image fa
     }
   }
 });
+
+test('upgrade image download recovers verified artifact loss only', async () => {
+  for (const [workflow, extraFailure, annotated, expected] of [
+    ['upgrade-test.yml', false, true, true],
+    ['upgrade-test.yml', false, false, false],
+    ['upgrade-test.yml', true, true, false],
+    ['e2e-test.yml', false, true, false],
+  ]) {
+    const f = fixture();
+    f.runs.pop();
+    f.runs[1].path = prefix + workflow;
+    const job = f.jobs.get(20)[0];
+    job.steps = [{ name: 'Download and verify the target images', conclusion: 'failure' }];
+    if (extraFailure) job.steps.push({ name: 'Run tests', conclusion: 'failure' });
+    if (!annotated) {
+      f.annotations.set(job.id, []);
+    } else {
+      const signal = f.annotations.get(job.id)[0];
+      const data = JSON.parse(signal.message);
+      data.artifact_name = 'runtime-base-images-attempt-1';
+      signal.message = JSON.stringify(data);
+    }
+    await f.go();
+    if (!expected) {
+      assert.deepEqual(f.mutations, []);
+      continue;
+    }
+    const reruns = () => f.mutations.filter(([action]) => action === 'post').map(([, id]) => id);
+    assert.deepEqual(reruns(), [10]);
+    f.rebuilt();
+    await f.go();
+    await f.go();
+    assert.deepEqual(reruns(), [10, 20]);
+  }
+});
