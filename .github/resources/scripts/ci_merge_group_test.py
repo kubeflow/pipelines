@@ -1288,6 +1288,60 @@ class MergeGroupTest(unittest.TestCase):
         self.assertNotIn('error', result)
         self.assertEqual(result['writes'][-1]['state'], 'success', result)
 
+    def test_late_completion_preserves_merged_status(self):
+        from merge_queue_admission_test import entry, pr, queue
+
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for event in ('merge_group', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                run = good_run(event=event)
+                options = dict(
+                    enabledBranches=['master'], event=run, runs=[run]
+                )
+                first = reconcile(queues=[active], queuePRs=[pr()], **options)
+                self.assertNotIn('error', first)
+                green = first['writes'][-1]
+                self.assertEqual(green['state'], 'success')
+                # A sibling completion starts reconciliation after GitHub
+                # merges the exact SHA and deletes the temporary queue ref.
+                late = reconcile(
+                    priorStatus={
+                        'state': 'SUCCESS',
+                        'context': 'ci-passed',
+                        'description': green['description'],
+                        'targetUrl': green['target_url'],
+                        'creator': {
+                            '__typename': 'Bot',
+                            'login': 'github-actions',
+                        },
+                    },
+                    refs={'heads/' + BRANCH: [None]},
+                    queues=[queue([])],
+                    **options,
+                )
+                self.assertNotIn('error', late)
+                self.assertEqual(late['writes'], [])
+
+    def test_missing_ref_requires_confirmed_candidate_removal(self):
+        from merge_queue_admission_test import entry, queue
+
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for snapshot, refs in [
+            (active, [None]),
+            (queue([], totalCount=1), [None]),
+            (queue([]), [None, HEAD]),
+        ]:
+            with self.subTest(snapshot=snapshot, refs=refs):
+                result = reconcile(
+                    enabledBranches=['master'],
+                    refs={'heads/' + BRANCH: refs},
+                    queues=[snapshot],
+                )
+                self.assertEqual(result.get('error'), 'Ref not found')
+                self.assertEqual(
+                    [w['state'] for w in result['writes']], ['failure']
+                )
+
     def test_master_policy_change_blocks_or_revokes_success(self):
         for values in [[BASE, REBUILT], [BASE, BASE, REBUILT]]:
             with self.subTest(values=values):

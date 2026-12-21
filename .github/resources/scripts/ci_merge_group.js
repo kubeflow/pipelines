@@ -204,7 +204,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       }
       return head;
     } catch (error) {
-      if (requestedGroup && error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
+      if (error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
       throw error;
     }
   };
@@ -355,7 +355,9 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       }
       return;
     }
-    if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
+    // A sibling workflow_run can arrive after a successful verdict has
+    // merged the SHA and GitHub has removed its temporary queue ref.
+    if (await obsoleteCandidate(github, context, group, error)) {
       core.info(`Skipping obsolete queue verdict for ${group.head}.`);
       return;
     }
