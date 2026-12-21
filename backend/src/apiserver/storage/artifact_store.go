@@ -999,6 +999,16 @@ func (s *ArtifactStore) CreateArtifactsWithTasks(
 	return createdArtifacts, createdArtifactTasks, nil
 }
 
+func matchesLegacyArtifact(artifact, candidate *model.Artifact, identityKey string) bool {
+	// GetArtifactsByURI already matched the namespace and URI. Check the
+	// remaining scalar fields before serializing the candidate's metadata.
+	if candidate.Type != artifact.Type || candidate.Name != artifact.Name || candidate.Description != artifact.Description {
+		return false
+	}
+	candidateKey, err := computeArtifactIdentityKey(candidate)
+	return err == nil && candidateKey == identityKey
+}
+
 // FindOrCreateArtifactWithTask reuses an artifact that matches the stable reuse identity
 // or creates one. IdentityKey uniqueness makes concurrent reimport=false creates share one
 // row while unconditional creates leave IdentityKey NULL and may intentionally duplicate.
@@ -1033,8 +1043,7 @@ func (s *ArtifactStore) FindOrCreateArtifactWithTask(artifact *model.Artifact, a
 			return nil, nil, err
 		}
 		for _, candidate := range candidates {
-			candidateKey, keyErr := computeArtifactIdentityKey(candidate)
-			if keyErr == nil && candidateKey == identityKey {
+			if matchesLegacyArtifact(artifact, candidate, identityKey) {
 				return s.linkExistingArtifact(candidate, artifactTask)
 			}
 		}

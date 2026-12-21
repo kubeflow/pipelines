@@ -2207,3 +2207,27 @@ func TestFindOrCreateArtifactWithTask_ReusesLegacyRowWithoutRepeatedMarshaling(t
 	require.Equal(t, legacy.UUID, link.ArtifactID)
 	require.Equal(t, 1, int(calls), "request metadata should be serialized once for the identity")
 }
+
+func TestLegacyArtifactSkipsUnrelatedMetadata(t *testing.T) {
+	artifact := model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"),
+		Type: model.ArtifactType(apiv2.Artifact_Model), Metadata: model.JSONData{"version": "requested"},
+	}
+	key, err := computeArtifactIdentityKey(&artifact)
+	require.NoError(t, err)
+
+	var calls artifactMetadataCounter
+	candidate := artifact
+	candidate.Metadata = model.JSONData{"version": &calls}
+	otherType, otherName, otherDescription := candidate, candidate, candidate
+	otherType.Type = model.ArtifactType(apiv2.Artifact_Artifact)
+	otherName.Name = "other"
+	otherDescription.Description = "other"
+
+	for _, unrelated := range []*model.Artifact{&otherType, &otherName, &otherDescription} {
+		require.False(t, matchesLegacyArtifact(&artifact, unrelated, key))
+	}
+	require.Zero(t, int(calls), "unrelated metadata should not be serialized")
+	require.True(t, matchesLegacyArtifact(&artifact, &candidate, key))
+	require.Equal(t, 1, int(calls))
+}
