@@ -104,7 +104,7 @@ class ModuleBoundaryTest(unittest.TestCase):
                 self.assertNotIn('subprocess', vars(module))
 
     def test_workflow_modules_import_without_cli_dependencies(self):
-        blocked = ('typer', 'click', 'rich', 'build')
+        blocked = ('typer', 'click', 'rich', 'build', 'packaging')
         for module_name in WORKFLOW_MODULES:
             with self.subTest(module=module_name):
                 result = run_python(

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import downstream, qualification, rtd
+from . import qualification, rtd
 from .changelog import SDK_TEMPLATE_HEADINGS, sync_entry
 from .commands import (
     image_workflow_command,
@@ -168,6 +168,15 @@ def _run_reviewed_commit(
     context.runner.run(command, cwd=cwd)
 
 
+def _check_sdk_compatibility(
+    context: ReleaseContext, *, publishing: bool
+) -> None:
+    # Promotion workflows import steps with only PyYAML installed.
+    from .downstream import check_sdk
+
+    check_sdk(context, publishing=publishing)
+
+
 def step_preflight(context: ReleaseContext) -> None:
     """Verify required tools and GitHub authentication.
 
@@ -197,7 +206,7 @@ def step_preflight(context: ReleaseContext) -> None:
     ).strip():
         raise RuntimeError('git working tree is dirty')
     if context.include_sdk:
-        downstream.check_sdk(context, publishing=False)
+        _check_sdk_compatibility(context, publishing=False)
 
 
 def step_prepare_release_branch(context: ReleaseContext) -> None:
@@ -1428,7 +1437,7 @@ def _update_sdk_version_files(
 def _prepare_sdk_publication(context: ReleaseContext) -> None:
     # All three steps can run directly or resume from a checkpoint.
     qualification.require_qualification(context)
-    downstream.check_sdk(context, publishing=True)
+    _check_sdk_compatibility(context, publishing=True)
     _ensure_release_tag(context, context.metadata.sdk_tag)
 
 
