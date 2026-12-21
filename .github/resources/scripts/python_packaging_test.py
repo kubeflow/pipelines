@@ -44,6 +44,15 @@ PACKAGE_PATHS = {
 
 
 class PythonPackagingTest(unittest.TestCase):
+    def test_soupsieve_is_patched_across_all_python_markers(self) -> None:
+        lock = tomllib.loads((ROOT / 'uv.lock').read_text())
+        for package in lock['package']:
+            if package['name'] == 'soupsieve':
+                with self.subTest(version=package['version']):
+                    self.assertGreaterEqual(
+                        int(package['version'].split('.')[0]), 4
+                    )
+
     def test_gcpc_and_protobuf_supported_dependency_graph(self) -> None:
         workspace = tomllib.loads((ROOT / 'pyproject.toml').read_text())
         sdk = tomllib.loads((ROOT / 'sdk/python/pyproject.toml').read_text())
