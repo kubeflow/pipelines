@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIListPipelinesResponse api list pipelines response
+// APIListPipelinesResponse API list pipelines response
 //
 // swagger:model apiListPipelinesResponse
 type APIListPipelinesResponse struct {
@@ -28,7 +29,7 @@ type APIListPipelinesResponse struct {
 	TotalSize int32 `json:"total_size,omitempty"`
 }
 
-// Validate validates this api list pipelines response
+// Validate validates this API list pipelines response
 func (m *APIListPipelinesResponse) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -48,8 +49,8 @@ func (m *APIListPipelinesResponse) validatePipelines(formats strfmt.Registry) er
 	}
 
 	for i := 0; i < len(m.Pipelines); i++ {
-		if typeutils.IsZero(m.Pipelines[i]) { // not required
-			continue
+		if m.Pipelines[i] == nil {
+			return validate.Required("pipelines"+"."+strconv.Itoa(i), "body", m.Pipelines[i])
 		}
 
 		if m.Pipelines[i] != nil {
@@ -72,7 +73,7 @@ func (m *APIListPipelinesResponse) validatePipelines(formats strfmt.Registry) er
 	return nil
 }
 
-// ContextValidate validate this api list pipelines response based on the context it is used
+// ContextValidate validate this API list pipelines response based on the context it is used
 func (m *APIListPipelinesResponse) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -93,7 +94,7 @@ func (m *APIListPipelinesResponse) contextValidatePipelines(ctx context.Context,
 		if m.Pipelines[i] != nil {
 
 			if typeutils.IsZero(m.Pipelines[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Pipelines[i].ContextValidate(ctx, formats); err != nil {

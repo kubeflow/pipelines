@@ -30,7 +30,7 @@ type APICronSchedule struct {
 	StartTime strfmt.DateTime `json:"start_time,omitempty"`
 }
 
-// Validate validates this api cron schedule
+// Validate validates this API cron schedule
 func (m *APICronSchedule) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -72,7 +72,7 @@ func (m *APICronSchedule) validateStartTime(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api cron schedule based on context it is used
+// ContextValidate validates this API cron schedule based on context it is used
 func (m *APICronSchedule) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

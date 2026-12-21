@@ -9,7 +9,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// V2beta1URL v2beta1 Url
+// V2beta1URL v2beta1 URL
 //
 // swagger:model v2beta1Url
 type V2beta1URL struct {
@@ -18,12 +18,12 @@ type V2beta1URL struct {
 	PipelineURL string `json:"pipeline_url,omitempty"`
 }
 
-// Validate validates this v2beta1 Url
+// Validate validates this v2beta1 URL
 func (m *V2beta1URL) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this v2beta1 Url based on context it is used
+// ContextValidate validates this v2beta1 URL based on context it is used
 func (m *V2beta1URL) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

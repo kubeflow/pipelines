@@ -24,7 +24,7 @@ type APITrigger struct {
 	PeriodicSchedule *APIPeriodicSchedule `json:"periodic_schedule,omitempty"`
 }
 
-// Validate validates this api trigger
+// Validate validates this API trigger
 func (m *APITrigger) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -88,7 +88,7 @@ func (m *APITrigger) validatePeriodicSchedule(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api trigger based on the context it is used
+// ContextValidate validate this API trigger based on the context it is used
 func (m *APITrigger) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

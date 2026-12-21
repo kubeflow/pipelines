@@ -130,7 +130,7 @@ func (o *ExperimentServiceUnarchiveExperimentParams) WithExperimentID(experiment
 	return o
 }
 
-// SetExperimentID adds the experimentId to the experiment service unarchive experiment params.
+// SetExperimentID adds the experimentID to the experiment service unarchive experiment params.
 func (o *ExperimentServiceUnarchiveExperimentParams) SetExperimentID(experimentID string) {
 	o.ExperimentID = experimentID
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/go-openapi/swag/typeutils"
 )
 
-// APIRunDetail api run detail
+// APIRunDetail API run detail
 //
 // swagger:model apiRunDetail
 type APIRunDetail struct {
@@ -24,7 +24,7 @@ type APIRunDetail struct {
 	Run *APIRun `json:"run,omitempty"`
 }
 
-// Validate validates this api run detail
+// Validate validates this API run detail
 func (m *APIRunDetail) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -88,7 +88,7 @@ func (m *APIRunDetail) validateRun(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api run detail based on the context it is used
+// ContextValidate validate this API run detail based on the context it is used
 func (m *APIRunDetail) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

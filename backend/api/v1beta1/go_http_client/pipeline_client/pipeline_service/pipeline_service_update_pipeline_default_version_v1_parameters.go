@@ -135,7 +135,7 @@ func (o *PipelineServiceUpdatePipelineDefaultVersionV1Params) WithPipelineID(pip
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service update pipeline default version v1 params.
+// SetPipelineID adds the pipelineID to the pipeline service update pipeline default version v1 params.
 func (o *PipelineServiceUpdatePipelineDefaultVersionV1Params) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }
@@ -146,7 +146,7 @@ func (o *PipelineServiceUpdatePipelineDefaultVersionV1Params) WithVersionID(vers
 	return o
 }
 
-// SetVersionID adds the versionId to the pipeline service update pipeline default version v1 params.
+// SetVersionID adds the versionID to the pipeline service update pipeline default version v1 params.
 func (o *PipelineServiceUpdatePipelineDefaultVersionV1Params) SetVersionID(versionID string) {
 	o.VersionID = versionID
 }

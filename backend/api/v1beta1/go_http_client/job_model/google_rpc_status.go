@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// GoogleRPCStatus google Rpc status
+// GoogleRPCStatus google RPC status
 //
 // swagger:model googleRpcStatus
 type GoogleRPCStatus struct {
@@ -28,7 +29,7 @@ type GoogleRPCStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Validate validates this google Rpc status
+// Validate validates this google RPC status
 func (m *GoogleRPCStatus) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -48,8 +49,8 @@ func (m *GoogleRPCStatus) validateDetails(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Details); i++ {
-		if typeutils.IsZero(m.Details[i]) { // not required
-			continue
+		if m.Details[i] == nil {
+			return validate.Required("details"+"."+strconv.Itoa(i), "body", m.Details[i])
 		}
 
 		if m.Details[i] != nil {
@@ -72,7 +73,7 @@ func (m *GoogleRPCStatus) validateDetails(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this google Rpc status based on the context it is used
+// ContextValidate validate this google RPC status based on the context it is used
 func (m *GoogleRPCStatus) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -93,7 +94,7 @@ func (m *GoogleRPCStatus) contextValidateDetails(ctx context.Context, formats st
 		if m.Details[i] != nil {
 
 			if typeutils.IsZero(m.Details[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Details[i].ContextValidate(ctx, formats); err != nil {

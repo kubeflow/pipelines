@@ -11,7 +11,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIResourceType api resource type
+// APIResourceType API resource type
 //
 // swagger:model apiResourceType
 type APIResourceType string
@@ -66,7 +66,7 @@ func (m APIResourceType) validateAPIResourceTypeEnum(path, location string, valu
 	return nil
 }
 
-// Validate validates this api resource type
+// Validate validates this API resource type
 func (m APIResourceType) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -81,7 +81,7 @@ func (m APIResourceType) Validate(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api resource type based on context it is used
+// ContextValidate validates this API resource type based on context it is used
 func (m APIResourceType) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

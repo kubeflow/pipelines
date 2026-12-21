@@ -11,7 +11,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIRelationship api relationship
+// APIRelationship API relationship
 //
 // swagger:model apiRelationship
 type APIRelationship string
@@ -57,7 +57,7 @@ func (m APIRelationship) validateAPIRelationshipEnum(path, location string, valu
 	return nil
 }
 
-// Validate validates this api relationship
+// Validate validates this API relationship
 func (m APIRelationship) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -72,7 +72,7 @@ func (m APIRelationship) Validate(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api relationship based on context it is used
+// ContextValidate validates this API relationship based on context it is used
 func (m APIRelationship) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }

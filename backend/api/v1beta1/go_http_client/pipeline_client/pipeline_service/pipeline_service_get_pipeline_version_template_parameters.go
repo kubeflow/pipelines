@@ -130,7 +130,7 @@ func (o *PipelineServiceGetPipelineVersionTemplateParams) WithVersionID(versionI
 	return o
 }
 
-// SetVersionID adds the versionId to the pipeline service get pipeline version template params.
+// SetVersionID adds the versionID to the pipeline service get pipeline version template params.
 func (o *PipelineServiceGetPipelineVersionTemplateParams) SetVersionID(versionID string) {
 	o.VersionID = versionID
 }

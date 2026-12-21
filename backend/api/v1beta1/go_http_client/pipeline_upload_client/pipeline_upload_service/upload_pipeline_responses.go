@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v1beta1/go_http_client/pipeline_upload_model"
 )
 
@@ -46,37 +47,37 @@ func NewUploadPipelineOK() *UploadPipelineOK {
 
 // UploadPipelineOK describes a response with status code 200, with default header values.
 //
-// UploadPipelineOK upload pipeline o k
+// UploadPipelineOK upload pipeline OK
 type UploadPipelineOK struct {
 	Payload *pipeline_upload_model.APIPipeline
 }
 
-// IsSuccess returns true when this upload pipeline o k response has a 2xx status code
+// IsSuccess returns true when this upload pipeline OK response has a 2xx status code
 func (o *UploadPipelineOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this upload pipeline o k response has a 3xx status code
+// IsRedirect returns true when this upload pipeline OK response has a 3xx status code
 func (o *UploadPipelineOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this upload pipeline o k response has a 4xx status code
+// IsClientError returns true when this upload pipeline OK response has a 4xx status code
 func (o *UploadPipelineOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this upload pipeline o k response has a 5xx status code
+// IsServerError returns true when this upload pipeline OK response has a 5xx status code
 func (o *UploadPipelineOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this upload pipeline o k response a status code equal to that given
+// IsCode returns true when this upload pipeline OK response a status code equal to that given
 func (o *UploadPipelineOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the upload pipeline o k response
+// Code gets the status code for the upload pipeline OK response
 func (o *UploadPipelineOK) Code() int {
 	return 200
 }

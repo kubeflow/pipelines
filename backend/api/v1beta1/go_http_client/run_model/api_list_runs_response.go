@@ -11,9 +11,10 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
+	"github.com/go-openapi/validate"
 )
 
-// APIListRunsResponse api list runs response
+// APIListRunsResponse API list runs response
 //
 // swagger:model apiListRunsResponse
 type APIListRunsResponse struct {
@@ -28,7 +29,7 @@ type APIListRunsResponse struct {
 	TotalSize int32 `json:"total_size,omitempty"`
 }
 
-// Validate validates this api list runs response
+// Validate validates this API list runs response
 func (m *APIListRunsResponse) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -48,8 +49,8 @@ func (m *APIListRunsResponse) validateRuns(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Runs); i++ {
-		if typeutils.IsZero(m.Runs[i]) { // not required
-			continue
+		if m.Runs[i] == nil {
+			return validate.Required("runs"+"."+strconv.Itoa(i), "body", m.Runs[i])
 		}
 
 		if m.Runs[i] != nil {
@@ -72,7 +73,7 @@ func (m *APIListRunsResponse) validateRuns(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api list runs response based on the context it is used
+// ContextValidate validate this API list runs response based on the context it is used
 func (m *APIListRunsResponse) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -93,7 +94,7 @@ func (m *APIListRunsResponse) contextValidateRuns(ctx context.Context, formats s
 		if m.Runs[i] != nil {
 
 			if typeutils.IsZero(m.Runs[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Runs[i].ContextValidate(ctx, formats); err != nil {

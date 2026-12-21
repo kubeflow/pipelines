@@ -14,7 +14,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIRun api run
+// APIRun API run
 //
 // swagger:model apiRun
 type APIRun struct {
@@ -73,7 +73,7 @@ type APIRun struct {
 	StorageState *APIRunStorageState `json:"storage_state,omitempty"`
 }
 
-// Validate validates this api run
+// Validate validates this API run
 func (m *APIRun) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -141,8 +141,8 @@ func (m *APIRun) validateMetrics(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Metrics); i++ {
-		if typeutils.IsZero(m.Metrics[i]) { // not required
-			continue
+		if m.Metrics[i] == nil {
+			return validate.Required("metrics"+"."+strconv.Itoa(i), "body", m.Metrics[i])
 		}
 
 		if m.Metrics[i] != nil {
@@ -194,8 +194,8 @@ func (m *APIRun) validateResourceReferences(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.ResourceReferences); i++ {
-		if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-			continue
+		if m.ResourceReferences[i] == nil {
+			return validate.Required("resource_references"+"."+strconv.Itoa(i), "body", m.ResourceReferences[i])
 		}
 
 		if m.ResourceReferences[i] != nil {
@@ -253,7 +253,7 @@ func (m *APIRun) validateStorageState(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api run based on the context it is used
+// ContextValidate validate this API run based on the context it is used
 func (m *APIRun) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -286,7 +286,7 @@ func (m *APIRun) contextValidateMetrics(ctx context.Context, formats strfmt.Regi
 		if m.Metrics[i] != nil {
 
 			if typeutils.IsZero(m.Metrics[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Metrics[i].ContextValidate(ctx, formats); err != nil {
@@ -340,7 +340,7 @@ func (m *APIRun) contextValidateResourceReferences(ctx context.Context, formats 
 		if m.ResourceReferences[i] != nil {
 
 			if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.ResourceReferences[i].ContextValidate(ctx, formats); err != nil {

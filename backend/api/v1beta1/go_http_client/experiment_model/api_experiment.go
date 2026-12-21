@@ -14,7 +14,7 @@ import (
 	"github.com/go-openapi/validate"
 )
 
-// APIExperiment api experiment
+// APIExperiment API experiment
 //
 // swagger:model apiExperiment
 type APIExperiment struct {
@@ -40,7 +40,7 @@ type APIExperiment struct {
 	StorageState *APIExperimentStorageState `json:"storage_state,omitempty"`
 }
 
-// Validate validates this api experiment
+// Validate validates this API experiment
 func (m *APIExperiment) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -80,8 +80,8 @@ func (m *APIExperiment) validateResourceReferences(formats strfmt.Registry) erro
 	}
 
 	for i := 0; i < len(m.ResourceReferences); i++ {
-		if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-			continue
+		if m.ResourceReferences[i] == nil {
+			return validate.Required("resource_references"+"."+strconv.Itoa(i), "body", m.ResourceReferences[i])
 		}
 
 		if m.ResourceReferences[i] != nil {
@@ -127,7 +127,7 @@ func (m *APIExperiment) validateStorageState(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api experiment based on the context it is used
+// ContextValidate validate this API experiment based on the context it is used
 func (m *APIExperiment) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
@@ -152,7 +152,7 @@ func (m *APIExperiment) contextValidateResourceReferences(ctx context.Context, f
 		if m.ResourceReferences[i] != nil {
 
 			if typeutils.IsZero(m.ResourceReferences[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.ResourceReferences[i].ContextValidate(ctx, formats); err != nil {

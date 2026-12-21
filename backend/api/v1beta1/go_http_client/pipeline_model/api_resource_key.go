@@ -12,7 +12,7 @@ import (
 	"github.com/go-openapi/swag/typeutils"
 )
 
-// APIResourceKey api resource key
+// APIResourceKey API resource key
 //
 // swagger:model apiResourceKey
 type APIResourceKey struct {
@@ -24,7 +24,7 @@ type APIResourceKey struct {
 	Type *APIResourceType `json:"type,omitempty"`
 }
 
-// Validate validates this api resource key
+// Validate validates this API resource key
 func (m *APIResourceKey) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -61,7 +61,7 @@ func (m *APIResourceKey) validateType(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this api resource key based on the context it is used
+// ContextValidate validate this API resource key based on the context it is used
 func (m *APIResourceKey) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

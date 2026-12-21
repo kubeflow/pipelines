@@ -55,64 +55,64 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// RunServiceArchiveRunV1 archives a run.
+	// RunServiceArchiveRunV1 archives a run dot.
 	RunServiceArchiveRunV1(params *RunServiceArchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunV1OK, error)
 
-	// RunServiceArchiveRunV1Context archives a run.
+	// RunServiceArchiveRunV1Context archives a run dot.
 	RunServiceArchiveRunV1Context(ctx context.Context, params *RunServiceArchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunV1OK, error)
 
-	// RunServiceCreateRunV1 creates a new run.
+	// RunServiceCreateRunV1 creates a new run dot.
 	RunServiceCreateRunV1(params *RunServiceCreateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunV1OK, error)
 
-	// RunServiceCreateRunV1Context creates a new run.
+	// RunServiceCreateRunV1Context creates a new run dot.
 	RunServiceCreateRunV1Context(ctx context.Context, params *RunServiceCreateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunV1OK, error)
 
-	// RunServiceDeleteRunV1 deletes a run.
+	// RunServiceDeleteRunV1 deletes a run dot.
 	RunServiceDeleteRunV1(params *RunServiceDeleteRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunV1OK, error)
 
-	// RunServiceDeleteRunV1Context deletes a run.
+	// RunServiceDeleteRunV1Context deletes a run dot.
 	RunServiceDeleteRunV1Context(ctx context.Context, params *RunServiceDeleteRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunV1OK, error)
 
-	// RunServiceGetRunV1 finds a specific run by ID.
+	// RunServiceGetRunV1 finds a specific run by ID dot.
 	RunServiceGetRunV1(params *RunServiceGetRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunV1OK, error)
 
-	// RunServiceGetRunV1Context finds a specific run by ID.
+	// RunServiceGetRunV1Context finds a specific run by ID dot.
 	RunServiceGetRunV1Context(ctx context.Context, params *RunServiceGetRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunV1OK, error)
 
-	// RunServiceListRunsV1 finds all runs.
+	// RunServiceListRunsV1 finds all runs dot.
 	RunServiceListRunsV1(params *RunServiceListRunsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsV1OK, error)
 
-	// RunServiceListRunsV1Context finds all runs.
+	// RunServiceListRunsV1Context finds all runs dot.
 	RunServiceListRunsV1Context(ctx context.Context, params *RunServiceListRunsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsV1OK, error)
 
-	// RunServiceReportRunMetricsV1 report run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run id node id name duplicate reporting will be ignored by the API first reporting wins.
+	// RunServiceReportRunMetricsV1 report run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run ID node ID name duplicate reporting will be ignored by the API first reporting wins dot.
 	RunServiceReportRunMetricsV1(params *RunServiceReportRunMetricsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceReportRunMetricsV1OK, error)
 
-	// RunServiceReportRunMetricsV1Context report run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run id node id name duplicate reporting will be ignored by the API first reporting wins.
+	// RunServiceReportRunMetricsV1Context report run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run ID node ID name duplicate reporting will be ignored by the API first reporting wins dot.
 	RunServiceReportRunMetricsV1Context(ctx context.Context, params *RunServiceReportRunMetricsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceReportRunMetricsV1OK, error)
 
-	// RunServiceRetryRunV1 re initiates a failed or terminated run.
+	// RunServiceRetryRunV1 re initiates a failed or terminated run dot.
 	RunServiceRetryRunV1(params *RunServiceRetryRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunV1OK, error)
 
-	// RunServiceRetryRunV1Context re initiates a failed or terminated run.
+	// RunServiceRetryRunV1Context re initiates a failed or terminated run dot.
 	RunServiceRetryRunV1Context(ctx context.Context, params *RunServiceRetryRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunV1OK, error)
 
-	// RunServiceTerminateRunV1 terminates an active run.
+	// RunServiceTerminateRunV1 terminates an active run dot.
 	RunServiceTerminateRunV1(params *RunServiceTerminateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunV1OK, error)
 
-	// RunServiceTerminateRunV1Context terminates an active run.
+	// RunServiceTerminateRunV1Context terminates an active run dot.
 	RunServiceTerminateRunV1Context(ctx context.Context, params *RunServiceTerminateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunV1OK, error)
 
-	// RunServiceUnarchiveRunV1 restores an archived run.
+	// RunServiceUnarchiveRunV1 restores an archived run dot.
 	RunServiceUnarchiveRunV1(params *RunServiceUnarchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunV1OK, error)
 
-	// RunServiceUnarchiveRunV1Context restores an archived run.
+	// RunServiceUnarchiveRunV1Context restores an archived run dot.
 	RunServiceUnarchiveRunV1Context(ctx context.Context, params *RunServiceUnarchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunV1OK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// RunServiceArchiveRunV1 archives a run.
+// RunServiceArchiveRunV1 archives a run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -129,7 +129,7 @@ func (a *Client) RunServiceArchiveRunV1(params *RunServiceArchiveRunV1Params, au
 	return a.RunServiceArchiveRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceArchiveRunV1Context archives a run.
+// RunServiceArchiveRunV1Context archives a run dot.
 //
 // Do not use the deprecated [RunServiceArchiveRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceArchiveRunV1Context(ctx context.Context, params *RunServiceArchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunV1OK, error) {
@@ -174,7 +174,7 @@ func (a *Client) RunServiceArchiveRunV1Context(ctx context.Context, params *RunS
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceCreateRunV1 creates a new run.
+// RunServiceCreateRunV1 creates a new run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -191,7 +191,7 @@ func (a *Client) RunServiceCreateRunV1(params *RunServiceCreateRunV1Params, auth
 	return a.RunServiceCreateRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceCreateRunV1Context creates a new run.
+// RunServiceCreateRunV1Context creates a new run dot.
 //
 // Do not use the deprecated [RunServiceCreateRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceCreateRunV1Context(ctx context.Context, params *RunServiceCreateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunV1OK, error) {
@@ -236,7 +236,7 @@ func (a *Client) RunServiceCreateRunV1Context(ctx context.Context, params *RunSe
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceDeleteRunV1 deletes a run.
+// RunServiceDeleteRunV1 deletes a run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -253,7 +253,7 @@ func (a *Client) RunServiceDeleteRunV1(params *RunServiceDeleteRunV1Params, auth
 	return a.RunServiceDeleteRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceDeleteRunV1Context deletes a run.
+// RunServiceDeleteRunV1Context deletes a run dot.
 //
 // Do not use the deprecated [RunServiceDeleteRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceDeleteRunV1Context(ctx context.Context, params *RunServiceDeleteRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunV1OK, error) {
@@ -298,7 +298,7 @@ func (a *Client) RunServiceDeleteRunV1Context(ctx context.Context, params *RunSe
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceGetRunV1 finds a specific run by ID.
+// RunServiceGetRunV1 finds a specific run by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -315,7 +315,7 @@ func (a *Client) RunServiceGetRunV1(params *RunServiceGetRunV1Params, authInfo r
 	return a.RunServiceGetRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceGetRunV1Context finds a specific run by ID.
+// RunServiceGetRunV1Context finds a specific run by ID dot.
 //
 // Do not use the deprecated [RunServiceGetRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceGetRunV1Context(ctx context.Context, params *RunServiceGetRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunV1OK, error) {
@@ -360,7 +360,7 @@ func (a *Client) RunServiceGetRunV1Context(ctx context.Context, params *RunServi
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceListRunsV1 finds all runs.
+// RunServiceListRunsV1 finds all runs dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -377,7 +377,7 @@ func (a *Client) RunServiceListRunsV1(params *RunServiceListRunsV1Params, authIn
 	return a.RunServiceListRunsV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceListRunsV1Context finds all runs.
+// RunServiceListRunsV1Context finds all runs dot.
 //
 // Do not use the deprecated [RunServiceListRunsV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceListRunsV1Context(ctx context.Context, params *RunServiceListRunsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsV1OK, error) {
@@ -422,7 +422,7 @@ func (a *Client) RunServiceListRunsV1Context(ctx context.Context, params *RunSer
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceReportRunMetricsV1 reports run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run id node id name duplicate reporting will be ignored by the API first reporting wins.
+// RunServiceReportRunMetricsV1 reports run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run ID node ID name duplicate reporting will be ignored by the API first reporting wins dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -439,7 +439,7 @@ func (a *Client) RunServiceReportRunMetricsV1(params *RunServiceReportRunMetrics
 	return a.RunServiceReportRunMetricsV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceReportRunMetricsV1Context reports run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run id node id name duplicate reporting will be ignored by the API first reporting wins.
+// RunServiceReportRunMetricsV1Context reports run metrics reports metrics of a run each metric is reported in its own transaction so this API accepts partial failures metric can be uniquely identified by run ID node ID name duplicate reporting will be ignored by the API first reporting wins dot.
 //
 // Do not use the deprecated [RunServiceReportRunMetricsV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceReportRunMetricsV1Context(ctx context.Context, params *RunServiceReportRunMetricsV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceReportRunMetricsV1OK, error) {
@@ -484,7 +484,7 @@ func (a *Client) RunServiceReportRunMetricsV1Context(ctx context.Context, params
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceRetryRunV1 res initiates a failed or terminated run.
+// RunServiceRetryRunV1 res initiates a failed or terminated run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -501,7 +501,7 @@ func (a *Client) RunServiceRetryRunV1(params *RunServiceRetryRunV1Params, authIn
 	return a.RunServiceRetryRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceRetryRunV1Context res initiates a failed or terminated run.
+// RunServiceRetryRunV1Context res initiates a failed or terminated run dot.
 //
 // Do not use the deprecated [RunServiceRetryRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceRetryRunV1Context(ctx context.Context, params *RunServiceRetryRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunV1OK, error) {
@@ -546,7 +546,7 @@ func (a *Client) RunServiceRetryRunV1Context(ctx context.Context, params *RunSer
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceTerminateRunV1 terminates an active run.
+// RunServiceTerminateRunV1 terminates an active run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -563,7 +563,7 @@ func (a *Client) RunServiceTerminateRunV1(params *RunServiceTerminateRunV1Params
 	return a.RunServiceTerminateRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceTerminateRunV1Context terminates an active run.
+// RunServiceTerminateRunV1Context terminates an active run dot.
 //
 // Do not use the deprecated [RunServiceTerminateRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceTerminateRunV1Context(ctx context.Context, params *RunServiceTerminateRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunV1OK, error) {
@@ -608,7 +608,7 @@ func (a *Client) RunServiceTerminateRunV1Context(ctx context.Context, params *Ru
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceUnarchiveRunV1 restores an archived run.
+// RunServiceUnarchiveRunV1 restores an archived run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -625,7 +625,7 @@ func (a *Client) RunServiceUnarchiveRunV1(params *RunServiceUnarchiveRunV1Params
 	return a.RunServiceUnarchiveRunV1Context(ctx, params, authInfo, opts...)
 }
 
-// RunServiceUnarchiveRunV1Context restores an archived run.
+// RunServiceUnarchiveRunV1Context restores an archived run dot.
 //
 // Do not use the deprecated [RunServiceUnarchiveRunV1Params.Context] with this method: it would be ignored.
 func (a *Client) RunServiceUnarchiveRunV1Context(ctx context.Context, params *RunServiceUnarchiveRunV1Params, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunV1OK, error) {

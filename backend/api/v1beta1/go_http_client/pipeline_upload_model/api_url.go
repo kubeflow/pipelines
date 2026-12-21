@@ -9,21 +9,21 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 )
 
-// APIURL api Url
+// APIURL API URL
 //
 // swagger:model apiUrl
 type APIURL struct {
 
-	// pipeline url
+	// pipeline URL
 	PipelineURL string `json:"pipeline_url,omitempty"`
 }
 
-// Validate validates this api Url
+// Validate validates this API URL
 func (m *APIURL) Validate(_ strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this api Url based on context it is used
+// ContextValidate validates this API URL based on context it is used
 func (m *APIURL) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }
