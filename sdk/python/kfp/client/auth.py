@@ -59,7 +59,9 @@ def _secure_credentials_directory(create: bool) -> bool:
         finally:
             os.close(fd)
     elif not stat.S_ISDIR(os.lstat(directory).st_mode):
-        raise PermissionError(f'KFP credential directory is not a directory: {directory}')
+        raise PermissionError(
+            f'KFP credential directory is not a directory: {directory}'
+        )
     return True
 
 
@@ -69,7 +71,9 @@ def _secure_credentials_file(fd: int) -> None:
         raise PermissionError('KFP credential cache is not a regular file')
     if os.name == 'posix':
         if info.st_uid != os.geteuid():
-            raise PermissionError('KFP credential cache is not owned by this user')
+            raise PermissionError(
+                'KFP credential cache is not owned by this user'
+            )
         os.fchmod(fd, 0o600)
 
 
@@ -77,7 +81,9 @@ def _read_local_credentials() -> Dict[str, Any]:
     if not _secure_credentials_directory(create=False):
         return {}
     if os.path.islink(LOCAL_KFP_CREDENTIAL):
-        raise PermissionError('KFP credential cache must not be a symbolic link')
+        raise PermissionError(
+            'KFP credential cache must not be a symbolic link'
+        )
     try:
         fd = os.open(
             LOCAL_KFP_CREDENTIAL, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
@@ -92,7 +98,9 @@ def _read_local_credentials() -> Dict[str, Any]:
 def _write_local_credentials(credentials: Dict[str, Any]) -> None:
     _secure_credentials_directory(create=True)
     if os.path.islink(LOCAL_KFP_CREDENTIAL):
-        raise PermissionError('KFP credential cache must not be a symbolic link')
+        raise PermissionError(
+            'KFP credential cache must not be a symbolic link'
+        )
     fd = os.open(
         LOCAL_KFP_CREDENTIAL,
         os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0),

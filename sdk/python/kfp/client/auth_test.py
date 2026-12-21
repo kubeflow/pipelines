@@ -41,22 +41,32 @@ class TestAuth(parameterized.TestCase):
                 directory.mkdir(parents=True, mode=0o755)
                 directory.chmod(0o755)
                 cache.write_text(
-                    json.dumps({
-                        'audience': {
-                            'other_client_id': 'oauth-client',
-                            'other_client_secret': 'client-secret',
-                            'refresh_token': 'refresh-token',
+                    json.dumps(
+                        {
+                            'audience': {
+                                'other_client_id': 'oauth-client',
+                                'other_client_secret': 'client-secret',
+                                'refresh_token': 'refresh-token',
+                            }
                         }
-                    })
+                    )
                 )
                 cache.chmod(0o644)
             old_umask = os.umask(0o022)
             try:
-                with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)), patch.object(
-                    auth, 'get_refresh_token_from_client_id', return_value=('refresh-token', True)
-                ) as get_refresh, patch.object(
-                    auth, 'id_token_from_refresh_token', return_value='id-token'
-                ) as refresh_id_token:
+                with (
+                    patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                    patch.object(
+                        auth,
+                        'get_refresh_token_from_client_id',
+                        return_value=('refresh-token', True),
+                    ) as get_refresh,
+                    patch.object(
+                        auth,
+                        'id_token_from_refresh_token',
+                        return_value='id-token',
+                    ) as refresh_id_token,
+                ):
                     token, reused = auth.get_auth_token(
                         'audience', 'oauth-client', 'client-secret'
                     )
