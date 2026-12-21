@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/recurring_run_model"
 )
 
@@ -51,32 +52,32 @@ type RecurringRunServiceListRecurringRunsOK struct {
 	Payload *recurring_run_model.V2ListRecurringRunsResponse
 }
 
-// IsSuccess returns true when this recurring run service list recurring runs o k response has a 2xx status code
+// IsSuccess returns true when this recurring run service list recurring runs OK response has a 2xx status code
 func (o *RecurringRunServiceListRecurringRunsOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this recurring run service list recurring runs o k response has a 3xx status code
+// IsRedirect returns true when this recurring run service list recurring runs OK response has a 3xx status code
 func (o *RecurringRunServiceListRecurringRunsOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this recurring run service list recurring runs o k response has a 4xx status code
+// IsClientError returns true when this recurring run service list recurring runs OK response has a 4xx status code
 func (o *RecurringRunServiceListRecurringRunsOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this recurring run service list recurring runs o k response has a 5xx status code
+// IsServerError returns true when this recurring run service list recurring runs OK response has a 5xx status code
 func (o *RecurringRunServiceListRecurringRunsOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this recurring run service list recurring runs o k response a status code equal to that given
+// IsCode returns true when this recurring run service list recurring runs OK response a status code equal to that given
 func (o *RecurringRunServiceListRecurringRunsOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the recurring run service list recurring runs o k response
+// Code gets the status code for the recurring run service list recurring runs OK response
 func (o *RecurringRunServiceListRecurringRunsOK) Code() int {
 	return 200
 }

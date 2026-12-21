@@ -18,7 +18,7 @@ import (
 // swagger:model v2ArtifactTask
 type V2ArtifactTask struct {
 
-	// artifact id
+	// artifact ID
 	ArtifactID string `json:"artifact_id,omitempty"`
 
 	// Output only. The unique server generated id of the ArtifactTask.
@@ -31,10 +31,10 @@ type V2ArtifactTask struct {
 	// producer
 	Producer *V2IOProducer `json:"producer,omitempty"`
 
-	// run id
+	// run ID
 	RunID string `json:"run_id,omitempty"`
 
-	// task id
+	// task ID
 	TaskID string `json:"task_id,omitempty"`
 
 	// type

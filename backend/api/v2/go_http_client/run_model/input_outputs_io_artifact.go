@@ -32,7 +32,7 @@ type InputOutputsIOArtifact struct {
 	Type *V2IOType `json:"type,omitempty"`
 }
 
-// Validate validates this input outputs i o artifact
+// Validate validates this input outputs io artifact
 func (m *InputOutputsIOArtifact) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -130,7 +130,7 @@ func (m *InputOutputsIOArtifact) validateType(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this input outputs i o artifact based on the context it is used
+// ContextValidate validate this input outputs io artifact based on the context it is used
 func (m *InputOutputsIOArtifact) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

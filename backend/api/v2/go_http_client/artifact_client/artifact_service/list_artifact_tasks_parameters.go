@@ -199,15 +199,15 @@ func (o *ListArtifactTasksParams) SetHTTPClient(client *http.Client) {
 	o.HTTPClient = client
 }
 
-// WithArtifactIds adds the artifactIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) WithArtifactIds(artifactIds []string) *ListArtifactTasksParams {
-	o.SetArtifactIds(artifactIds)
+// WithArtifactIds adds the artifactIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) WithArtifactIds(artifactIDs []string) *ListArtifactTasksParams {
+	o.SetArtifactIds(artifactIDs)
 	return o
 }
 
-// SetArtifactIds adds the artifactIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) SetArtifactIds(artifactIds []string) {
-	o.ArtifactIds = artifactIds
+// SetArtifactIds adds the artifactIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) SetArtifactIds(artifactIDs []string) {
+	o.ArtifactIds = artifactIDs
 }
 
 // WithFilter adds the filter to the list artifact tasks params.
@@ -243,15 +243,15 @@ func (o *ListArtifactTasksParams) SetPageToken(pageToken *string) {
 	o.PageToken = pageToken
 }
 
-// WithRunIds adds the runIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) WithRunIds(runIds []string) *ListArtifactTasksParams {
-	o.SetRunIds(runIds)
+// WithRunIds adds the runIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) WithRunIds(runIDs []string) *ListArtifactTasksParams {
+	o.SetRunIds(runIDs)
 	return o
 }
 
-// SetRunIds adds the runIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) SetRunIds(runIds []string) {
-	o.RunIds = runIds
+// SetRunIds adds the runIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) SetRunIds(runIDs []string) {
+	o.RunIds = runIDs
 }
 
 // WithSortBy adds the sortBy to the list artifact tasks params.
@@ -265,15 +265,15 @@ func (o *ListArtifactTasksParams) SetSortBy(sortBy *string) {
 	o.SortBy = sortBy
 }
 
-// WithTaskIds adds the taskIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) WithTaskIds(taskIds []string) *ListArtifactTasksParams {
-	o.SetTaskIds(taskIds)
+// WithTaskIds adds the taskIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) WithTaskIds(taskIDs []string) *ListArtifactTasksParams {
+	o.SetTaskIds(taskIDs)
 	return o
 }
 
-// SetTaskIds adds the taskIds to the list artifact tasks params.
-func (o *ListArtifactTasksParams) SetTaskIds(taskIds []string) {
-	o.TaskIds = taskIds
+// SetTaskIds adds the taskIDs to the list artifact tasks params.
+func (o *ListArtifactTasksParams) SetTaskIds(taskIDs []string) {
+	o.TaskIds = taskIDs
 }
 
 // WithType adds the typeVar to the list artifact tasks params.
@@ -282,7 +282,7 @@ func (o *ListArtifactTasksParams) WithType(typeVar *string) *ListArtifactTasksPa
 	return o
 }
 
-// SetType adds the type to the list artifact tasks params.
+// SetType adds the typeVar to the list artifact tasks params.
 func (o *ListArtifactTasksParams) SetType(typeVar *string) {
 	o.Type = typeVar
 }
@@ -420,51 +420,51 @@ func (o *ListArtifactTasksParams) WriteToRequest(r runtime.ClientRequest, reg st
 
 // bindParamListArtifactTasks binds the parameter artifact_ids.
 func (o *ListArtifactTasksParams) bindParamArtifactIds(formats strfmt.Registry) []string {
-	artifactIdsIR := o.ArtifactIds
+	artifactIDsIR := o.ArtifactIds
 
-	var artifactIdsIC []string
-	for _, artifactIdsIIR := range artifactIdsIR { // explode []string
+	var artifactIDsIC []string
+	for _, artifactIDsIIR := range artifactIDsIR { // explode []string
 
-		artifactIdsIIV := artifactIdsIIR // string as string
-		artifactIdsIC = append(artifactIdsIC, artifactIdsIIV)
+		artifactIDsIIV := artifactIDsIIR // string as string
+		artifactIDsIC = append(artifactIDsIC, artifactIDsIIV)
 	}
 
 	// items.CollectionFormat: "multi"
-	artifactIdsIS := stringutils.JoinByFormat(artifactIdsIC, "multi")
+	artifactIDsIS := stringutils.JoinByFormat(artifactIDsIC, "multi")
 
-	return artifactIdsIS
+	return artifactIDsIS
 }
 
 // bindParamListArtifactTasks binds the parameter run_ids.
 func (o *ListArtifactTasksParams) bindParamRunIds(formats strfmt.Registry) []string {
-	runIdsIR := o.RunIds
+	runIDsIR := o.RunIds
 
-	var runIdsIC []string
-	for _, runIdsIIR := range runIdsIR { // explode []string
+	var runIDsIC []string
+	for _, runIDsIIR := range runIDsIR { // explode []string
 
-		runIdsIIV := runIdsIIR // string as string
-		runIdsIC = append(runIdsIC, runIdsIIV)
+		runIDsIIV := runIDsIIR // string as string
+		runIDsIC = append(runIDsIC, runIDsIIV)
 	}
 
 	// items.CollectionFormat: "multi"
-	runIdsIS := stringutils.JoinByFormat(runIdsIC, "multi")
+	runIDsIS := stringutils.JoinByFormat(runIDsIC, "multi")
 
-	return runIdsIS
+	return runIDsIS
 }
 
 // bindParamListArtifactTasks binds the parameter task_ids.
 func (o *ListArtifactTasksParams) bindParamTaskIds(formats strfmt.Registry) []string {
-	taskIdsIR := o.TaskIds
+	taskIDsIR := o.TaskIds
 
-	var taskIdsIC []string
-	for _, taskIdsIIR := range taskIdsIR { // explode []string
+	var taskIDsIC []string
+	for _, taskIDsIIR := range taskIDsIR { // explode []string
 
-		taskIdsIIV := taskIdsIIR // string as string
-		taskIdsIC = append(taskIdsIC, taskIdsIIV)
+		taskIDsIIV := taskIDsIIR // string as string
+		taskIDsIC = append(taskIDsIC, taskIDsIIV)
 	}
 
 	// items.CollectionFormat: "multi"
-	taskIdsIS := stringutils.JoinByFormat(taskIdsIC, "multi")
+	taskIDsIS := stringutils.JoinByFormat(taskIDsIC, "multi")
 
-	return taskIdsIS
+	return taskIDsIS
 }

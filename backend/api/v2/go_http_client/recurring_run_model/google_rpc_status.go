@@ -38,7 +38,7 @@ type GoogleRPCStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Validate validates this google Rpc status
+// Validate validates this google RPC status
 func (m *GoogleRPCStatus) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -82,7 +82,7 @@ func (m *GoogleRPCStatus) validateDetails(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this google Rpc status based on the context it is used
+// ContextValidate validate this google RPC status based on the context it is used
 func (m *GoogleRPCStatus) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
