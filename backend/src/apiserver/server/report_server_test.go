@@ -21,13 +21,17 @@ import (
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -410,4 +414,39 @@ func TestReportScheduledWorkflow_InvalidManifest(t *testing.T) {
 	})
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "Could not unmarshal")
+}
+
+// A caller that is not allowed to report is rejected before the manifest is
+// decoded, so an invalid manifest yields the authorization error.
+func TestReport_UnauthorizedBeforeManifestIsDecoded(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	clientManager.SubjectAccessReviewClientFake = client.NewFakeSubjectAccessReviewClientUnauthorized()
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	reportServer := NewReportServer(resourceManager)
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	contexts := map[string]struct {
+		ctx  context.Context
+		code codes.Code
+	}{
+		"anonymous":    {metadata.NewIncomingContext(context.Background(), metadata.MD{}), codes.Unauthenticated},
+		"unauthorized": {metadata.NewIncomingContext(context.Background(), md), codes.PermissionDenied},
+	}
+	for name, tc := range contexts {
+		t.Run(name, func(t *testing.T) {
+			_, err := reportServer.ReportWorkflow(tc.ctx, &api.ReportWorkflowRequest{Workflow: "INVALID_JSON"})
+			require.NotNil(t, err)
+			assert.Equal(t, tc.code, err.(*util.UserError).ExternalStatusCode())
+			assert.NotContains(t, err.Error(), "Could not unmarshal")
+
+			_, err = reportServer.ReportScheduledWorkflow(tc.ctx, &api.ReportScheduledWorkflowRequest{ScheduledWorkflow: "INVALID_JSON"})
+			require.NotNil(t, err)
+			assert.Equal(t, tc.code, err.(*util.UserError).ExternalStatusCode())
+			assert.NotContains(t, err.Error(), "Could not unmarshal")
+		})
+	}
 }

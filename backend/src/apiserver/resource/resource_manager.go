@@ -25,7 +25,6 @@ import (
 	"net"
 	"reflect"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -4687,200 +4686,198 @@ func podNamesFromTask(task *model.Task) []string {
 	return names
 }
 
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
+// A scope is an ordered path of enclosing Retry names. Give each unique
+// (parent path, name) pair a report-local ID so that both task and workflow
+// ancestry can share paths without copying names at every level.
+type scopeID int
+
+const (
+	emptyScope   scopeID = 0
+	invalidScope scopeID = -1
+)
+
+type scopeKey struct {
+	parent scopeID
+	name   string
 }
 
-// lifecycleMessageForTask matches a task to its pod node(s) (executor or driver) via pod identity
-// and returns the resolved message and phase from the most recently created pod. matched is true
-// when at least one node was attributed to this task by pod name.
-//
-// A pod that is stuck before the launcher starts (image pull failure, unschedulable) never gets
-// registered on the task, so the task only knows the shared driver pod. In that case the task is
-// matched through its Argo task node instead, see lifecycleMessageForTaskNode. tasksByUUID holds the
-// run's tasks and is used to check that node against the task's parent scope.
-func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
+type retryMatch struct {
+	nodeID string
+	count  int
+}
+
+func (idx *taskNodeIndex) extendScope(parent scopeID, name string) scopeID {
+	if parent == invalidScope {
+		return invalidScope
+	}
+	key := scopeKey{parent, name}
+	if id, ok := idx.scopes[key]; ok {
+		return id
+	}
+	id := scopeID(len(idx.scopes) + 1)
+	idx.scopes[key] = id
+	return id
+}
+
+// lifecycleMessageForTask prefers the most recent recorded pod. A pod stuck
+// before the launcher starts may never register, so fall back to the task's
+// Retry node. Only a unique match within the same sub-DAG is safe to use.
+func (idx *taskNodeIndex) lifecycleMessageForTask(task *model.Task, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
 	if task == nil {
 		return "", "", false
 	}
-	podNames := podNamesFromTask(task)
-	type podMatch struct {
-		msg        string
-		phase      string
-		createTime int64
+	if id, ok := idx.latestPod(podNamesFromTask(task), idx.nodesByName); ok {
+		return idx.resolved[id], idx.nodes[id].State, true
 	}
-	var matches []podMatch
-	for id, node := range nodes {
-		if !containsString(podNames, node.ID) {
-			continue
-		}
-		matches = append(matches, podMatch{msg: resolved[id], phase: node.State, createTime: node.CreateTime})
-	}
-	if len(matches) == 0 {
-		return lifecycleMessageForTaskNode(task, nodes, resolved, tasksByUUID)
-	}
-	// Pick the message from the most recently created pod so that a recovered retry
-	// (no lifecycle event) overrides a stale failure from an earlier attempt.
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].createTime > matches[j].createTime
-	})
-	return matches[0].msg, matches[0].phase, true
-}
-
-// lifecycleMessageForTaskNode matches a task to the Argo Retry node named after it. That node sits
-// above the task's executor pod (task Retry -> task DAG -> executor Retry -> executor Pod), and
-// resolved already carries the executor pod's message up to it, following only the latest attempt.
-// The phase is the state of that node. The task name alone is not unique across sub-DAGs, so a node
-// only counts when it sits inside the same enclosing tasks as the task does, and a name that is
-// still ambiguous is left unmatched rather than guessed. Without that scope check, a skipped task
-// would pick up the failure of a same-named task that ran in another sub-DAG, since the skipped
-// one has no node of its own.
-func lifecycleMessageForTaskNode(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
 	if task.Name == "" {
 		return "", "", false
 	}
-	scope, ok := parentTaskScope(task, tasksByUUID)
+	if idx.retryMatches == nil {
+		idx.indexRetries()
+	}
+	scope := idx.taskScope(task, tasksByUUID)
+	id, ok := idx.scopes[scopeKey{scope, task.Name}]
 	if !ok {
 		return "", "", false
 	}
-	var nodeID string
-	count := 0
-	for id, node := range nodes {
-		if node.Type != "Retry" || node.DisplayName != task.Name {
-			continue
-		}
-		if !nodeInScope(id, scope, nodes) {
-			continue
-		}
-		nodeID = id
-		count++
-	}
-	if count != 1 {
+	match := idx.retryMatches[id]
+	if match.count != 1 {
 		return "", "", false
 	}
-	return resolved[nodeID], nodes[nodeID].State, true
+	return idx.resolved[match.nodeID], idx.nodes[match.nodeID].State, true
 }
 
-// parentTaskScope returns the names of the tasks enclosing task, nearest first, leaving out the
-// root DAG task that every run has. A top-level task has an empty scope. It reports false when
-// the parent chain cannot be followed, so the caller does not guess.
-func parentTaskScope(task *model.Task, tasksByUUID map[string]*model.Task) (scope []string, ok bool) {
-	seen := map[string]bool{task.UUID: true}
-	current := task
-	for current.ParentTaskUUID != nil && *current.ParentTaskUUID != "" {
-		parent, found := tasksByUUID[*current.ParentTaskUUID]
-		if !found || seen[parent.UUID] {
-			return nil, false
-		}
-		seen[parent.UUID] = true
-		if parent.ParentTaskUUID == nil || *parent.ParentTaskUUID == "" {
-			// The root DAG task is the top of every run, not a scope of its own.
+// taskScope skips the root DAG shared by all tasks. Cache the full path
+// through each parent as we unwind, including invalid or cyclic paths.
+func (idx *taskNodeIndex) taskScope(task *model.Task, tasksByUUID map[string]*model.Task) scopeID {
+	var path []*model.Task
+	scope := emptyScope
+	for current := task; current.ParentTaskUUID != nil && *current.ParentTaskUUID != ""; {
+		parent := tasksByUUID[*current.ParentTaskUUID]
+		if parent == nil || parent.UUID == task.UUID {
+			scope = invalidScope
 			break
 		}
-		scope = append(scope, parent.Name)
+		if parent.ParentTaskUUID == nil || *parent.ParentTaskUUID == "" {
+			break
+		}
+		if cached, ok := idx.taskScopes[parent.UUID]; ok {
+			scope = cached
+			break
+		}
+		idx.taskScopes[parent.UUID] = invalidScope // Visiting this parent again means a cycle.
+		path = append(path, parent)
 		current = parent
 	}
-	return scope, true
+	for i := len(path) - 1; i >= 0; i-- {
+		scope = idx.extendScope(scope, path[i].Name)
+		idx.taskScopes[path[i].UUID] = scope
+	}
+	return scope
 }
 
 // retryAttemptDisplayName matches an Argo retry attempt's display name, e.g. "my-task(2)", and
 // captures the task name of the Retry node it belongs to.
 var retryAttemptDisplayName = regexp.MustCompile(`^(.+)\(\d+\)$`)
 
-// nodeParent returns the node that structurally contains id, using BoundaryID rather than
-// Children. Argo also uses Children to record dependency ordering between sibling tasks (a
-// predecessor's last attempt pointing at a dependent's Retry node), so a reversed Children map
-// can misread a plain dependency edge as containment. BoundaryID has no such ambiguity: the
-// execution engine sets it from the workflow's actual template nesting.
-//
-// A Retry node and its attempts (displayed as "name(0)", "name(1)", ...) share the same
-// BoundaryID, so an attempt's structural parent is its Retry node, found by matching that name
-// and boundary, not the boundary node itself. Anything else, including a Retry node, is directly
-// contained by its BoundaryID. A node with no BoundaryID has no enclosing node, which is the case
-// for a top-level task hanging off the workflow's own root.
-func nodeParent(id string, nodes map[string]util.NodeStatus) (string, bool) {
-	node, ok := nodes[id]
-	if !ok {
-		return "", false
-	}
-	if m := retryAttemptDisplayName.FindStringSubmatch(node.DisplayName); m != nil {
-		taskName := m[1]
-		for retryID, retryNode := range nodes {
-			if retryNode.Type == "Retry" && retryNode.DisplayName == taskName && retryNode.BoundaryID == node.BoundaryID {
-				return retryID, true
-			}
+// structuralParents uses BoundaryID for containment. Children also carries
+// dependency ordering between siblings, which must not affect a task's scope.
+// A retry attempt and its Retry node share a boundary, so resolve that edge
+// by the attempt's base display name within the same boundary.
+func structuralParents(nodes map[string]util.NodeStatus) map[string]string {
+	type retryKey struct{ name, boundary string }
+	retries := make(map[retryKey]string)
+	for id, node := range nodes {
+		if node.Type == nodeTypeRetry {
+			retries[retryKey{node.DisplayName, node.BoundaryID}] = id
 		}
 	}
-	if node.BoundaryID == "" {
-		return "", false
+	parents := make(map[string]string, len(nodes))
+	for id, node := range nodes {
+		if m := retryAttemptDisplayName.FindStringSubmatch(node.DisplayName); m != nil {
+			if retryID, ok := retries[retryKey{m[1], node.BoundaryID}]; ok {
+				parents[id] = retryID
+				continue
+			}
+		}
+		if node.BoundaryID != "" {
+			parents[id] = node.BoundaryID
+		}
 	}
-	return node.BoundaryID, true
+	return parents
 }
 
-// nodeInScope reports whether the nearest Retry ancestors of the node are the enclosing tasks in
-// scope, nearest first, and nothing more. Once scope is exhausted (including the empty, top-level
-// case), any further Retry ancestor before the root means the node is nested deeper than the task
-// actually is, so it is rejected rather than treated as a match.
-//
-// Two compiler-inserted wrappers are the exception. KFP's neutralizeDAGRetries gives every DAG
-// template a zero-limit retry strategy, and the compiler always wraps the entrypoint DAG in its
-// own Retry node, which itself invokes a second, reserved "root" task (compiler.RootComponentName)
-// that in turn invokes the pipeline's real root DAG. Neither is a real task or sits inside any
-// task's own scope, so both disqualify nothing. They are identified structurally, not by name,
-// since "root" is also a name a user's own nested pipeline step can legitimately have: the
-// outermost wrapper is the Retry with no parent of its own; the inner "root" wrapper is the Retry
-// exactly two hops below that outermost one (its own parent's parent has no parent). A real task
-// that merely happens to be named "root" sits somewhere else in the tree and fails that structural
-// test, so it is still rejected like any other extra nesting.
-func nodeInScope(id string, scope []string, nodes map[string]util.NodeStatus) bool {
-	seen := map[string]bool{id: true}
-	current := id
-	for next := 0; next < len(scope); {
-		parentID, ok := nodeParent(current, nodes)
-		if !ok || seen[parentID] {
-			return false
+// The compiler wraps the entrypoint and its reserved root DAG in Retry
+// nodes. Identify those positions by depth (zero or two structural hops)
+// because a user-defined task can also be called "root".
+func isCompilerWrapper(id string, parents map[string]string) bool {
+	parent, ok := parents[id]
+	if !ok {
+		return true
+	}
+	grandparent, ok := parents[parent]
+	if !ok {
+		return false
+	}
+	_, nested := parents[grandparent]
+	return !nested
+}
+
+// indexRetries visits each structural ancestor once, even with many tasks in
+// deeply nested sub-DAGs. Walk iteratively so depth does not consume the stack.
+func (idx *taskNodeIndex) indexRetries() {
+	idx.scopes = make(map[scopeKey]scopeID)
+	idx.taskScopes = make(map[string]scopeID)
+	idx.retryMatches = make(map[scopeID]retryMatch)
+	parents := structuralParents(idx.nodes)
+	known := make(map[string][]scopeID, len(idx.nodes))
+	for id, node := range idx.nodes {
+		if node.Type != nodeTypeRetry {
+			continue
 		}
-		seen[parentID] = true
-		current = parentID
-		if node := nodes[parentID]; node.Type == "Retry" {
-			if node.DisplayName != scope[next] {
-				return false
+		var path []string
+		var scopes []scopeID
+		for current := id; ; {
+			if cached, ok := known[current]; ok {
+				scopes = cached
+				break
 			}
-			next++
+			known[current] = nil // Cycles have no valid scopes.
+			path = append(path, current)
+			parent, ok := parents[current]
+			if !ok {
+				scopes = []scopeID{emptyScope}
+				break
+			}
+			current = parent
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			key := path[i]
+			if n := idx.nodes[key]; n.Type == nodeTypeRetry && len(scopes) > 0 {
+				scopes = idx.recordRetry(key, n.DisplayName, scopes, parents)
+			}
+			known[key] = scopes
 		}
 	}
-	for {
-		parentID, ok := nodeParent(current, nodes)
-		if !ok {
-			return true
-		}
-		if seen[parentID] {
-			return false
-		}
-		seen[parentID] = true
-		current = parentID
-		if nodes[parentID].Type == "Retry" {
-			hop1, hasHop1 := nodeParent(parentID, nodes)
-			if !hasHop1 {
-				// No parent of its own: this is the outermost compiler wrapper, structurally
-				// equivalent to the true root.
-				return true
-			}
-			if hop2, hasHop2 := nodeParent(hop1, nodes); hasHop2 {
-				if _, hasHop3 := nodeParent(hop2, nodes); !hasHop3 {
-					// Exactly two hops below a parentless Retry: this is the compiler's reserved
-					// "root" wrapper by structural position, not a real task boundary.
-					continue
-				}
-			}
-			return false
-		}
+}
+
+// A wrapper can be omitted only if everything above it was also omitted.
+// Keep the named path as well for workflows that explicitly include it.
+// With two possible wrapper positions, there are at most three paths.
+func (idx *taskNodeIndex) recordRetry(id, name string, scopes []scopeID, parents map[string]string) []scopeID {
+	childScopes := make([]scopeID, 0, len(scopes)+1)
+	if scopes[0] == emptyScope && isCompilerWrapper(id, parents) {
+		childScopes = append(childScopes, emptyScope)
 	}
+	for _, parent := range scopes {
+		scope := idx.extendScope(parent, name)
+		match := idx.retryMatches[scope]
+		match.nodeID = id
+		match.count++
+		idx.retryMatches[scope] = match
+		childScopes = append(childScopes, scope)
+	}
+	return childScopes
 }
 
 // persistTaskLifecycleMessages resolves pod lifecycle messages from the workflow and writes them
@@ -4894,7 +4891,7 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 	if len(nodes) == 0 {
 		return nil
 	}
-	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
 	tasksByUUID := make(map[string]*model.Task, len(tasks))
 	for _, task := range tasks {
 		if task != nil {
@@ -4909,10 +4906,10 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		// before marking the workflow persisted or deleting it, and once the workflow is gone
 		// the persistence agent stops retrying, so a caller that saw success here would have no
 		// other chance to reconcile this task. Returning the error keeps that from happening.
-		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
+		if _, err := r.reconcileTaskFailure(task, idx); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("reconciling task %q: %w", task.UUID, err))
 		}
-		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved, tasksByUUID)
+		msg, phase, matched := idx.lifecycleMessageForTask(task, tasksByUUID)
 		if !matched {
 			continue
 		}

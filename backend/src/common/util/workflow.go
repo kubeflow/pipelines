@@ -1021,12 +1021,17 @@ func (w *Workflow) FindObjectStoreArtifactKeyOrEmpty(nodeName string, artifactNa
 		return ""
 	}
 	// maxDepth of 3 covers: StepGroup → Retry → Pod (deepest expected path).
-	return w.findArtifactKeyRecursive(node, artifactName, 3)
+	return w.findArtifactKeyRecursive(node, artifactName, 3, map[string]int{})
 }
 
 // findArtifactKeyRecursive searches the node and its children (up to maxDepth levels)
 // for an S3 artifact with the given name.
-func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifactName string, maxDepth int) string {
+// searched records, per child node ID, the largest remaining depth that child has been
+// searched with without finding the artifact. A child that is listed more than once, or
+// shared by several parents, is searched again only when it is reached with more depth to
+// spare, so the lookup stays linear in the size of status.nodes instead of multiplying
+// across levels.
+func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifactName string, maxDepth int, searched map[string]int) string {
 	if s3Key := findArtifactS3KeyFromNode(node, artifactName); s3Key != "" {
 		return s3Key
 	}
@@ -1034,11 +1039,15 @@ func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifac
 		return ""
 	}
 	for _, childNodeID := range node.Children {
+		if searchedDepth, alreadySearched := searched[childNodeID]; alreadySearched && searchedDepth >= maxDepth-1 {
+			continue
+		}
 		if childNode, childFound := w.Status.Nodes[childNodeID]; childFound {
-			if s3Key := w.findArtifactKeyRecursive(childNode, artifactName, maxDepth-1); s3Key != "" {
+			if s3Key := w.findArtifactKeyRecursive(childNode, artifactName, maxDepth-1, searched); s3Key != "" {
 				return s3Key
 			}
 		}
+		searched[childNodeID] = maxDepth - 1
 	}
 	return ""
 }
