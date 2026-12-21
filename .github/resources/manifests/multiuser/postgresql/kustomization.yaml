@@ -8,7 +8,6 @@ kind: Kustomization
 # 3. It overrides image names to use locally built images from Kind registry
 components:
   - ../../components/preloaded-alpine
-  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../base
