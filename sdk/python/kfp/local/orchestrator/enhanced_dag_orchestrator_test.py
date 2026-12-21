@@ -24,6 +24,7 @@ from kfp.compiler import pipeline_spec_builder
 from kfp.dsl import pipeline_channel
 from kfp.local import config, io
 from kfp.local.orchestrator.enhanced_dag_orchestrator import ConditionEvaluator
+from kfp.pipeline_spec import pipeline_spec_pb2
 
 
 class LocalConditionTest(unittest.TestCase):
@@ -71,6 +72,21 @@ class LocalConditionTest(unittest.TestCase):
 class ConditionEvaluatorTest(unittest.TestCase):
     def setUp(self):
         self.store = io.IOStore()
+
+    def test_component_input_takes_precedence_over_task_output(self):
+        channel = 'pipelinechannel--score-model-Output'
+        inputs = pipeline_spec_pb2.TaskInputsSpec()
+        inputs.parameters[channel].component_input_parameter = channel
+        self.store.put_parent_input(channel, 0)
+        self.store.put_task_output('score-model', 'Output', 9)
+
+        self.assertTrue(
+            ConditionEvaluator.evaluate_condition(
+                f"int(inputs.parameter_values['{channel}']) == 0",
+                self.store,
+                inputs.parameters,
+            )
+        )
 
     def test_task_output_is_data_for_both_reference_forms(self):
         with tempfile.TemporaryDirectory() as directory:

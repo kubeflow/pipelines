@@ -154,6 +154,15 @@ class ConditionEvaluator:
             output = binding.task_output_parameter
             output_task_name = output.producer_task
             output_key = output.output_parameter_key
+        elif binding is not None and binding.HasField(
+            'component_input_parameter'
+        ):
+            key = binding.component_input_parameter
+            try:
+                return io_store.get_parent_input(key)
+            except (ValueError, KeyError):
+                logging.warning(f'Could not resolve parent input: {key}')
+                return None
         elif '-Output' in actual_ref or '--' in actual_ref:
             # Parse task output reference: task-name-Output or task-name--output-name
             if '--' in actual_ref:
