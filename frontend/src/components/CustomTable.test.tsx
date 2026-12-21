@@ -256,6 +256,22 @@ describe('CustomTable', () => {
     );
   });
 
+  it('adds the next page token without mutating the previous token list', async () => {
+    const reload = vi.fn<CustomTableProps['reload']>(async (request) =>
+      request.pageToken ? 'page-two' : 'page-one',
+    );
+    const wrapper = renderTable({ rows, columns, reload });
+    await waitFor(() => expect(wrapper.state('tokenList')).toEqual(['', 'page-one']));
+    const previousTokens = wrapper.state('tokenList');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() => expect(wrapper.state('currentPage')).toBe(1));
+    expect(wrapper.state('tokenList')).toEqual(['', 'page-one', 'page-two']);
+    expect(previousTokens).toEqual(['', 'page-one']);
+    expect(wrapper.state('tokenList')).not.toBe(previousTokens);
+  });
+
   it('refreshes paging tokens without losing the current page or previous-page token', async () => {
     let nextToken = '';
     const reload = vi.fn(async (request: Parameters<CustomTableProps['reload']>[0]) =>
