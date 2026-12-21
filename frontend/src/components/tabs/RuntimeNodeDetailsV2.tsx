@@ -39,7 +39,12 @@ import {
 import { PlatformDeploymentConfig } from 'src/generated/pipeline_spec/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
 import { logReads } from 'src/lib/LogReadScheduler';
-import { Apis, LogSourceUnavailableError, RateLimitError } from 'src/lib/Apis';
+import {
+  Apis,
+  LogAccessDeniedError,
+  LogSourceUnavailableError,
+  RateLimitError,
+} from 'src/lib/Apis';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { errorToMessage, formatDateString } from 'src/lib/Utils';
 import { readArtifactFile } from 'src/lib/v2/ArtifactFileUtils';
@@ -64,6 +69,7 @@ import type { PipelineFlowElement } from 'src/lib/v2/FlowTypes';
 import { convertYamlToPlatformSpec, convertYamlToV2PipelineSpec } from 'src/lib/v2/WorkflowUtils';
 
 export const LOGS_DETAILS = 'logs_details';
+const LOGS_FORBIDDEN = 'logs_forbidden';
 export const LOGS_BANNER_MESSAGE = 'logs_banner_message';
 export const LOGS_BANNER_ADDITIONAL_INFO = 'logs_banner_additional_info';
 export const K8S_PLATFORM_KEY = 'kubernetes';
@@ -216,11 +222,12 @@ function getLatestTaskPod(
 // so retain the last complete read for this source while the panel is mounted.
 function useLastLogRead(source: string, data: Map<string, string> | undefined) {
   const [last, setLast] = useState<{ source: string; data?: Map<string, string> }>({ source });
+  const denied = data?.has(LOGS_FORBIDDEN);
   const complete = data?.has(LOGS_DETAILS) ? data : undefined;
-  if (source !== last.source || (complete && complete !== last.data)) {
+  if (source !== last.source || (denied && last.data) || (complete && complete !== last.data)) {
     setLast({ source, data: complete });
   }
-  return complete ?? (source === last.source ? last.data : undefined);
+  return complete ?? (!denied && source === last.source ? last.data : undefined);
 }
 
 function TaskNodeDetail({
@@ -697,6 +704,16 @@ export function getDriverLogUri(task?: V2PipelineTask): string | undefined {
   return typeof driverLogUri === 'string' && driverLogUri ? driverLogUri : undefined;
 }
 
+function handleLogReadError(error: unknown, logsInfo: Map<string, string>, signal?: AbortSignal) {
+  if (error instanceof RateLimitError) throw error;
+  // A 403 remains authoritative even if the deadline interrupted its body.
+  if (error instanceof LogAccessDeniedError) {
+    logsInfo.set(LOGS_FORBIDDEN, 'true');
+    return;
+  }
+  signal?.throwIfAborted();
+}
+
 // Uses the same keys as getLogsInfo so both log tabs render through LogsTabPanel.
 export async function getDriverLogsInfo(
   driverLogUri: string,
@@ -707,8 +724,7 @@ export async function getDriverLogsInfo(
   try {
     logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace, signal));
   } catch (error) {
-    if (error instanceof RateLimitError) throw error;
-    signal?.throwIfAborted();
+    handleLogReadError(error, logsInfo, signal);
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve system logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
   }
@@ -744,8 +760,7 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
-      if (error instanceof RateLimitError) throw error;
-      signal?.throwIfAborted();
+      handleLogReadError(error, logsInfo, signal);
       if (!(error instanceof LogSourceUnavailableError)) {
         logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
         logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
@@ -768,8 +783,7 @@ export async function getLogsInfo(
       logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
     } catch (error) {
-      if (error instanceof RateLimitError) throw error;
-      signal?.throwIfAborted();
+      handleLogReadError(error, logsInfo, signal);
       artifactLogsError = error;
     }
   } else if (runId && driverPod?.name) {
@@ -785,8 +799,7 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
-      if (error instanceof RateLimitError) throw error;
-      signal?.throwIfAborted();
+      handleLogReadError(error, logsInfo, signal);
       driverLogsError = error;
     }
   }

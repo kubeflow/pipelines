@@ -285,13 +285,13 @@ func writeRunLogError(w http.ResponseWriter, code int, cause error, publicMessag
 	switch code {
 	case http.StatusForbidden:
 		// The cause may include caller identity, namespace or resource names.
-		// Keep only the reason code in routine denial diagnostics.
-		reason := codes.Unknown
+		// Keep routine diagnostics anonymous. These logs are not an audit trail.
 		var userErr *util.UserError
 		if errors.As(cause, &userErr) {
-			reason = userErr.ExternalStatusCode()
+			glog.Infof("Run log denied: %s", userErr.ExternalStatusCode())
+		} else {
+			glog.Errorf("Failed to read run log. Error: %v", cause)
 		}
-		glog.Infof("Run log denied: %s", reason)
 	case http.StatusTooManyRequests:
 		// Already counted by the log rejection metric.
 	default:

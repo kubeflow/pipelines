@@ -76,6 +76,8 @@ const crossBrowserFetch: FetchAPI = (url, init) =>
   fetch(url, { credentials: 'same-origin', ...init });
 
 /** The run was authorized, but the requested log source was absent. */
+export class LogAccessDeniedError extends Error {}
+
 export class LogSourceUnavailableError extends Error {}
 
 export class RateLimitError extends Error {
@@ -98,6 +100,9 @@ export class RateLimitError extends Error {
 
 async function readResponseText(response: Response): Promise<string> {
   // The status and retry delay remain authoritative even if the error body is interrupted.
+  if (response.status === 403) {
+    throw new LogAccessDeniedError(await response.text().catch(() => 'Forbidden'));
+  }
   if (response.status === 429) {
     const message = await response.text().catch(() => '');
     throw new RateLimitError(
