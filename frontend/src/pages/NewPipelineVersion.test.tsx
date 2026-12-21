@@ -400,6 +400,127 @@ describe('NewPipelineVersion', () => {
       });
     });
 
+    describe('sharing on upload', () => {
+      const multiUserProps = { namespace: 'ns', buildInfo: { apiServerMultiUser: true } };
+
+      async function addSharedNamespace(name: string): Promise<void> {
+        await userEvent.type(screen.getByLabelText(/Share with namespaces/), `${name}{enter}`);
+      }
+
+      it('uploads a private pipeline file with the shared namespaces', async () => {
+        await renderNewPipelineVersion('', multiUserProps, { withRef: true });
+        await userEvent.click(screen.getByLabelText(/Upload a file/i));
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        const file = new File(['file contents'], 'file_name', { type: 'text/plain' });
+        await simulateFileDrop([file]);
+        await addSharedNamespace('team-a, team-b');
+        await addSharedNamespace('team-a');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(uploadPipelineSpy).toHaveBeenCalled());
+
+        expect(uploadPipelineSpy).toHaveBeenLastCalledWith(
+          'test pipeline name',
+          '',
+          '',
+          file,
+          'ns',
+          undefined,
+          ['team-a', 'team-b'],
+        );
+      });
+
+      it('creates a private pipeline from url with sharing', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+        await addSharedNamespace('team-a');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
+
+        expect(createPipelineSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ namespace: 'ns', sharing: { namespaces: ['team-a'] } }),
+        );
+      });
+
+      it('blocks creation when a shared namespace is invalid', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+        await addSharedNamespace('ns');
+
+        expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+        expect(screen.getAllByText(/"ns" owns this pipeline already/).length).toBeGreaterThan(0);
+      });
+
+      it('creates a private pipeline when build info loads after the page', async () => {
+        await renderNewPipelineVersion('', { namespace: 'ns', buildInfo: undefined });
+        renderResult!.rerender(
+          <NewPipelineVersion {...(generateProps('') as any)} {...multiUserProps} />,
+        );
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+        await addSharedNamespace('team-a');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
+
+        expect(createPipelineSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ namespace: 'ns', sharing: { namespaces: ['team-a'] } }),
+        );
+      });
+
+      it('hides the input for shared pipelines, new versions and single user mode', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        expect(screen.getByLabelText(/Share with namespaces/)).toBeInTheDocument();
+
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+        expect(screen.queryByLabelText(/Share with namespaces/)).toBeNull();
+
+        await userEvent.click(
+          screen.getByLabelText('Create a new pipeline version under an existing pipeline'),
+        );
+        expect(screen.queryByLabelText(/Share with namespaces/)).toBeNull();
+
+        renderResult?.unmount();
+        await renderNewPipelineVersion('', { buildInfo: { apiServerMultiUser: false } });
+        expect(screen.queryByLabelText(/Share with namespaces/)).toBeNull();
+      });
+
+      it('does not send namespaces entered before switching to a shared pipeline', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+        await addSharedNamespace('team-a');
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
+
+        expect(createPipelineSpy.mock.calls[0][0].sharing).toBeUndefined();
+        expect(createPipelineSpy.mock.calls[0][0].namespace).toBeUndefined();
+      });
+    });
+
     it('creates private pipeline from url in multi user mode', async () => {
       await renderNewPipelineVersion('', {
         namespace: 'ns',
@@ -491,6 +612,7 @@ describe('NewPipelineVersion', () => {
         file,
         undefined,
         undefined,
+        [],
       );
     });
 
@@ -528,6 +650,7 @@ describe('NewPipelineVersion', () => {
         file,
         'ns',
         undefined,
+        [],
       );
     });
 
@@ -569,6 +692,7 @@ describe('NewPipelineVersion', () => {
         file,
         undefined,
         undefined,
+        [],
       );
     });
 
@@ -604,6 +728,7 @@ describe('NewPipelineVersion', () => {
         file,
         undefined,
         'https://github.com/example/repo',
+        [],
       );
     });
 

@@ -29,6 +29,9 @@ import { ButtonKeys } from 'src/lib/Buttons';
 import * as StaticFlow from 'src/lib/v2/StaticFlow';
 import template from 'src/data/test/lightweight_python_functions_v2_pipeline_rev.yaml?raw';
 import TestUtils, { mockResizeObserver } from 'src/TestUtils';
+import { CommonTestWrapper } from 'src/TestWrapper';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
+import { NamespaceContext } from 'src/lib/KubeflowClient';
 import { PageProps } from './Page';
 import PipelineDetails from './PipelineDetails';
 
@@ -736,6 +739,53 @@ describe('PipelineDetails', () => {
     const deleteBtn = instance.getInitialToolbarState().actions[ButtonKeys.DELETE_RUN];
     expect(deleteBtn).toBeDefined();
     expect(deleteBtn.disabled).toBeFalsy();
+  });
+
+  describe('namespace sharing', () => {
+    function renderInNamespace(namespace: string): PipelineDetails {
+      const detailsRef = React.createRef<PipelineDetails>();
+      render(
+        <CommonTestWrapper>
+          <BuildInfoContext.Provider value={{ apiServerMultiUser: true }}>
+            <NamespaceContext.Provider value={namespace}>
+              <PipelineDetails ref={detailsRef} {...generateProps(PIPELINE_VERSION_ID)} />
+            </NamespaceContext.Provider>
+          </BuildInfoContext.Provider>
+        </CommonTestWrapper>,
+      );
+      return detailsRef.current!;
+    }
+
+    function lastToolbarActions() {
+      const calls = updateToolbarSpy.mock.calls.filter((call) => call[0].actions);
+      return calls[calls.length - 1][0].actions;
+    }
+
+    it('makes a shared-in pipeline read-only for consumers', async () => {
+      testV2Pipeline.namespace = 'owner-ns';
+      const instance = renderInNamespace('consumer-ns');
+
+      expect(await screen.findByTestId('pipeline-sharing-consumer')).toHaveTextContent(
+        'Shared from owner-ns',
+      );
+      expect(screen.queryByRole('button', { name: 'Manage sharing' })).toBeNull();
+      for (const actions of [lastToolbarActions(), instance.getInitialToolbarState().actions]) {
+        expect(actions[ButtonKeys.NEW_PIPELINE_VERSION].disabled).toBe(true);
+        expect(actions[ButtonKeys.DELETE_RUN].disabled).toBe(true);
+        expect(actions[ButtonKeys.NEW_RUN_FROM_PIPELINE_VERSION].disabled).toBeFalsy();
+      }
+    });
+
+    it('lets the owner manage sharing and keeps owner actions enabled', async () => {
+      testV2Pipeline.namespace = 'owner-ns';
+      testV2Pipeline.sharing = { namespaces: ['team-a'] };
+      renderInNamespace('owner-ns');
+
+      expect(await screen.findByRole('button', { name: 'Manage sharing' })).toBeInTheDocument();
+      expect(screen.getByText('Shared with: team-a')).toBeInTheDocument();
+      expect(lastToolbarActions()[ButtonKeys.NEW_PIPELINE_VERSION].disabled).toBeFalsy();
+      expect(lastToolbarActions()[ButtonKeys.DELETE_RUN].disabled).toBeFalsy();
+    });
   });
 
   it('has a delete button, and it is disabled because no version is selected', async () => {

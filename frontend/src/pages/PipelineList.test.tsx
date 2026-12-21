@@ -316,10 +316,59 @@ describe('PipelineList', () => {
     });
     await renderPipelineList({ namespace: 'test-ns' });
     await waitForPipelinesLoad();
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 10, 'created_at desc', '');
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+      'test-ns',
+      '',
+      10,
+      'created_at desc',
+      '',
+      true,
+    );
     expect(getPipelineListState()).toHaveProperty('displayPipelines', [
       { expandState: ExpandState.COLLAPSED, display_name: 'pipeline1', name: 'pipeline1' },
     ]);
+  });
+
+  it('marks pipelines shared into the private view with their owner namespace', async () => {
+    listPipelinesSpy.mockResolvedValue({
+      pipelines: [
+        { pipeline_id: 'own', display_name: 'own pipeline', namespace: 'test-ns' },
+        { pipeline_id: 'foreign', display_name: 'foreign pipeline', namespace: 'owner-ns' },
+      ],
+    });
+    await renderPipelineList({ namespace: 'test-ns' });
+
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+      'test-ns',
+      '',
+      10,
+      'created_at desc',
+      '',
+      true,
+    );
+    expect(screen.getAllByTestId('shared-from-indicator')).toHaveLength(1);
+    const foreignRow = screen.getByText('foreign pipeline').closest('.tableRow');
+    expect(foreignRow?.textContent).toContain('Shared from owner-ns');
+    expect(screen.getByText('own pipeline').parentElement?.textContent).not.toContain(
+      'Shared from',
+    );
+  });
+
+  it('does not request or mark shared pipelines without a namespace', async () => {
+    listPipelinesSpy.mockResolvedValue({
+      pipelines: [{ pipeline_id: 'p', display_name: 'some pipeline', namespace: 'owner-ns' }],
+    });
+    await renderPipelineList();
+
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+      undefined,
+      '',
+      10,
+      'created_at desc',
+      '',
+      undefined,
+    );
+    expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
   });
 
   it('has a Refresh button, clicking it refreshes the pipeline list', async () => {
@@ -333,7 +382,14 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 10, 'created_at desc', '');
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+      'test-ns',
+      '',
+      10,
+      'created_at desc',
+      '',
+      true,
+    );
     expect(updateBannerSpy).toHaveBeenLastCalledWith({});
   });
 
@@ -364,7 +420,14 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(undefined, '', 10, 'created_at desc', '');
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+      undefined,
+      '',
+      10,
+      'created_at desc',
+      '',
+      undefined,
+    );
     expect(screen.getByText('test pipeline name0')).toBeVisible();
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({

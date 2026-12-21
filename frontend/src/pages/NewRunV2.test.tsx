@@ -353,6 +353,21 @@ describe('NewRunV2', () => {
     );
   });
 
+  it('shows the owner only for pipelines shared into the namespace', async () => {
+    const sharedPipeline = { ...ORIGINAL_TEST_PIPELINE, namespace: 'owner-ns' };
+    const { rerender } = renderNewRunV2({
+      namespace: 'owner-ns',
+      existingPipeline: sharedPipeline,
+    });
+    await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_NAME);
+    expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
+
+    rerender(buildNewRunV2Element({ namespace: 'consumer-ns', existingPipeline: sharedPipeline }));
+    expect(await screen.findByTestId('shared-from-indicator')).toHaveTextContent(
+      'Shared from owner-ns',
+    );
+  });
+
   it('exits to a safe return path when one is present in the query params', async () => {
     renderNewRunV2({
       location: {

@@ -27,6 +27,7 @@ import CustomTable, {
   Row,
 } from 'src/components/CustomTable';
 import { Description } from 'src/components/Description';
+import { getSharedFromNamespace, NameWithSharedFrom } from 'src/components/PipelineSharing';
 import { RoutePage, RouteParams } from 'src/components/Router';
 import { ToolbarProps } from 'src/components/Toolbar';
 import { commonCss, padding } from 'src/Css';
@@ -94,11 +95,16 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
     const columns: Column[] = [
       {
         customRenderer: this._nameCustomRenderer,
-        flex: 1,
+        // Leave room for the "Shared from" chip in the namespaced view.
+        flex: this.props.namespace ? 2 : 1,
         label: 'Pipeline name',
         sortKey: PipelineSortKeys.DISPLAY_NAME,
       },
-      { label: 'Description', flex: 3, customRenderer: descriptionCustomRenderer },
+      {
+        label: 'Description',
+        flex: this.props.namespace ? 2 : 3,
+        customRenderer: descriptionCustomRenderer,
+      },
       { label: 'Uploaded on', sortKey: PipelineSortKeys.CREATED_AT, flex: 1 },
     ];
 
@@ -107,7 +113,11 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
         expandState: p.expandState,
         id: p.pipeline_id!,
         otherFields: [
-          { display_name: p.display_name, name: p.name },
+          {
+            display_name: p.display_name,
+            name: p.name,
+            sharedFrom: getSharedFromNamespace(p, this.props.namespace),
+          },
           p.description!,
           formatDateString(p.created_at!),
         ] as any,
@@ -210,6 +220,8 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
         request.pageSize,
         request.sortBy,
         request.filter,
+        // Only the multi-user private view has a namespace; it also lists pipelines shared into it.
+        this.props.namespace ? true : undefined,
       );
       displayPipelines = response.pipelines || [];
       displayPipelines.forEach((exp) => (exp.expandState = ExpandState.COLLAPSED));
@@ -233,18 +245,29 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   }
 
   private _nameCustomRenderer: React.FC<
-    CustomRendererProps<{ display_name?: string; name: string }>
-  > = (props: CustomRendererProps<{ display_name?: string; name: string }>) => {
+    CustomRendererProps<{ display_name?: string; name: string; sharedFrom?: string }>
+  > = (
+    props: CustomRendererProps<{ display_name?: string; name: string; sharedFrom?: string }>,
+  ) => {
     return (
-      <Tooltip title={'Name: ' + (props.value?.name || '')} enterDelay={300} placement='top-start'>
-        <Link
-          onClick={(e) => e.stopPropagation()}
-          className={commonCss.link}
-          to={RoutePage.PIPELINE_DETAILS_NO_VERSION.replace(':' + RouteParams.pipelineId, props.id)}
+      <NameWithSharedFrom sharedFrom={props.value?.sharedFrom}>
+        <Tooltip
+          title={'Name: ' + (props.value?.name || '')}
+          enterDelay={300}
+          placement='top-start'
         >
-          {props.value?.display_name || props.value?.name}
-        </Link>
-      </Tooltip>
+          <Link
+            onClick={(e) => e.stopPropagation()}
+            className={commonCss.link}
+            to={RoutePage.PIPELINE_DETAILS_NO_VERSION.replace(
+              ':' + RouteParams.pipelineId,
+              props.id,
+            )}
+          >
+            {props.value?.display_name || props.value?.name}
+          </Link>
+        </Tooltip>
+      </NameWithSharedFrom>
     );
   };
 

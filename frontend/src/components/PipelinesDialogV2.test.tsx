@@ -97,10 +97,49 @@ describe('PipelinesDialog', () => {
     );
     await flushPromisesInAct();
 
-    expect(listPipelineSpy).toHaveBeenCalledWith('ns', '', 10, 'created_at desc', '');
+    expect(listPipelineSpy).toHaveBeenCalledWith('ns', '', 10, 'created_at desc', '', undefined);
     // Verify the display names are shown instead of the names
     screen.getByText('old mock pipeline name');
     screen.getByText('new mock pipeline name');
+  });
+
+  it('lists shared-in pipelines with their owner when includeSharedPipelines is set', async () => {
+    listPipelineSpy.mockResolvedValue({
+      pipelines: [
+        { ...oldPipeline, namespace: 'ns' },
+        { ...newPipeline, display_name: 'old mock pipeline name', namespace: 'owner-ns' },
+      ],
+    });
+    render(
+      <BuildInfoContext.Provider value={{ apiServerMultiUser: true }}>
+        <PipelinesDialogV2 {...generateProps()} includeSharedPipelines={true} />
+      </BuildInfoContext.Provider>,
+    );
+    await flushPromisesInAct();
+
+    expect(listPipelineSpy).toHaveBeenCalledWith('ns', '', 10, 'created_at desc', '', true);
+    expect(screen.getAllByText('old mock pipeline name')).toHaveLength(2);
+    expect(screen.getAllByTestId('shared-from-indicator')).toHaveLength(1);
+    screen.getByText('Shared from owner-ns');
+  });
+
+  it('does not list shared-in pipelines in the global tab or single user mode', async () => {
+    render(
+      <BuildInfoContext.Provider value={{ apiServerMultiUser: false }}>
+        <PipelinesDialogV2 {...generateProps()} includeSharedPipelines={true} />
+      </BuildInfoContext.Provider>,
+    );
+    await flushPromisesInAct();
+
+    expect(listPipelineSpy).toHaveBeenCalledWith(
+      undefined,
+      '',
+      10,
+      'created_at desc',
+      '',
+      undefined,
+    );
+    expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
   });
 
   it('it renders correctly in single user mode', async () => {
@@ -111,7 +150,14 @@ describe('PipelinesDialog', () => {
     );
     await flushPromisesInAct();
 
-    expect(listPipelineSpy).toHaveBeenCalledWith(undefined, '', 10, 'created_at desc', '');
+    expect(listPipelineSpy).toHaveBeenCalledWith(
+      undefined,
+      '',
+      10,
+      'created_at desc',
+      '',
+      undefined,
+    );
     // Verify the display names are shown instead of the names
     screen.getByText('old mock pipeline name');
     screen.getByText('new mock pipeline name');

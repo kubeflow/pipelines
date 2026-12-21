@@ -19,7 +19,7 @@ import { classes } from 'typestyle';
 import { padding, commonCss } from 'src/Css';
 import ResourceSelector from 'src/pages/ResourceSelector';
 import { Apis, PipelineSortKeys } from 'src/lib/Apis';
-import { Column } from './CustomTable';
+import { Column, CustomRendererProps } from './CustomTable';
 import { V2Pipeline } from 'src/apisv2/pipeline';
 import Buttons from 'src/lib/Buttons';
 import { PageProps } from 'src/pages/Page';
@@ -28,6 +28,8 @@ import Toolbar, { ToolbarActionMap } from 'src/components/Toolbar';
 import { PipelineTabsHeaders, PipelineTabsTooltips } from 'src/pages/PrivateAndSharedPipelines';
 import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { convertPipelineToResource } from 'src/lib/ResourceConverter';
+import { NameWithTooltip } from 'src/components/CustomTableNameColumn';
+import { getSharedFromNamespace, NameWithSharedFrom } from 'src/components/PipelineSharing';
 
 import { Button, Dialog, DialogActions, DialogContent } from '@mui/material';
 
@@ -43,6 +45,9 @@ export interface PipelinesDialogV2Props extends PageProps {
   namespace: string | undefined; // use context or make it optional?
   pipelineSelectorColumns: Column[];
   toolbarActionMap?: ToolbarActionMap;
+  // Lists pipelines shared into the namespace in the private tab. Leave unset where the selected
+  // pipeline must be owned, such as when uploading a version.
+  includeSharedPipelines?: boolean;
 }
 
 const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.Element | null => {
@@ -50,6 +55,21 @@ const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.E
   const [view, setView] = React.useState(NamespacedAndSharedTab.NAMESPACED);
   const [unconfirmedSelectedPipeline, setUnconfirmedSelectedPipeline] =
     React.useState<V2Pipeline>();
+  const listNamespace =
+    buildInfo?.apiServerMultiUser && view === NamespacedAndSharedTab.NAMESPACED
+      ? props.namespace
+      : undefined;
+  const includeShared = !!listNamespace && !!props.includeSharedPipelines;
+  // The first selector column is the pipeline name; tag shared-in rows with their owner so
+  // same-named pipelines from different namespaces can be told apart.
+  const { pipelineSelectorColumns } = props;
+  const columns = React.useMemo(() => {
+    if (!includeShared) return pipelineSelectorColumns;
+    const nameRenderer = PipelineNameWithOwner(listNamespace);
+    return pipelineSelectorColumns.map((column, index) =>
+      index === 0 ? { ...column, customRenderer: nameRenderer } : column,
+    );
+  }, [includeShared, listNamespace, pipelineSelectorColumns]);
 
   function getPipelinesList(): React.JSX.Element {
     return (
@@ -63,20 +83,19 @@ const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.E
           filter?: string,
         ) => {
           const response = await Apis.pipelineServiceApiV2.listPipelines(
-            buildInfo?.apiServerMultiUser && view === NamespacedAndSharedTab.NAMESPACED
-              ? props.namespace
-              : undefined,
+            listNamespace,
             page_token,
             page_size,
             sort_by,
             filter,
+            includeShared ? true : undefined,
           );
           return {
             nextPageToken: response.next_page_token || '',
             resources: response.pipelines?.map((p) => convertPipelineToResource(p)) || [],
           };
         }}
-        columns={props.pipelineSelectorColumns}
+        columns={columns}
         emptyMessage='No pipelines found. Upload a pipeline and then try again.'
         initialSortColumn={PipelineSortKeys.CREATED_AT}
         selectionCleared={() => setUnconfirmedSelectedPipeline(undefined)}
@@ -167,5 +186,20 @@ const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.E
     </Dialog>
   );
 };
+
+type PipelineNameValue = { display_name?: string; name?: string; namespace?: string };
+
+function PipelineNameWithOwner(currentNamespace: string | undefined) {
+  const Renderer: React.FC<CustomRendererProps<PipelineNameValue>> = (rendererProps) => {
+    return (
+      <NameWithSharedFrom
+        sharedFrom={getSharedFromNamespace(rendererProps.value, currentNamespace)}
+      >
+        <NameWithTooltip {...rendererProps} />
+      </NameWithSharedFrom>
+    );
+  };
+  return Renderer;
+}
 
 export default PipelinesDialogV2;

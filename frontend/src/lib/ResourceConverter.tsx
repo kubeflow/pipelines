@@ -36,6 +36,7 @@ export function convertPipelineToResource(p: V2Pipeline): BaseResource {
     description: p.description,
     created_at: p.created_at,
     error: p.error?.toString(),
+    namespace: p.namespace,
   };
 }
 

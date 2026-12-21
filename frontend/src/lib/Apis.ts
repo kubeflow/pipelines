@@ -482,6 +482,7 @@ export class Apis {
     pipelineData: File,
     namespace?: string,
     codeSourceUrl?: string,
+    sharedNamespaces: string[] = [],
   ): Promise<V2Pipeline> {
     const fd = new FormData();
     fd.append('uploadfile', pipelineData, pipelineData.name);
@@ -494,6 +495,9 @@ export class Apis {
     }
     if (codeSourceUrl) {
       query = `${query}&code_source_url=${encodeURIComponent(codeSourceUrl)}`;
+    }
+    for (const sharedNamespace of sharedNamespaces) {
+      query = `${query}&shared_namespaces=${encodeURIComponent(sharedNamespace)}`;
     }
 
     return await this._fetchAndParse<V2Pipeline>('/pipelines/upload', v2Prefix, query, {

@@ -170,7 +170,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
           error: (r as any).error,
           id: r.id!,
           otherFields: [
-            { display_name: r.display_name, name: r.name },
+            { display_name: r.display_name, name: r.name, namespace: r.namespace },
             r.description,
             formatDateString(r.created_at),
           ] as any,

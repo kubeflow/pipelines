@@ -24,7 +24,10 @@ import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
 import { classes } from 'typestyle';
 import { V2ListPipelineVersionsResponse, V2Pipeline, V2PipelineVersion } from 'src/apisv2/pipeline';
 import { QUERY_PARAMS, RoutePage, RouteParams } from 'src/components/Router';
-import { ToolbarProps } from 'src/components/Toolbar';
+import { ToolbarActionMap, ToolbarProps } from 'src/components/Toolbar';
+import { getSharedFromNamespace } from 'src/components/PipelineSharing';
+import { PipelineSharingPanel } from 'src/components/PipelineSharingPanel';
+import { NamespaceContext } from 'src/lib/KubeflowClient';
 import { commonCss, padding } from 'src/Css';
 import Buttons, { ButtonKeys } from 'src/lib/Buttons';
 import { URLParser } from 'src/lib/URLParser';
@@ -53,6 +56,9 @@ type Origin = {
 };
 
 class PipelineDetails extends Page<{}, PipelineDetailsState> {
+  static contextType = NamespaceContext;
+  declare context: React.ContextType<typeof NamespaceContext>;
+
   constructor(props: any) {
     super(props);
 
@@ -123,7 +129,10 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
           pipelineVersionIdFromParams ? true : false /* useCurrentResource */,
         );
       return {
-        actions: buttons.getToolbarActionMap(),
+        actions: this._restrictConsumerActions(
+          buttons.getToolbarActionMap(),
+          this.state?.v2Pipeline,
+        ),
         breadcrumbs: [{ displayName: 'Pipelines', href: RoutePage.PIPELINES }],
         pageTitle: this.props.params[RouteParams.pipelineId] ?? '',
       };
@@ -140,6 +149,12 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
             <CircularProgress />
             <div>Currently loading pipeline information</div>
           </div>
+        )}
+        {!this.state.graphIsLoading && (
+          <PipelineSharingPanel
+            pipeline={v2Pipeline}
+            onPipelineUpdated={(pipeline) => this.setStateSafe({ v2Pipeline: pipeline })}
+          />
         )}
         {!this.state.graphIsLoading && (
           <PipelineDetailsV2
@@ -334,6 +349,7 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
         return;
       }
 
+      this._restrictConsumerActions(toolbarActions, v2Pipeline);
       v2SelectedVersion = await this.getSelectedVersion(pipelineId, versionId);
 
       if (!v2SelectedVersion) {
@@ -432,6 +448,23 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
       await this.showPageError('Error: failed to generate Pipeline graph.', err);
       return [];
     }
+  }
+
+  // Consumers of a shared-in pipeline are read-only; the server would reject these actions.
+  private _restrictConsumerActions(
+    actions: ToolbarActionMap,
+    pipeline: V2Pipeline | null | undefined,
+  ): ToolbarActionMap {
+    if (!getSharedFromNamespace(pipeline, this.context)) {
+      return actions;
+    }
+    const disabledTitle = 'Only the owner namespace can change a shared pipeline';
+    for (const key of [ButtonKeys.NEW_PIPELINE_VERSION, ButtonKeys.DELETE_RUN]) {
+      if (actions[key]) {
+        actions[key] = { ...actions[key], disabled: true, disabledTitle };
+      }
+    }
+    return actions;
   }
 
   private _deleteCallback(_: string[], success: boolean): void {
