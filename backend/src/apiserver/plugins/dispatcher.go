@@ -350,7 +350,7 @@ func (d *RunPluginDispatcherImpl) RetrieveMultiUserModeConfigOverrides(ctx conte
 	if common.IsMultiUserMode() {
 		launcherNamespacePluginCfgs, err := GetLauncherNamespacePluginConfigsMap(ctx, d.kubeClients.GetClientSet(), namespace)
 		if err != nil {
-			return nil, fmt.Errorf("failed to retrieve launcher namespace plugin configs for run %q: %v", runID, err)
+			return nil, fmt.Errorf("failed to retrieve launcher namespace plugin configs for run %q: %w", runID, err)
 		}
 		return launcherNamespacePluginCfgs, nil
 	}

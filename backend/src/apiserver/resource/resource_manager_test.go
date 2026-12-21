@@ -122,11 +122,16 @@ users:
 // value when the test completes.
 func setupMLflowViperConfig(t *testing.T, endpoint string) {
 	t.Helper()
+	setupMLflowViperConfigWithTimeout(t, endpoint, "10s")
+}
+
+func setupMLflowViperConfigWithTimeout(t *testing.T, endpoint, timeout string) {
+	t.Helper()
 	origConfig := viper.Get("plugins.mlflow")
 	hadConfig := viper.IsSet("plugins.mlflow")
 	viper.Set("plugins.mlflow", map[string]interface{}{
 		"endpoint": endpoint,
-		"timeout":  "10s",
+		"timeout":  timeout,
 	})
 	t.Cleanup(func() {
 		if hadConfig {

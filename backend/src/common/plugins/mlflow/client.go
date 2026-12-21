@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cenkalti/backoff"
@@ -600,10 +601,10 @@ func (c *Client) findRunByIdempotencyTag(ctx context.Context, experimentID, idem
 // non-idempotent creates are retried separately with duplicate protection, and
 // log-batch is not retried because MLflow params are immutable.
 func (c *Client) callWithIdempotentRetry(ctx context.Context, call func() ([]byte, error)) ([]byte, error) {
-	var lastErr error
+	var lastErr, answer error
 	for attempt := 0; attempt < MaxIdempotentAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, endedBy(err, answer)
 		}
 		body, err := call()
 		if err == nil {
@@ -613,13 +614,46 @@ func (c *Client) callWithIdempotentRetry(ctx context.Context, call func() ([]byt
 			return nil, err
 		}
 		lastErr = err
+		answer = lastAnswerOf(err, answer)
 		if attempt < MaxIdempotentAttempts-1 {
 			if !sleepWithContext(ctx, idempotentRetryBackoff(attempt)) {
-				return nil, ctx.Err()
+				return nil, endedBy(ctx.Err(), answer)
 			}
 		}
 	}
+	if answer != nil {
+		return nil, answer
+	}
 	return nil, lastErr
+}
+
+// lastAnswerOf returns the answer to keep after an attempt failed with err. A
+// timeout keeps it because the attempt never heard back. A connection failure
+// drops it because the server is not answering now.
+func lastAnswerOf(err, answer error) error {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return err
+	}
+	var failed *connectionFailedError
+	if errors.As(err, &failed) {
+		return nil
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return answer
+	}
+	return nil
+}
+
+// endedBy returns the error for a call whose context is done. A deadline does
+// not hide an answer the server already gave: callers decide on its status.
+// Cancellation always wins.
+func endedBy(ctxErr, answer error) error {
+	if answer != nil && errors.Is(ctxErr, context.DeadlineExceeded) {
+		return answer
+	}
+	return ctxErr
 }
 
 // isRetryableTransientError reports whether an error is transient and therefore
@@ -798,7 +832,8 @@ func (e *createRunParseError) Unwrap() error {
 
 // APIError represents an error response from the MLflow REST API.
 type APIError struct {
-	StatusCode int
+	// StatusCode is the HTTP status. The body must not set it.
+	StatusCode int    `json:"-"`
 	ErrorCode  string `json:"error_code"`
 	Message    string `json:"message"`
 }
@@ -860,9 +895,15 @@ func (c *Client) postJSON(ctx context.Context, path string, body interface{}) ([
 }
 
 func (c *Client) do(req *http.Request) ([]byte, error) {
+	failed := new(atomic.Bool)
+	req = req.WithContext(context.WithValue(req.Context(), connectionFailedKey{}, failed))
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("MLflow request %s %s failed: %w", req.Method, req.URL.Path, err)
+		err = fmt.Errorf("MLflow request %s %s failed: %w", req.Method, req.URL.Path, err)
+		if failed.Load() {
+			err = &connectionFailedError{err}
+		}
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -918,6 +959,9 @@ func (rt *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	var resp *http.Response
+	// lastAnswer is the last 5xx the server gave. When retries end without a
+	// better outcome it is what the caller sees, so the status is not lost.
+	var lastAnswer *http.Response
 	operation := func() error {
 		if ctxErr := req.Context().Err(); ctxErr != nil {
 			return backoff.Permanent(ctxErr)
@@ -937,6 +981,17 @@ func (rt *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return backoff.Permanent(err)
 			}
+			// http.Client.Timeout can cancel the attempt with a plain error
+			// just before the context reports its deadline.
+			if deadline, ok := req.Context().Deadline(); ok && !time.Now().Before(deadline) {
+				return backoff.Permanent(err)
+			}
+			// http.Client replaces the error when its timer fires, so a flag on
+			// the context tells the caller that a connection failure happened.
+			if failed, ok := req.Context().Value(connectionFailedKey{}).(*atomic.Bool); ok {
+				failed.Store(true)
+			}
+			lastAnswer = nil
 			glog.Warningf("MLflow request %s %s failed (will retry): %v", req.Method, req.URL.Path, err)
 			return err
 		}
@@ -950,12 +1005,20 @@ func (rt *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 			return backoff.Permanent(&roundTripError{statusCode: resp.StatusCode})
 		}
 
-		// 5xx — server error, retryable. Drain and close the body so the
-		// connection can be reused on the next attempt.
+		// Anything else is retried. Drain and close the body so the connection
+		// can be reused on the next attempt. Only a 5xx is kept as the answer:
+		// a kept redirect would be followed with the credentials, and a POST
+		// would be replayed or turned into a GET.
 		statusCode := resp.StatusCode
 		glog.Warningf("MLflow request %s %s returned %d (will retry)", req.Method, req.URL.Path, statusCode)
-		io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
+		if statusCode >= http.StatusInternalServerError {
+			lastAnswer = bufferAnswer(resp)
+		} else {
+			// The last attempt describes the server now, so an earlier 5xx goes.
+			lastAnswer = nil
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
 		resp = nil
 		return fmt.Errorf("server returned %d", statusCode)
 	}
@@ -980,10 +1043,43 @@ func (rt *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 		if resp != nil {
 			return resp, nil
 		}
+		// Retries that run out or hit a deadline after a 5xx end with that
+		// answer. Cancellation still ends the call with its own error.
+		if ctxErr := req.Context().Err(); errors.Is(ctxErr, context.Canceled) {
+			return nil, ctxErr
+		}
+		if lastAnswer != nil {
+			return lastAnswer, nil
+		}
 		return nil, err
 	}
 	return resp, nil
 }
+
+// maxBufferedAnswerBytes bounds the body kept from a 5xx answer.
+const maxBufferedAnswerBytes = 64 << 10
+
+// bufferAnswer reads the body of resp, closes it so the connection can be
+// reused, and returns a copy that can be handed to the caller later.
+func bufferAnswer(resp *http.Response) *http.Response {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBufferedAnswerBytes))
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	answer := *resp
+	answer.Body = io.NopCloser(bytes.NewReader(body))
+	answer.ContentLength = int64(len(body))
+	return &answer
+}
+
+// connectionFailedKey carries the flag that retryRoundTripper sets when a
+// request fails on the connection and is retried.
+type connectionFailedKey struct{}
+
+// connectionFailedError marks an attempt in which the transport saw a
+// connection failure, even when a timeout ended the attempt afterwards.
+type connectionFailedError struct{ error }
+
+func (e *connectionFailedError) Unwrap() error { return e.error }
 
 // roundTripError is a sentinel used by retryRoundTripper to signal a permanent
 // (non-retryable) HTTP status to the backoff loop while preserving the response.
