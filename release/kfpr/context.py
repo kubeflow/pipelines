@@ -32,6 +32,8 @@ class ReleaseContext:
     previous_release: str = ''
     previous_sdk_release: str = ''
     release_target: str = ''
+    # Per invocation only. A saved checkpoint never authorizes publication.
+    sdk_warning_ack: tuple[str, ...] | None = None
 
 
 def collect_context(

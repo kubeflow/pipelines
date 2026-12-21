@@ -142,6 +142,7 @@ class QualifiedPublicationTest(unittest.TestCase):
         self.addCleanup(review.stop)
         for target in (
             'qualification.require_qualification',
+            'downstream.check_sdk',
             'rtd.publish_backend_docs',
             '_ensure_release_tag',
             '_should_set_backend_latest',

@@ -53,6 +53,7 @@ class PatchPublicationTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
         for target in (
             'qualification.require_qualification',
+            'downstream.check_sdk',
             'rtd.publish_backend_docs',
             '_ensure_release_tag',
         ):
