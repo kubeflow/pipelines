@@ -133,7 +133,7 @@ func (o *GetTaskParams) WithRunID(runID string) *GetTaskParams {
 	return o
 }
 
-// SetRunID adds the runId to the get task params.
+// SetRunID adds the runID to the get task params.
 func (o *GetTaskParams) SetRunID(runID string) {
 	o.RunID = runID
 }
@@ -144,7 +144,7 @@ func (o *GetTaskParams) WithTaskID(taskID string) *GetTaskParams {
 	return o
 }
 
-// SetTaskID adds the taskId to the get task params.
+// SetTaskID adds the taskID to the get task params.
 func (o *GetTaskParams) SetTaskID(taskID string) {
 	o.TaskID = taskID
 }

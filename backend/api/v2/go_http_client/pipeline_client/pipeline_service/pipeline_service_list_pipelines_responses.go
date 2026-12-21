@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_model"
 )
 
@@ -51,32 +52,32 @@ type PipelineServiceListPipelinesOK struct {
 	Payload *pipeline_model.V2ListPipelinesResponse
 }
 
-// IsSuccess returns true when this pipeline service list pipelines o k response has a 2xx status code
+// IsSuccess returns true when this pipeline service list pipelines OK response has a 2xx status code
 func (o *PipelineServiceListPipelinesOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this pipeline service list pipelines o k response has a 3xx status code
+// IsRedirect returns true when this pipeline service list pipelines OK response has a 3xx status code
 func (o *PipelineServiceListPipelinesOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this pipeline service list pipelines o k response has a 4xx status code
+// IsClientError returns true when this pipeline service list pipelines OK response has a 4xx status code
 func (o *PipelineServiceListPipelinesOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this pipeline service list pipelines o k response has a 5xx status code
+// IsServerError returns true when this pipeline service list pipelines OK response has a 5xx status code
 func (o *PipelineServiceListPipelinesOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this pipeline service list pipelines o k response a status code equal to that given
+// IsCode returns true when this pipeline service list pipelines OK response a status code equal to that given
 func (o *PipelineServiceListPipelinesOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the pipeline service list pipelines o k response
+// Code gets the status code for the pipeline service list pipelines OK response
 func (o *PipelineServiceListPipelinesOK) Code() int {
 	return 200
 }

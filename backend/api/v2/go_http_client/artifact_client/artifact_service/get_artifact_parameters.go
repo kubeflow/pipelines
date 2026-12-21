@@ -130,7 +130,7 @@ func (o *GetArtifactParams) WithArtifactID(artifactID string) *GetArtifactParams
 	return o
 }
 
-// SetArtifactID adds the artifactId to the get artifact params.
+// SetArtifactID adds the artifactID to the get artifact params.
 func (o *GetArtifactParams) SetArtifactID(artifactID string) {
 	o.ArtifactID = artifactID
 }

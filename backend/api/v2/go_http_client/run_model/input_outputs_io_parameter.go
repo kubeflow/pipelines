@@ -12,7 +12,7 @@ import (
 	"github.com/go-openapi/swag/typeutils"
 )
 
-// InputOutputsIOParameter input outputs i o parameter
+// InputOutputsIOParameter input outputs io parameter
 //
 // swagger:model InputOutputsIOParameter
 type InputOutputsIOParameter struct {
@@ -32,7 +32,7 @@ type InputOutputsIOParameter struct {
 	Value any `json:"value,omitempty"`
 }
 
-// Validate validates this input outputs i o parameter
+// Validate validates this input outputs io parameter
 func (m *InputOutputsIOParameter) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -96,7 +96,7 @@ func (m *InputOutputsIOParameter) validateType(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validate this input outputs i o parameter based on the context it is used
+// ContextValidate validate this input outputs io parameter based on the context it is used
 func (m *InputOutputsIOParameter) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 

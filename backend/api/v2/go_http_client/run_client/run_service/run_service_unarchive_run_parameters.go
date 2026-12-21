@@ -135,7 +135,7 @@ func (o *RunServiceUnarchiveRunParams) WithExperimentID(experimentID *string) *R
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service unarchive run params.
+// SetExperimentID adds the experimentID to the run service unarchive run params.
 func (o *RunServiceUnarchiveRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
@@ -146,7 +146,7 @@ func (o *RunServiceUnarchiveRunParams) WithRunID(runID string) *RunServiceUnarch
 	return o
 }
 
-// SetRunID adds the runId to the run service unarchive run params.
+// SetRunID adds the runID to the run service unarchive run params.
 func (o *RunServiceUnarchiveRunParams) SetRunID(runID string) {
 	o.RunID = runID
 }

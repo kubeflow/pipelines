@@ -130,7 +130,7 @@ func (o *RecurringRunServiceEnableRecurringRunParams) WithRecurringRunID(recurri
 	return o
 }
 
-// SetRecurringRunID adds the recurringRunId to the recurring run service enable recurring run params.
+// SetRecurringRunID adds the recurringRunID to the recurring run service enable recurring run params.
 func (o *RecurringRunServiceEnableRecurringRunParams) SetRecurringRunID(recurringRunID string) {
 	o.RecurringRunID = recurringRunID
 }

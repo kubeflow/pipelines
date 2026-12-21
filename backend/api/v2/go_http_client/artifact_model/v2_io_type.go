@@ -127,7 +127,7 @@ func (m V2IOType) validateV2IOTypeEnum(path, location string, value V2IOType) er
 	return nil
 }
 
-// Validate validates this v2 i o type
+// Validate validates this v2 io type
 func (m V2IOType) Validate(formats strfmt.Registry) error {
 	var res []error
 
@@ -142,7 +142,7 @@ func (m V2IOType) Validate(formats strfmt.Registry) error {
 	return nil
 }
 
-// ContextValidate validates this v2 i o type based on context it is used
+// ContextValidate validates this v2 io type based on context it is used
 func (m V2IOType) ContextValidate(_ context.Context, _ strfmt.Registry) error {
 	return nil
 }
