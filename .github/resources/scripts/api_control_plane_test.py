@@ -61,16 +61,18 @@ case "$3 $4" in
     echo 'etcd_disk_backend_commit_duration_seconds_count 19'
     echo 'other_metric{key="PRIVATE"} 12' ;;
   "crictl ps")
-    echo abc123
-    case "$*" in *" ps -a "*" --last 2 "*) echo def456 ;; esac ;;
+    echo abc123abc123aaaa
+    # --last includes stopped containers regardless of --all.
+    case " $* " in *" --last 2 "*|*" --last=2 "*) echo def456def456bbbb ;; esac ;;
   "crictl logs")
+    if [ "$8" = def456def456bbbb ]; then
+      echo '2026-12-17T23:42:38.123Z {"msg":"failed","error":"etcdserver: request timed out","key":"PRIVATE"}' >&2
+      exit 0
+    fi
     echo '2026-12-17T23:42:37.123Z {"msg":"ok","request":"slow fdatasync PRIVATE"}'
     echo '2026-12-17T23:42:39.123Z {"msg":"apply request took too long","request":"PRIVATE"}'
     echo '2026-12-17T23:42:40.123Z {"msg":"slow fdatasync","path":"PRIVATE"}'
-    echo '2026-12-17T23:42:41.123Z malformed slow disk PRIVATE'
-    if [ "$8" = def456 ]; then
-      echo '2026-12-17T23:42:38.123Z {"msg":"failed","error":"etcdserver: request timed out","key":"PRIVATE"}' >&2
-    fi ;;
+    echo '2026-12-17T23:42:41.123Z malformed slow disk PRIVATE' ;;
   *) exit 3 ;;
 esac
 """)
@@ -99,10 +101,13 @@ esac
                 self.assertNotIn('23:42:37', output)
                 self.assertNotIn('23:42:41', output)
                 for component in ('etcd', 'kube-apiserver'):
-                    self.assertIn(
-                        f'{component} 2026-12-17T23:42:38.123Z etcd request timeout',
-                        output,
-                    )
+                    current = f'=== {component} container abc123abc123 ==='
+                    previous = f'=== {component} container def456def456 ==='
+                    warning = f'{component} 2026-12-17T23:42:38.123Z etcd request timeout'
+                    self.assertIn(current, output)
+                    self.assertIn(f'{previous}\n{warning}', output)
+                self.assertNotIn('abc123abc123aaaa', output)
+                self.assertNotIn('def456def456bbbb', output)
                 self.assertNotIn('PRIVATE', output)
 
     @unittest.skipUnless(shutil.which('timeout'), 'requires GNU timeout')
