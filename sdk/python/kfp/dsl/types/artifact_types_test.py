@@ -64,6 +64,17 @@ class ArtifactsTest(unittest.TestCase):
             expected_json = json.load(json_file)
             self.assertEqual(expected_json, metrics.metadata)
 
+    def test_confusion_matrix_rows_do_not_share_input(self):
+        metrics = dsl.ClassificationMetrics()
+        row = [0, 0]
+        metrics.log_confusion_matrix(['cat', 'dog'], [row, row])
+        metrics.log_confusion_matrix_cell('cat', 'dog', 3)
+        self.assertEqual(row, [0, 0])
+        self.assertEqual(
+            metrics.metadata['confusionMatrix']['rows'],
+            [{'row': [0, 3]}, {'row': [0, 0]}],
+        )
+
 
 @contextlib.contextmanager
 def set_temporary_task_root(task_root: str):
