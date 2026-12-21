@@ -81,6 +81,8 @@ The development branch for KFP 3.0 resolves this exposure by removing the shared
 
 Legacy Python visualization remains disabled by default and available by opt-in in 2.18.2. The following 2.18 release will remove the service completely.
 
+**Correction for 2.18.3.** The service remained available in 2.18.3. Python visualization generation was still disabled by default and could be enabled with [`ENABLE_PYTHON_VISUALIZATIONS=true`](https://github.com/kubeflow/pipelines/blob/2.18.3/backend/src/apiserver/visualization/README.md).
+
 ### Bug fixes
 
 * **sdk**: preserve string literals in local pipeline conditions ([#15843](https://github.com/kubeflow/pipelines/pull/15843))
