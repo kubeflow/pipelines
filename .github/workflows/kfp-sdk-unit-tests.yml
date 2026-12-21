@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   sdk-unit-tests:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ['3.9', '3.13']
