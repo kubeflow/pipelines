@@ -6,7 +6,7 @@ echo "SeaweedFS Security Test - Namespace Isolation + KServe HeadBucket Check"
 # Requires SeaweedFS >= 4.32 (PR #9792): older builds ignore the s3:prefix
 # condition on ListBucket and leak cross-namespace listings.
 #
-# s3_helper.py exit codes: 0 = ALLOWED, 1 = DENIED/failed.
+# s3_helper.py exit codes: 0 = ALLOWED, 1 = DENIED, 2 = ERROR.
 # This script runs ALL checks and reports each, so a single run shows the full
 # picture instead of bailing on the first failure.
 
@@ -123,7 +123,13 @@ failures=0
 check() {
     local desc=$1 expect=$2; shift 2
     local result
-    if run_as "$@"; then result=allow; else result=deny; fi
+    if run_as "$@"; then
+        result=allow
+    elif [ "$?" -eq 1 ]; then
+        result=deny
+    else
+        result=error
+    fi
     if [ "$result" = "$expect" ]; then
         echo "PASS [$result]: $desc"
     else
@@ -158,9 +164,11 @@ main() {
     check "own-namespace prefix list" allow \
         test-profile-1 list --prefix "private-artifacts/test-profile-1/"
 
-    # Top-level delimited browse MUST be allowed (folder names only).
+    # Top-level delimited browse MUST be allowed without listing nested keys.
     check "top-level delimited browse" allow \
         test-profile-2 list --prefix "" --delimiter "/"
+    check "top-level delimited browse without explicit prefix" allow \
+        test-profile-2 list --no-prefix --delimiter "/"
 
     # Negative: cross-namespace object read MUST be denied.
     check "cross-namespace download" deny \
@@ -184,6 +192,8 @@ main() {
     # Negative: deep cross-namespace prefix listing MUST be denied.
     check "cross-namespace deep prefix list" deny \
         test-profile-2 list --prefix "private-artifacts/test-profile-1/"
+    check "cross-namespace delimited prefix list" deny \
+        test-profile-2 list --prefix "private-artifacts/test-profile-1/" --delimiter "/"
 
     # Negative: flat (no-delimiter) bucket-wide listing MUST be denied,
     # since it would enumerate every namespace's object keys.

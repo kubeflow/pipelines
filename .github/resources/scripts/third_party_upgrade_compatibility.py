@@ -646,9 +646,24 @@ def verify_old_credentials_rejected(old: Credentials, current: Credentials,
             f'Pre-upgrade default credential still accepted on port {port}')
 
 
+def verify_root_browse(user):
+    for parameters in ({'Prefix': ''}, {}):
+        pages = user.get_paginator('list_objects_v2').paginate(
+            Bucket=BUCKET, Delimiter='/', **parameters)
+        found_shared = False
+        for page in pages:
+            if any(prefix['Prefix'] == 'shared/'
+                   for prefix in page.get('CommonPrefixes', [])):
+                found_shared = True
+        if not found_shared:
+            raise AssertionError(
+                'Retained profile could not browse shared/ after upgrade')
+
+
 def exercise_profile(admin_credentials: Credentials,
                      evidence: Path,
-                     namespace: str = 'compat-user') -> dict:
+                     namespace: str = 'compat-user',
+                     retained_secret: dict | None = None) -> dict:
     """Check retained data and issue reusable credentials through the
     webhook."""
     # The webhook is invoked directly; installing Metacontroller is unnecessary for this contract test.
@@ -686,6 +701,10 @@ def exercise_profile(admin_credentials: Credentials,
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
         s3 = client(endpoint, *admin_credentials)
         verify_state(s3)
+        if retained_secret:
+            # Check controller-first migration before another sync can repair it.
+            verify_root_browse(
+                client(endpoint, *secret_credentials(retained_secret)))
         with forward(
                 'kubeflow-pipelines-profile-controller',
                 PROFILE_LOCAL_PORT,
@@ -695,6 +714,12 @@ def exercise_profile(admin_credentials: Credentials,
         ) as webhook:
             secret = sync_profile(webhook, namespace, webhook_token,
                                   tls_context)
+            # Exercise migration with an existing key on both the old and
+            # upgraded stores, corresponding to the two rollout orders.
+            s3.put_bucket_policy(
+                Bucket=BUCKET,
+                Policy=(PROFILE /
+                        'testdata/4.54-bucket-policy.json').read_text())
             repeated = sync_profile(webhook, namespace, webhook_token,
                                     tls_context, secret)
             if repeated['data'] != secret['data']:
@@ -709,6 +734,7 @@ def exercise_profile(admin_credentials: Credentials,
             Key=f'private-artifacts/{namespace}/after-upgrade',
             Body=PAYLOAD,
         )
+        verify_root_browse(user)
         verify_payload(user, f'private-artifacts/{namespace}/after-upgrade')
         verify_state(s3)
     kubectl('rollout', 'restart',
@@ -764,6 +790,7 @@ def verify_after_restart(admin_credentials: Credentials, secret: dict,
             endpoint,
             *secret_credentials(secret),
         )
+        verify_root_browse(user)
         verify_payload(user, 'private-artifacts/compat-user/after-upgrade')
     final_uid = json.loads(
         kubectl('get', 'pvc', 'seaweedfs-pvc', '-o', 'json'))['metadata']['uid']
@@ -846,7 +873,11 @@ def exercise(evidence: Path,
     verify_workload_drain(storage, old_credentials, evidence)
     credentials = current_admin_credentials()
     verify_manifest_reapply(storage)
-    exercise_profile(credentials, evidence, namespace='compat-after-upgrade')
+    exercise_profile(
+        credentials,
+        evidence,
+        namespace='compat-after-upgrade',
+        retained_secret=secret)
     verify_old_credentials_rejected(old_credentials, credentials, evidence)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     verify_old_credentials_rejected(old_credentials, credentials, evidence)

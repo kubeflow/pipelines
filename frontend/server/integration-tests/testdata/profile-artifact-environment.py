@@ -32,10 +32,12 @@ botocore.session.get_session = Mock(
 spec = importlib.util.spec_from_file_location("profile_sync", producer_path)
 producer = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
-with patch.dict(sys.modules, {
-        "botocore": botocore,
-        "botocore.session": botocore.session,
-}):
+with patch.dict(
+        sys.modules, {
+            "botocore": botocore,
+            "botocore.session": botocore.session,
+            "botocore.config": Mock(Config=dict),
+        }):
     spec.loader.exec_module(producer)
 print(
     json.dumps({

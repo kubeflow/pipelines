@@ -2,12 +2,15 @@ import base64
 import copy
 import json
 import os
+from pathlib import Path
 import socket
 import ssl
 import threading
 from unittest import mock
 from urllib.error import HTTPError
 
+from botocore.exceptions import ClientError
+from botocore.exceptions import ReadTimeoutError
 import init_webhook_auth
 import pytest
 import requests
@@ -247,7 +250,16 @@ def post_sync(server, parent, attachments):
 
 
 @pytest.fixture
-def start_sync_server():
+def bucket_client(monkeypatch):
+    client = mock.Mock()
+    client.get_bucket_policy.return_value = {'Policy': '{"Statement": []}'}
+    monkeypatch.setattr(sync, 's3', client)
+    monkeypatch.setattr(sync, 'policy_client', client, raising=False)
+    return client
+
+
+@pytest.fixture
+def start_sync_server(bucket_client):
     servers = []
 
     def start(**settings):
@@ -570,3 +582,251 @@ def test_import_does_not_hide_broken_botocore_dependency(monkeypatch):
     monkeypatch.setattr(builtins, '__import__', import_with_broken_dependency)
     with pytest.raises(ModuleNotFoundError, match='Missing dependency'):
         runpy.run_path(sync.__file__)
+
+
+@pytest.fixture
+def policy_server(start_sync_server):
+    return start_minimal_server(start_sync_server)
+
+
+def synchronize_profile_with_credentials(server, existing_secret):
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    if not existing_secret:
+        attachments['Secret.v1'].clear()
+    with mock.patch.object(sync, 'iam') as iam:
+        iam.create_access_key.return_value = {
+            'AccessKey': {
+                'AccessKeyId': 'key',
+                'SecretAccessKey': 'secret'
+            }
+        }
+        result = post_sync(server, PARENT, attachments)
+        if existing_secret:
+            iam.create_access_key.assert_not_called()
+        else:
+            iam.create_access_key.assert_called_once_with(
+                UserName=PARENT["metadata"]["name"])
+        return result
+
+
+def assert_root_browse_statement(statement):
+    assert statement == {
+        'Sid': 'AllowEmptyPrefixDelimitedBrowse',
+        'Effect': 'Allow',
+        'Principal': '*',
+        'Action': 's3:ListBucket',
+        'Resource': 'arn:aws:s3:::mlpipeline',
+        'Condition': {
+            'StringEquals': {
+                's3:prefix': '',
+                's3:delimiter': '/'
+            }
+        },
+    }
+
+
+@pytest.fixture
+def legacy_policy():
+    fixture = Path(__file__).with_name('testdata') / '4.54-bucket-policy.json'
+    return json.loads(fixture.read_text())
+
+
+def test_existing_profile_upgrades_bucket_policy_once(policy_server,
+                                                      bucket_client,
+                                                      legacy_policy):
+    operator_rule = {
+        'Sid': 'OperatorRead',
+        'Effect': 'Allow',
+        'Principal': '*',
+        'Action': 's3:GetBucketLocation',
+        'Resource': 'arn:aws:s3:::mlpipeline',
+    }
+    legacy_policy['Id'] = 'operator-policy'
+    legacy_policy['Statement'].reverse()
+    legacy_policy['Statement'].insert(0, operator_rule)
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    result = synchronize_profile_with_credentials(
+        policy_server, existing_secret=True)
+    assert EXISTING_SECRET in result['attachments']
+    bucket_client.put_bucket_policy.assert_called_once()
+    updated = json.loads(
+        bucket_client.put_bucket_policy.call_args.kwargs['Policy'])
+    assert_root_browse_statement(updated['Statement'][-1])
+    assert {**updated, 'Statement': updated['Statement'][:-1]} == legacy_policy
+
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(updated)
+    }
+    synchronize_profile_with_credentials(policy_server, existing_secret=True)
+    synchronize_profile_with_credentials(policy_server, existing_secret=False)
+    bucket_client.put_bucket_policy.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'change', ['customized', 'missing', 'duplicate', 'collision', 'version'])
+def test_preserve_operator_changes_to_managed_rules(policy_server,
+                                                    bucket_client,
+                                                    legacy_policy, change):
+    statements = legacy_policy['Statement']
+    if change == 'customized':
+        statements[0]['Principal'] = {'AWS': 'operator'}
+    elif change == 'missing':
+        statements.pop(0)
+    elif change == 'duplicate':
+        statements.append(statements[0])
+    elif change == 'collision':
+        statements.append({
+            'Sid': 'AllowEmptyPrefixDelimitedBrowse',
+            'Effect': 'Deny'
+        })
+    else:
+        legacy_policy['Version'] = '2008-10-17'
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    result = synchronize_profile_with_credentials(
+        policy_server, existing_secret=True)
+    assert EXISTING_SECRET in result['attachments']
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        'missing',
+        'modified',
+        's3:ListBucket',
+        's3:ListBucketVersions',
+        's3:ListBucketMultipartUploads',
+        ['s3:GetBucketLocation', 's3:List*'],
+    ],
+)
+def test_new_profile_requires_listing_isolation(policy_server, bucket_client,
+                                                legacy_policy, change):
+    rules = legacy_policy['Statement']
+    deny = next(rule for rule in rules if rule['Sid'] == 'DenyOtherDeepList')
+    if change == 'missing':
+        rules.remove(deny)
+    elif change == 'modified':
+        deny['Principal'] = {'AWS': 'operator'}
+    else:
+        rules.append({
+            'Effect': 'Allow',
+            'Action': change,
+            'Principal': '*',
+            'Resource': deny['Resource'],
+        })
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    attachments['Secret.v1'].clear()
+    with mock.patch.object(sync, 'iam') as iam:
+        iam.create_access_key.return_value = {
+            'AccessKey': {
+                'AccessKeyId': 'key',
+                'SecretAccessKey': 'secret'
+            }
+        }
+        with pytest.raises(requests.HTTPError, match='503'):
+            post_sync(policy_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'stored',
+    ['{', '[]', '{"Statement": [null]}', '{"Statement": [{"Sid": []}]}'],
+)
+@pytest.mark.parametrize('existing_secret', [False, True])
+def test_invalid_bucket_policy_preserves_existing_profiles(
+        policy_server, bucket_client, stored, existing_secret):
+    bucket_client.get_bucket_policy.return_value = {'Policy': stored}
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    with mock.patch.object(sync, 'iam') as iam:
+        if existing_secret:
+            result = post_sync(policy_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert any(
+                item["kind"] == "ConfigMap" for item in result["attachments"])
+        else:
+            attachments['Secret.v1'].clear()
+            with pytest.raises(requests.HTTPError, match='503'):
+                post_sync(policy_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+def test_new_bucket_gets_delimited_root_policy(policy_server, bucket_client):
+    bucket_client.get_bucket_policy.side_effect = ClientError(
+        {'Error': {
+            'Code': 'NoSuchBucketPolicy'
+        }}, 'GetBucketPolicy')
+    synchronize_profile_with_credentials(policy_server, existing_secret=False)
+    bucket_client.put_bucket_policy.assert_called_once()
+    policy = json.loads(
+        bucket_client.put_bucket_policy.call_args.kwargs['Policy'])
+    statements = {rule['Sid']: rule for rule in policy['Statement']}
+    assert set(statements) == {
+        'AllowEmptyPrefixDelimitedBrowse',
+        'AllowOwnDeepList',
+        'AllowHeadBucket',
+        'DenyOtherDeepList',
+    }
+    assert_root_browse_statement(statements['AllowEmptyPrefixDelimitedBrowse'])
+    assert statements['DenyOtherDeepList']['Effect'] == 'Deny'
+
+
+@pytest.mark.parametrize('operation', ['read', 'write'])
+@pytest.mark.parametrize('existing_secret', [False, True])
+@pytest.mark.parametrize('error_name',
+                         ['ServiceUnavailable', 'ReadTimeoutError'])
+def test_profile_retries_when_bucket_policy_unavailable(
+    error_name,
+    policy_server,
+    bucket_client,
+    operation,
+    existing_secret,
+    legacy_policy,
+    capsys,
+):
+    missing = ClientError({'Error': {
+        'Code': 'NoSuchBucketPolicy'
+    }}, 'GetBucketPolicy')
+    unavailable = ClientError({'Error': {
+        'Code': 'ServiceUnavailable'
+    }}, 'BucketPolicy')
+    if error_name == 'ReadTimeoutError':
+        unavailable = ReadTimeoutError(endpoint_url='http://storage')
+    stored = ({
+        'Policy': json.dumps(legacy_policy)
+    } if existing_secret else missing)
+    bucket_client.get_bucket_policy.side_effect = [
+        unavailable if operation == 'read' else stored,
+        stored,
+    ]
+    if operation == 'write':
+        bucket_client.put_bucket_policy.side_effect = [unavailable, None]
+    attachments = copy.deepcopy(DATA_CORRECT_ATTACHMENTS["attachments"])
+    with mock.patch.object(sync, 'iam') as iam:
+        if existing_secret:
+            result = post_sync(policy_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert any(
+                item["kind"] == "ConfigMap" for item in result["attachments"])
+        else:
+            attachments['Secret.v1'].clear()
+            with pytest.raises(requests.HTTPError, match='503') as failure:
+                post_sync(policy_server, PARENT, attachments)
+            assert error_name not in failure.value.response.text
+        assert (f'{operation} bucket policy: {error_name}'
+                in capsys.readouterr().err)
+        iam.create_access_key.assert_not_called()
+    bucket_client.reset_mock()
+    result = synchronize_profile_with_credentials(policy_server,
+                                                  existing_secret)
+    bucket_client.put_bucket_policy.assert_called_once()
+    assert any(resource['metadata']['name'] == 'mlpipeline-minio-artifact'
+               for resource in result['attachments'])
