@@ -906,7 +906,15 @@ revoking valid CI, and scheduled recovery can retry. The
 budget is exhausted, fix or rerun PR CI; a new verified workflow fingerprint
 automatically permits admission again without adding queue labels manually.
 
-Scheduled recovery can redispatch each affected workflow once when
+If a bot dispatch stays queued for 15 minutes, scheduled recovery checks
+the first attempt for jobs before reserving a replacement and again before
+sending it. Even one job waiting for a runner rules out recovery. GitHub can
+reject cancellation and rerun requests for a registered run with zero jobs.
+Dispatch a fresh run once on the same verified candidate and let the latest
+attempt supply the required evidence. Native merge groups, manual runs and
+reruns are excluded. The same reservation and ancestry checks below apply.
+
+Scheduled recovery can also redispatch each affected workflow once when
 its only failed job is the dispatch guard and the guard recorded a stale base.
 Require a bot reservation dated no later than the run, a matching base marker, a single
 first-attempt run, and proof that the exact candidate contains the current
