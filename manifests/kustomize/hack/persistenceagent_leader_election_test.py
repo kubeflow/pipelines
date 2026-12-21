@@ -16,6 +16,7 @@ import json
 import subprocess
 import unittest
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEPLOYMENT = 'ml-pipeline-persistenceagent'
@@ -40,7 +41,7 @@ INSTALLS = [
 ]
 
 
-def render(path):
+def render(path: Path) -> list[dict[str, Any]]:
     yaml = subprocess.check_output(['kustomize', 'build', str(path)], text=True)
     encoded = subprocess.check_output(
         ['yq', 'eval', '-o=json', '.', '-'], input=yaml, text=True
@@ -54,7 +55,7 @@ def render(path):
     return resources
 
 
-def agent_container(resources):
+def agent_container(resources: list[dict[str, Any]]) -> dict[str, Any]:
     deployment = next(
         item
         for item in resources
@@ -69,7 +70,7 @@ def agent_container(resources):
 
 
 class PersistenceAgentLeaderElectionTest(unittest.TestCase):
-    def test_every_install_enables_leader_election(self):
+    def test_every_install_enables_leader_election(self) -> None:
         expected_lease_rules = [
             {
                 'apiGroups': ['coordination.k8s.io'],

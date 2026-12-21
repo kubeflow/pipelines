@@ -116,18 +116,22 @@ variables, leader election stays off unless you add `LEADER_ELECT` and `POD_NAME
 Only the replica holding the `kfp-persistenceagent` Lease persists workflow and
 schedule state to the API server (and terminates pods for image pull failures, when
 enabled). If it stops renewing the Lease, another replica takes over once the Lease
-expires, 15 seconds after the last renewal. After a restart, the new Pod can wait up
-to 15 seconds for the previous Lease to expire before it starts processing queued
-updates.
+expires, 15 seconds after the last renewal. After a restart, a new Pod with a different
+identity waits for the 15-second Lease duration from when it first observes the old
+Lease and then retries acquisition on its polling interval, so processing may start
+later than 15 seconds after restart.
 
 Leader election does not guarantee that only one replica acts at a time: a replica
-that pauses and then resumes can still send a report request it had in progress. Status
-updates are idempotent in the API server, and image pull failure termination patches
-condition on the workflow UID and resource version.
+that pauses and then resumes can still send a report request it had in progress.
+Identical duplicate reports are idempotent, and image pull failure termination patches
+condition on the workflow UID and resource version. In multi-user mode, however, an
+older scheduled-workflow report can arrive after a newer one and temporarily overwrite
+its condition because status updates lack a version guard.
 
 The default manifests set the `LEADER_ELECT` environment variable to `"true"`. To turn
-leader election off, set the Deployment's `replicas` to 0, set `LEADER_ELECT` to
-`"false"`, then set `replicas` to 1.
+leader election off, set the Deployment's `replicas` to 0, wait until all existing
+persistence-agent Pods have terminated, set `LEADER_ELECT` to `"false"`, then set
+`replicas` to 1.
 
 If your overlay replaces the agent's Role, add the Lease rules from the base Role, or
 set `LEADER_ELECT` to `"false"`. If it replaces the agent's environment variables,
