@@ -23,6 +23,7 @@ const {withConditionalRequests} = require('./github_conditional_requests');
 const QUEUE_REF = /^gh-readonly-queue\/(master|main|release-2\.18)\/pr-[1-9][0-9]*-[A-Za-z0-9-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
+const STALLED_DISPATCH_MS = 15 * 60 * 1000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 const DISPATCH_CONCURRENCY = 4;
 const VALIDATION_BATCH = 2 * DISPATCH_CONCURRENCY;
@@ -80,15 +81,28 @@ function recoveryPlan(history, run) {
   return {receipt: latest, attempt: 2};
 }
 
-// Retry only the controller's first dispatch, with explicit proof from the
-// guard. A generic validation failure could also mean a replaced candidate.
-async function staleBaseOnly(github, context, group, run, receipt, base) {
-  const oldBase = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
-  if (!oldBase || oldBase === base || receipt.state !== 'pending' || !bot(receipt.creator) ||
+function firstDispatchBase(run, receipt) {
+  const base = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
+  if (!base || receipt.state !== 'pending' || !bot(receipt.creator) ||
       typeof receipt.created_at !== 'string' || !Number.isFinite(Date.parse(receipt.created_at)) ||
       Date.parse(receipt.created_at) > Date.parse(run.created_at) ||
-      run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.conclusion !== 'failure' ||
-      run.run_attempt !== 1 || !bot(run.actor) || !bot(run.triggering_actor)) return false;
+      run.event !== 'workflow_dispatch' || run.run_attempt !== 1 ||
+      !bot(run.actor) || !bot(run.triggering_actor)) return null;
+  return base;
+}
+
+// GitHub can register a dispatch without ever creating a job. A queued
+// runner is already a job and must be left alone, even during a backlog.
+async function hasNoJobs(github, context, run) {
+  const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
+    ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 1,
+  });
+  return data.total_count === 0 && Array.isArray(data.jobs) && data.jobs.length === 0;
+}
+
+// A generic validation failure could also mean a replaced candidate.
+async function staleBaseOnly(github, context, group, run, oldBase, base) {
+  if (oldBase === base || run.status !== 'completed' || run.conclusion !== 'failure') return false;
 
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
     ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
@@ -134,8 +148,12 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   };
   const stillOriginal = async (workflow, original) => {
     const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
-    return latest.length === 1 && latest[0].id === original.id && latest[0].run_attempt === original.run_attempt &&
-      latest[0].status === 'completed' && latest[0].conclusion === 'failure';
+    const [run] = latest;
+    if (latest.length !== 1 || run.id !== original.id || run.run_attempt !== original.run_attempt ||
+        run.status !== original.status || run.conclusion !== original.conclusion) return false;
+    if (original.status !== 'queued') return true;
+    return run.event === original.event && run.created_at === original.created_at &&
+      bot(run.actor) && bot(run.triggering_actor) && hasNoJobs(github, context, run);
   };
   let comparison;
   const planReservation = async workflow => {
@@ -146,7 +164,13 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     if (registered.length) {
       if (registered.length !== 1) return null;
       const {receipt, attempt} = recoveryPlan(history, registered[0]);
-      if (!await staleBaseOnly(github, context, group, registered[0], receipt, base)) return null;
+      const run = registered[0];
+      const oldBase = firstDispatchBase(run, receipt);
+      if (!oldBase) return null;
+      if (run.status === 'queued') {
+        if (context.eventName !== 'schedule' || run.conclusion !== null ||
+            now() - Date.parse(run.created_at) < STALLED_DISPATCH_MS) return null;
+      } else if (!await staleBaseOnly(github, context, group, run, oldBase, base)) return null;
       // All lanes share the same immutable pair. A rebuild or divergent base
       // needs a new candidate, never a replay of the old one.
       comparison ??= github.rest.repos.compareCommitsWithBasehead({
@@ -260,7 +284,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       const wave = reserved.slice(i, i + DISPATCH_CONCURRENCY);
       await Promise.all(wave.map(async ({workflow}) => {
         try {
-          // A rerun can supersede the failed attempt while the receipt is being written.
+          // A job or a replacement run can appear while the receipt is being written.
           const original = originalRuns.get(workflow);
           if (original) {
             try {

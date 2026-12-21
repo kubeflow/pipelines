@@ -141,8 +141,15 @@ jobs:
             cache_enabled: "false"
             proxy: "true"
             test_label: "E2EProxy"
+          # Failing fixtures assert that cleanup runs after an upstream failure,
+          # which depends on Argo exit hooks, so cover both supported versions.
           - k8s_version: "v1.36.1"
             cache_enabled: "false"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
+            test_label: "E2EFailure"
+          - k8s_version: "v1.36.1"
+            cache_enabled: "false"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_version }}"
             test_label: "E2EFailure"
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
@@ -570,7 +577,7 @@ jobs:
 
       - name: Deploy MLflow with Kubernetes auth
         id: deploy-mlflow
-        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@277fee96f84fe0c9207560a9a2dfcc6698970159
+        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@d782d6483b63c49f2f84c593cb950f892f3a9061
         if: ${{ steps.create-cluster.outcome == 'success' && matrix.mlflow_auth_type == 'kubernetes' }}
         with:
           namespace: 'opendatahub'

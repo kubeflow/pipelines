@@ -300,6 +300,8 @@ async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
   for (const check of latestChecks.values()) addState(check, `Check ${check.name} (app ${check.app.id})`);
   if (unmatched.length && !failures.length) {
     for (const {name, started_at: startedAt} of unmatched) {
+      // The callback returns null for invalid or future timestamps, false
+      // after the grace period, and true while registration can still finish.
       const open = await registrationOpen?.(startedAt);
       if (open === null) {
         failures.push(`Check ${name}: invalid or future start time`);

@@ -125,7 +125,10 @@ function matchingRuns(runs, context, group, path) {
     const invalid = invalidRunMetadata(run);
     if (invalid) throw new Error(`Invalid queue workflow attempt ${invalid}`);
   }
-  const attemptTime = run => Math.max(Date.parse(run.created_at), Date.parse(run.run_started_at) || 0);
+  // A delayed first start must not supersede a newer replacement. Only a
+  // rerun starts a new attempt while retaining the original creation time.
+  const attemptTime = run => run.run_attempt === 1 ? Date.parse(run.created_at) :
+    Math.max(Date.parse(run.created_at), Date.parse(run.run_started_at));
   return matching.sort((a, b) => attemptTime(b) - attemptTime(a) || b.id - a.id);
 }
 
@@ -196,15 +199,15 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
   loadInventory = loadBaseInventory, group: requestedGroup, now = Date.now}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
-  const candidateRef = async () => {
+  const candidateRef = async (requireMatch = Boolean(requestedGroup)) => {
     try {
       const head = await readRef(github, context, group.branch);
-      if (requestedGroup && head !== group.head) {
+      if (requireMatch && head !== group.head) {
         throw new MissingQueueCandidate('Queue candidate ref was replaced');
       }
       return head;
     } catch (error) {
-      if (requestedGroup && error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
+      if (error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
       throw error;
     }
   };
@@ -259,14 +262,22 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     // Revoke an active attempt before fetching and parsing the full inventory.
     // Queued events can arrive late, so confirm the run still needs validation.
     if (receipt && context.payload.workflow_run && context.payload.workflow_run.status !== 'completed') {
-      const trigger = await triggeringRun(github, context, group);
-      if (trigger && trigger.status !== 'completed') receipt = null;
+      try {
+        const trigger = await triggeringRun(github, context, group);
+        if (trigger && trigger.status !== 'completed') receipt = null;
+      } catch (error) {
+        // A failed lookup may outlive the candidate. Route a missing or
+        // replaced ref through the same queue and ref confirmation below.
+        await candidateRef(true);
+        throw error;
+      }
     }
-    if (prior?.state === 'success' && !receipt) await markPending();
+    // A late active event must not revoke green after the queue ref is gone.
     if (await candidateRef() !== group.head) {
       await markPending();
       return;
     }
+    if (prior?.state === 'success' && !receipt) await markPending();
     const base = await readRef(github, context, group.baseRef);
     const inventory = await loadInventory({github, ...context.repo, root,
       pullRequest: {base: {sha: base, ref: group.baseRef, repo: {full_name:
@@ -355,7 +366,9 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       }
       return;
     }
-    if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
+    // A sibling workflow_run can arrive after a successful verdict has
+    // merged the SHA and GitHub has removed its temporary queue ref.
+    if (await obsoleteCandidate(github, context, group, error)) {
       core.info(`Skipping obsolete queue verdict for ${group.head}.`);
       return;
     }

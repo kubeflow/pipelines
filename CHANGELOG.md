@@ -4,6 +4,13 @@ Changelog
 
 ### Upgrade notes
 
+- **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
+  as a decimal integer from 1 through 65535. In `config.yaml`, use `5432` or
+  quote leading zeros (`"05432"` means 5432 and `"08080"` means 8080). YAML
+  decodes unquoted `05432` as octal 2842 before the API server reads it.
+  Before upgrading, replace strings such as `"0x1538"` or `"5432.0"` with
+  `5432` to avoid startup failure.
+
 - **SDK component builds:** When using `pip_index_urls`, supply each
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
   IPv6 with a port. The CLI rejects malformed entries before writing build files.

@@ -233,11 +233,17 @@ The following retry limits apply to workflow registration only. A confirmed
 hosted runner disconnect has a separate [job retry](#hosted-runner-recovery)
 after registration. The registration controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
-three dispatch attempts. These receipts are not passing CI evidence. The only registered-run
-exception is a confirmed stale base in the dispatch guard. Scheduled recovery
-may issue one fresh dispatch with the current base for each affected workflow
-if the exact candidate still contains that base. A normal Actions rerun
-retains the stale inputs. Other failures and cancellations need investigation. Exhausted registration retries require
+three dispatch attempts. Receipts alone cannot satisfy CI. Scheduled recovery
+may replace a registered first bot dispatch once if the exact candidate still
+contains the current base and either condition holds.
+
+- The dispatch guard confirmed a stale base. An Actions rerun would retain the stale inputs.
+- The run has been queued for at least 15 minutes with zero jobs. Recovery
+  checks again immediately before dispatch. A job waiting for a runner counts
+  as work and prevents replacement.
+
+See [CI recovery](ci.md) for the reservation and revalidation rules.
+Other failures and cancellations need investigation. Exhausted registration retries require
 operator investigation rather than an unbounded dispatch loop.
 
 Successful enqueue also records `queue-admission-attempt` on the PR head,

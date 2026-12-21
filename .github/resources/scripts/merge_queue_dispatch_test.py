@@ -262,11 +262,13 @@ const github = {{request:async (route,options) => {{
   if (f.queueError) throw new Error('Queue unavailable');
   return next('queue',f.queues);
 }}}};
-if (f.jobs && f.annotations) {{
+if (f.jobs && (f.annotations || f.jobSnapshots)) {{
   github.rest.checks = {{listAnnotations: async () => ({{data:f.annotations}})}};
-  github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({{
-    data:{{jobs:f.jobs,total_count:f.jobCount ?? f.jobs.length}}
-  }});
+  github.rest.actions.listJobsForWorkflowRunAttempt = async options => {{
+    requests.push({{route:'attemptJobs',options}});
+    const jobs = f.jobSnapshots ? next('jobs',f.jobSnapshots) : f.jobs;
+    return {{data:{{jobs,total_count:f.jobCount ?? jobs.length}}}};
+  }};
   if (f.latestRun) github.rest.actions.getWorkflowRun = async () => ({{data:f.latestRun}});
 }}
 const loadInventory = async options => {{
@@ -1537,6 +1539,60 @@ class QueueDispatchTest(unittest.TestCase):
             jobs=[guard],
             comparison=dict(status='ahead', behind_by=0, ahead_by=3),
         )
+
+    def test_stalled_dispatch(self) -> None:
+        fixture = self.stale_guard_fixture()
+        created = '2026-11-13T11:45:00Z'
+        run = dict(
+            fixture['runs'][0],
+            status='queued',
+            conclusion=None,
+            created_at=created,
+            run_started_at=created,
+        )
+        receipt = reservation(created_at=created, creator=run['actor'])
+        fixture.update(
+            runs=[run], statuses=[receipt], jobs=[], jobSnapshots=[[]]
+        )
+        result = dispatch(**fixture)
+        self.assertNotIn('error', result, result)
+        self.assertEqual(len(result['dispatches']), 1)
+        self.assertEqual(
+            result['dispatches'][0]['inputs']['queue_head_sha'], HEAD
+        )
+        probes = [
+            req['options']
+            for req in result['requests']
+            if req['route'] == 'attemptJobs'
+        ]
+        self.assertEqual(
+            [(p['run_id'], p['attempt_number']) for p in probes],
+            [(run['id'], 1)] * 2,
+        )
+        retry = result['writes'][0]
+        self.assertEqual(retry['description'], reservation(2)['description'])
+        for change in [
+            dict(eventName='workflow_dispatch'),
+            dict(runs=[dict(run, created_at='2026-11-13T11:45:01Z')]),
+            dict(runs=[dict(run, event='merge_group')]),
+            dict(runs=[dict(run, actor={'login': 'human'})]),
+            dict(runs=[dict(run, triggering_actor={'login': 'human'})]),
+            dict(runs=[dict(run, run_attempt=2)]),
+            dict(runs=[dict(run, status='in_progress')]),
+            dict(runs=[run, dict(run, id=101)]),
+            dict(statuses=[]),
+            dict(statuses=[dict(receipt, creator=None)]),
+            dict(statuses=[dict(retry, creator=run['actor']), receipt]),
+            dict(jobCount=1),
+            dict(jobSnapshots=[[dict(status='queued')]]),
+            dict(jobSnapshots=[[], [dict(status='in_progress')]]),
+            dict(runsAfterReservation=[dict(run, status='in_progress')]),
+            dict(runsAfterReservation=[run, dict(run, id=101)]),
+        ]:
+            with self.subTest(change=change):
+                result = dispatch(**{**fixture, **change})
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['dispatches'], [])
 
     def test_base_moves_between_recovery_waves(self) -> None:
         # Only a recovery in the unsent wave can reclaim its reservation.

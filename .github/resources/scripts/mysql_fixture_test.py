@@ -25,6 +25,7 @@ MOCKS = r"""
 timeout() { shift 3; "$@"; }
 sleep() { SECONDS=$((SECONDS + 30)); }
 kubectl() {
+  if [[ -n ${EXPECTED_NAMESPACE:-} && "$*" == *"-n "* && "$*" != *"-n $EXPECTED_NAMESPACE "* ]]; then return 1; fi
   case "$*" in
     *'config current-context'*) echo "$CONTEXT" ;;
     *'get pvc mysql-pv-claim'*) [[ "$EXISTING" != error ]] || return 1; echo "$EXISTING" ;;
@@ -108,6 +109,16 @@ class MySQLFixtureTest(unittest.TestCase):
         self.assertEqual(result.stderr.count('MY-012345'), 1)
         self.assertNotIn('private', result.stderr)
         self.assertIn('after recovery', result.stderr)
+
+    def test_recovery_uses_the_checked_namespace(self) -> None:
+        script = """
+        source .github/resources/scripts/ci-mysql.sh
+        bootstrap=$(new_ci_mysql_context fixture)
+        wait_for_mysql_tcp fixture deployment/mysql 240 "$bootstrap"
+        """
+        result = self.deploy(script, EXPECTED_NAMESPACE='fixture')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PATCH ', result.stdout)
 
     def test_partial_initialization_retries_once_before_api(self) -> None:
         result = self.deploy()

@@ -80,7 +80,7 @@ class ReportsTest(unittest.TestCase):
     def test_alpine_other_release_retains_advisory_without_borrowing_fix(self):
         data = report('busybox', 'Alpine:v3.24')
         vuln = data['results'][0]['packages'][0]['vulnerabilities'][0]
-        vuln['id'] = 'ALPINE-CVE-2025-60876'
+        vuln['id'] = 'ALPINE-CVE-2026-38755'
         same = copy.deepcopy(vuln['affected'][0])
         other = vuln['affected'][0]
         other['package']['ecosystem'] = 'Alpine:v3.25'
@@ -100,7 +100,14 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(
             osv_reports.findings(data)[0]['fixed_versions'], ['2.0']
         )
-        vuln['affected'].pop()
+        malformed = dict(other, ranges=None)
+        for entries in ([same, malformed], [malformed, same]):
+            vuln['affected'] = entries
+            self.assertEqual(
+                osv_reports.findings(data, comparison_only=True),
+                osv_reports.findings(data),
+            )
+        vuln['affected'] = [other]
         for key, value in [('name', 'other'), ('ecosystem', 'Debian:12')]:
             with self.subTest(key=key):
                 invalid = copy.deepcopy(data)
