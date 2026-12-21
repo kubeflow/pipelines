@@ -113,7 +113,7 @@ class WaitForSeaweedfsIamTest(unittest.TestCase):
         self.assertIn('was not reachable after 2s', result.stdout)
         self.assertLess(duration, 3.5)
 
-    def test_network_policy_scopes_iam_to_profile_and_migration(self):
+    def test_network_policy_allows_only_profile_controller_to_iam(self):
         policy = NETWORK_POLICY.read_text(encoding='utf-8')
 
         self.assertIn(
@@ -121,12 +121,6 @@ class WaitForSeaweedfsIamTest(unittest.TestCase):
             '    - podSelector:\n'
             '        matchLabels:\n'
             '          app: kubeflow-pipelines-profile-controller\n'
-            '    - podSelector:\n'
-            '        matchExpressions:\n'
-            '        - key: app\n'
-            '          operator: In\n'
-            '          values:\n'
-            '          - seaweedfs-credential-rotation\n'
             '    ports:\n'
             '    - port: 8111\n',
             policy,
@@ -170,7 +164,7 @@ class WaitForSeaweedfsIamTest(unittest.TestCase):
             return result
 
 
-_FAKE_KUBECTL = r"""#!/usr/bin/env bash
+_FAKE_KUBECTL = r'''#!/usr/bin/env bash
 args="$*"
 
 if [[ "$args" == *"get service seaweedfs -o json"* ]]; then
@@ -221,7 +215,7 @@ case "$args" in
   *"logs statefulset/metacontroller"*) echo "metacontroller-log-state" ;;
   *"get events"*) echo "kubeflow-event-state" ;;
 esac
-"""
+'''
 
 if __name__ == '__main__':
     unittest.main()

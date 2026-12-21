@@ -34,7 +34,6 @@ IMAGE_PATHS = (
     'base/pipeline/kustomization.yaml',
     'base/installs/multi-user/pipelines-profile-controller/kustomization.yaml',
     'env/gcp/inverse-proxy/kustomization.yaml',
-    'third-party/seaweedfs/base/kustomization.yaml',
 )
 
 
