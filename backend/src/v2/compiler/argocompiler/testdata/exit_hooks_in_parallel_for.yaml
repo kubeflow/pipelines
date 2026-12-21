@@ -1,0 +1,291 @@
+# Compiled with the KFP SDK (2.17.0) from:
+#
+#   @dsl.pipeline(name='exit-hooks-in-parallel-for')
+#   def my_pipeline():
+#       with dsl.ParallelFor(items=['a', 'b']) as item:
+#           first = succeed(message=item)
+#           second = succeed(message=item)
+#           # Gated: two upstream tasks.
+#           cleanup(marker='gated').after(first, second).ignore_upstream_failure()
+#           # Aggregated: two exit tasks sharing one upstream task.
+#           cleanup(marker='shared one').after(first).ignore_upstream_failure()
+#           cleanup(marker='shared two').after(first).ignore_upstream_failure()
+#
+# where succeed returns its message and cleanup prints its marker.
+# PIPELINE DEFINITION
+# Name: exit-hooks-in-parallel-for
+components:
+  comp-cleanup:
+    executorLabel: exec-cleanup
+    inputDefinitions:
+      parameters:
+        marker:
+          parameterType: STRING
+  comp-cleanup-2:
+    executorLabel: exec-cleanup-2
+    inputDefinitions:
+      parameters:
+        marker:
+          parameterType: STRING
+  comp-cleanup-3:
+    executorLabel: exec-cleanup-3
+    inputDefinitions:
+      parameters:
+        marker:
+          parameterType: STRING
+  comp-for-loop-2:
+    dag:
+      tasks:
+        cleanup:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-cleanup
+          dependentTasks:
+          - succeed
+          - succeed-2
+          inputs:
+            parameters:
+              marker:
+                runtimeValue:
+                  constant: gated
+          taskInfo:
+            name: cleanup
+          triggerPolicy:
+            strategy: ALL_UPSTREAM_TASKS_COMPLETED
+        cleanup-2:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-cleanup-2
+          dependentTasks:
+          - succeed
+          inputs:
+            parameters:
+              marker:
+                runtimeValue:
+                  constant: shared one
+          taskInfo:
+            name: cleanup-2
+          triggerPolicy:
+            strategy: ALL_UPSTREAM_TASKS_COMPLETED
+        cleanup-3:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-cleanup-3
+          dependentTasks:
+          - succeed
+          inputs:
+            parameters:
+              marker:
+                runtimeValue:
+                  constant: shared two
+          taskInfo:
+            name: cleanup-3
+          triggerPolicy:
+            strategy: ALL_UPSTREAM_TASKS_COMPLETED
+        succeed:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-succeed
+          inputs:
+            parameters:
+              message:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          taskInfo:
+            name: succeed
+        succeed-2:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-succeed-2
+          inputs:
+            parameters:
+              message:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          taskInfo:
+            name: succeed-2
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: STRING
+  comp-succeed:
+    executorLabel: exec-succeed
+    inputDefinitions:
+      parameters:
+        message:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-succeed-2:
+    executorLabel: exec-succeed-2
+    inputDefinitions:
+      parameters:
+        message:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-cleanup:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - cleanup
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef cleanup(marker: str):\n    print(marker)\n\n"
+        image: python:3.11
+    exec-cleanup-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - cleanup
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef cleanup(marker: str):\n    print(marker)\n\n"
+        image: python:3.11
+    exec-cleanup-3:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - cleanup
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef cleanup(marker: str):\n    print(marker)\n\n"
+        image: python:3.11
+    exec-succeed:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - succeed
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef succeed(message: str) -> str:\n    return message\n\n"
+        image: python:3.11
+    exec-succeed-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - succeed
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef succeed(message: str) -> str:\n    return message\n\n"
+        image: python:3.11
+pipelineInfo:
+  name: exit-hooks-in-parallel-for
+root:
+  dag:
+    tasks:
+      for-loop-2:
+        componentRef:
+          name: comp-for-loop-2
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-1
+          items:
+            raw: '["a", "b"]'
+        taskInfo:
+          name: for-loop-2
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
