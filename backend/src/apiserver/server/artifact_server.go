@@ -694,7 +694,7 @@ func (s *ArtifactServer) canAccessRun(ctx context.Context, runID string, resourc
 	}
 
 	if runID != "" {
-		run, err := s.resourceManager.GetRun(runID)
+		run, err := s.resourceManager.GetRunWithHydration(runID, false)
 		if err != nil {
 			return util.Wrapf(err, "Failed to authorize with the run ID %v", runID)
 		}
