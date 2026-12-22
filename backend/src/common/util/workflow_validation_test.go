@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func validationLeafWorkflow() *Workflow {
@@ -56,6 +57,16 @@ func TestWorkflowValidationDoesNotEvaluateExpressions(t *testing.T) {
 	before := workflow.DeepCopy()
 	require.NoError(t, workflow.Validate(false, false))
 	require.Equal(t, before, workflow.Workflow)
+}
+
+func TestWorkflowValidationDeadlineExpression(t *testing.T) {
+	w := validationLeafWorkflow()
+	deadline := intstr.FromString("{{=1 + 1}}")
+	w.Spec.Templates[0].ActiveDeadlineSeconds = &deadline
+	before := w.DeepCopy()
+	require.NoError(t, validate.Workflow(ArgoContext(), nil, nil, w.DeepCopy(), nil, validate.Opts{}))
+	require.NoError(t, w.Validate(false, false))
+	require.Equal(t, before, w.Workflow)
 }
 
 func TestWorkflowValidationPreservesOriginal(t *testing.T) {
@@ -156,6 +167,32 @@ func TestWorkflowValidationBatches(t *testing.T) {
 		dag.Tasks = append(dag.Tasks, task)
 		previous = task.Name
 	}
+	t.Run("nested DAG forwards inputs to a later task", func(t *testing.T) {
+		wf := w.DeepCopy()
+		wf.Spec.Entrypoint = "root"
+		caller := workflowapi.DAGTask{Name: "invoke", Template: "main"}
+		caller.Arguments.Parameters = []workflowapi.Parameter{{Name: "timeout", Value: workflowapi.AnyStringPtr("60")}}
+		wf.Spec.Templates = append(wf.Spec.Templates, workflowapi.Template{Name: "root", DAG: &workflowapi.DAGTemplate{Tasks: []workflowapi.DAGTask{caller}}})
+		nested := &wf.Spec.Templates[1]
+		nested.Inputs.Parameters = []workflowapi.Parameter{{Name: "timeout"}}
+		echo := &wf.Spec.Templates[0]
+		echo.Inputs.Parameters = []workflowapi.Parameter{{Name: "timeout"}}
+		echo.Timeout = "{{inputs.parameters.timeout}}"
+		for i := range nested.DAG.Tasks {
+			timeout := "60s"
+			if i == validationBatchSize {
+				timeout = "{{inputs.parameters.timeout}}"
+			}
+			nested.DAG.Tasks[i].Arguments.Parameters = []workflowapi.Parameter{{Name: "timeout", Value: workflowapi.AnyStringPtr(timeout)}}
+		}
+		check, err := NewWorkflow(wf).validationCopy()
+		require.NoError(t, err)
+		require.Len(t, check.GetTemplateByName("main").DAG.Tasks, validationBatchSize+1)
+		// Argo versions may validate a nested DAG with fake inputs first.
+		// Preserve the full DAG and compare against the pinned validator.
+		full := validate.Workflow(ArgoContext(), nil, nil, wf.DeepCopy(), nil, validate.Opts{})
+		require.Equal(t, full == nil, NewWorkflow(wf).Validate(false, false) == nil)
+	})
 	t.Run("arguments on later calls to a shared template", func(t *testing.T) {
 		wf := w.DeepCopy()
 		echo := &wf.Spec.Templates[0]

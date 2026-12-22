@@ -25,6 +25,7 @@ import (
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/argoproj/argo-workflows/v4/util/sorting"
 	argotemplate "github.com/argoproj/argo-workflows/v4/util/template"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 const (
@@ -85,9 +86,21 @@ func (w *Workflow) validationCopy() (*workflowapi.Workflow, error) {
 	}
 	reserve(candidate.Spec.OnExit, candidate.Spec.Hooks)
 	hasGlobalOutputs := false
+	dynamicTimeout := false
 	pods := candidate.Spec.PodMetadata
 	canOmitPodMetadata := candidate.Spec.TemplateDefaults == nil && (pods == nil || literalPodMetadata(*pods))
 	if err := candidate.walkTemplates(func(tmpl *workflowapi.Template) error {
+		dynamicTimeout = dynamicTimeout || strings.Contains(tmpl.Timeout, "{{")
+		// The generic inert expression marker is not a valid integer. Use
+		// a positive stand-in for a single expression in this typed field.
+		if deadline := tmpl.ActiveDeadlineSeconds; deadline != nil {
+			expr, opened := strings.CutPrefix(deadline.StrVal, "{{=")
+			expr, closed := strings.CutSuffix(expr, "}}")
+			if opened && closed && expr != "" && !strings.Contains(expr, "{{") && !strings.Contains(expr, "}}") {
+				placeholder := intstr.FromInt32(1)
+				tmpl.ActiveDeadlineSeconds = &placeholder
+			}
+		}
 		canOmitPodMetadata = canOmitPodMetadata && literalPodMetadata(tmpl.Metadata)
 		names[tmpl.Name] = true
 		for _, param := range tmpl.Outputs.Parameters {
@@ -140,7 +153,10 @@ func (w *Workflow) validationCopy() (*workflowapi.Workflow, error) {
 		candidate = NewWorkflow(&inert)
 	}
 	// Global outputs make the order of template validation significant.
-	if !hasGlobalOutputs {
+	// Detached batches receive fake arguments. Keep the caller's input
+	// scope when a timeout depends on substitution. KFP's generated DAGs
+	// take a parent task ID but do not parameterize timeouts.
+	if !hasGlobalOutputs && !dynamicTimeout {
 		batchValidationDAGs(&candidate.Spec, names)
 	}
 	return candidate.Workflow, nil
