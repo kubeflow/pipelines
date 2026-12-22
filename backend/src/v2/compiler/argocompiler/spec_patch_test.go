@@ -573,3 +573,35 @@ func TestAddKubernetesSpec_RejectsRootRunAsUser(t *testing.T) {
 		})
 	}
 }
+
+func TestPodMetadataReservesEnclosingDAGName(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	job := &pipelinespec.PipelineJob{PipelineSpec: &structpb.Struct{}}
+	// The enclosing DAG is registered only after its two children.
+	require.NoError(t, protojson.Unmarshal([]byte(`{
+        "pipelineInfo": {"name": "reserved-dag"},
+        "components": {
+            "system-pod-metadata-3": {"dag": {"tasks": {
+                "first": {"componentRef": {"name": "worker"}},
+                "second": {"componentRef": {"name": "worker"}}
+            }}},
+            "worker": {"executorLabel": "worker"}
+        },
+        "deploymentSpec": {"executors": {
+            "worker": {"container": {"image": "busybox"}}
+        }},
+        "root": {"dag": {"tasks": {
+            "group": {"componentRef": {"name": "system-pod-metadata-3"}}
+        }}}
+    }`), job.PipelineSpec))
+	platform := &pipelinespec.SinglePlatformSpec{}
+	require.NoError(t, protojson.Unmarshal([]byte(`{"deploymentSpec":{"executors":{
+        "worker": {"podMetadata":{"labels":{"team":"example"}}}
+    }}}`), platform))
+	wf, err := Compile(job, platform, nil)
+	require.NoError(t, err)
+	group := wf.GetTemplateByName("system-pod-metadata-3")
+	require.NotNil(t, group)
+	require.NotNil(t, group.DAG)
+	require.Len(t, group.DAG.Tasks, 4)
+}

@@ -878,14 +878,17 @@ func uniqueSuffixedName(base, tail string, used map[string]bool) string {
 }
 
 // uniqueTemplateName returns base+tail, or that with the smallest numeric
-// suffix that no template has registered yet, bounded by boundedName so that
+// suffix free in both components and templates, bounded by boundedName so that
 // only base is shortened. Generated template names derive from user-chosen
 // task names, which can collide and can be long enough that an appended part
 // exceeds Argo's limit.
 func (c *workflowCompiler) uniqueTemplateName(base, tail string) string {
 	name := boundedName(base, tail)
 	for i := 2; ; i++ {
-		if _, taken := c.templates[c.templateName(name)]; !taken {
+		// Parent DAGs are registered after their children have been compiled.
+		_, declared := c.spec.GetComponents()[name]
+		_, registered := c.templates[c.templateName(name)]
+		if !declared && !registered {
 			return name
 		}
 		name = boundedName(base, fmt.Sprintf("%s-%d", tail, i))
