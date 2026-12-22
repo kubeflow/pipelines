@@ -154,3 +154,30 @@ test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML"
   $("section > span:not(:first-child)[hidden]").remove();
   assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
 });
+
+test("the integration lockfile excludes vulnerable parse5 releases", async () => {
+  const lock = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  for (const [entry, { version }] of Object.entries(lock.packages)) {
+    if (!entry.endsWith("/parse5")) continue;
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    const [major, minor, patch] = version.split(".").map(Number);
+    assert.ok(
+      major > 8 || (major === 8 && (minor > 1 || (minor === 1 && patch >= 1))),
+      `${entry}@${version}`,
+    );
+  }
+});
+
+test("Cheerio streams and serializes HTML with the CommonJS parser adapter", async () => {
+  const { stringStream } = createRequire(import.meta.url)("cheerio");
+  const $ = await new Promise((resolve, reject) => {
+    const stream = stringStream({}, (error, document) =>
+      error ? reject(error) : resolve(document),
+    );
+    stream.write("<section>one &amp;");
+    stream.end(" two</section>");
+  });
+  assert.equal($("section").html(), "one &amp; two");
+});
