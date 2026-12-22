@@ -99,10 +99,7 @@ func YamlStringToPipelineSpecStruct(s string) (*structpb.Struct, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var pipelineSpec structpb.Struct
-	var platformSpec structpb.Struct
-	hasPipelineSpec := false
-	hasPlatformSpec := false
+	var pipelineSpec, platformSpec *structpb.Struct
 
 	for document := range strings.SplitSeq(s, "\n---\n") {
 		jsonBytes := []byte(document)
@@ -117,29 +114,31 @@ func YamlStringToPipelineSpecStruct(s string) (*structpb.Struct, error) {
 		if bytes.Equal(bytes.TrimSpace(jsonBytes), []byte("null")) {
 			continue
 		}
-		if template.IsPlatformSpecWithKubernetesConfig(jsonBytes) {
-			hasPlatformSpec = true
-			if err := protojson.Unmarshal(jsonBytes, &platformSpec); err != nil {
-				return nil, util.Wrap(err, "Failed to convert platformSpec yaml string into a protobuf struct")
+		doc := new(structpb.Struct)
+		if err := protojson.Unmarshal(jsonBytes, doc); err != nil {
+			return nil, util.Wrap(err, "Failed to convert pipeline document into a protobuf struct")
+		}
+		// An empty or unused platform document must not replace the pipeline.
+		if doc.GetFields()["platforms"] != nil {
+			if template.IsPlatformSpecWithKubernetesConfig(jsonBytes) {
+				platformSpec = doc
 			}
-		} else {
-			hasPipelineSpec = true
-			if err := protojson.Unmarshal(jsonBytes, &pipelineSpec); err != nil {
-				return nil, util.Wrap(err, "Failed to convert pipelineSpec yaml string into a protobuf struct")
-			}
+			continue
+		}
+		if pipelineSpec == nil || len(doc.GetFields()) != 0 {
+			pipelineSpec = doc
 		}
 	}
-	if !hasPipelineSpec {
+	if pipelineSpec == nil {
 		return nil, util.NewInvalidInputError("No pipeline spec provided in yaml doc")
-	} else if !hasPlatformSpec {
-		return &pipelineSpec, nil
-	} else {
-		pipeline := &structpb.Struct{
-			Fields: map[string]*structpb.Value{
-				"pipeline_spec": structpb.NewStructValue(&pipelineSpec),
-				"platform_spec": structpb.NewStructValue(&platformSpec),
-			},
-		}
-		return pipeline, nil
 	}
+	if platformSpec == nil {
+		return pipelineSpec, nil
+	}
+	return &structpb.Struct{
+		Fields: map[string]*structpb.Value{
+			"pipeline_spec": structpb.NewStructValue(pipelineSpec),
+			"platform_spec": structpb.NewStructValue(platformSpec),
+		},
+	}, nil
 }

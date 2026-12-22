@@ -76,7 +76,10 @@ func TestNewTemplateJSONDocuments(t *testing.T) {
 	// A literal Unicode next-line character is data in JSON but a line break in YAML.
 	const pipeline = `{"pipelineInfo":{"name":"inline","description":"first` + "\u0085" + `second"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
 	const platform = `{"platforms":{"kubernetes":{}}}`
-	for _, suffix := range []string{"", "\n---\nnull", "\n---\n" + platform} {
+	for _, suffix := range []string{
+		"", "\n---\nnull", "\n---\n{}", "\n---\n" + `{"platforms":{}}`,
+		"\n---\n" + `{"platforms":{"other":{}}}`, "\n---\n" + platform,
+	} {
 		spec, err := NewV2SpecTemplate([]byte(pipeline+suffix), TemplateOptions{})
 		require.NoError(t, err)
 		assert.Equal(t, "first\u0085second", spec.PipelineSpec().GetPipelineInfo().GetDescription())

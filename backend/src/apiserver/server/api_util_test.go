@@ -233,3 +233,12 @@ func TestYamlStringToPipelineSpecStruct_SkipsEmptyDocuments(t *testing.T) {
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "No pipeline spec provided in yaml doc")
 }
+
+func TestInlineReadbackIgnoresUnusedPlatform(t *testing.T) {
+	const pipeline = `{"pipelineInfo":{"name":"example","description":"first` + "\u0085" + `second"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
+	for _, extra := range []string{`{}`, `{"platforms":{}}`, `{"platforms":{"other":{}}}`} {
+		got, err := YamlStringToPipelineSpecStruct(pipeline + "\n---\n" + extra)
+		assert.NoError(t, err)
+		assert.Equal(t, "first\u0085second", got.GetFields()["pipelineInfo"].GetStructValue().GetFields()["description"].GetStringValue())
+	}
+}

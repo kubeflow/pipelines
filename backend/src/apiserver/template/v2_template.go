@@ -276,7 +276,7 @@ func parseJSONManifest(data []byte) (*pipelinespec.PipelineSpec, *pipelinespec.P
 	if spec == nil || !hasPlatform || bytes.Equal(bytes.TrimSpace(platform), []byte("null")) {
 		return spec, nil
 	}
-	if config := kubernetesPlatformSpecFromJSON(platform); config != nil {
+	if config, ok := kubernetesPlatformSpecFromJSON(platform); ok {
 		return spec, config
 	}
 	return nil, nil
@@ -483,18 +483,21 @@ func parseKubernetesPlatformSpec(data []byte) *pipelinespec.PlatformSpec {
 			return nil
 		}
 	}
-	return kubernetesPlatformSpecFromJSON(data)
+	config, _ := kubernetesPlatformSpecFromJSON(data)
+	return config
 }
 
-func kubernetesPlatformSpecFromJSON(data []byte) *pipelinespec.PlatformSpec {
+// A valid platform document without Kubernetes configuration is ignored.
+// Only a decoding failure calls for a retry through the YAML reader.
+func kubernetesPlatformSpecFromJSON(data []byte) (*pipelinespec.PlatformSpec, bool) {
 	var spec pipelinespec.PlatformSpec
 	if protojson.Unmarshal(data, &spec) != nil {
-		return nil
+		return nil, false
 	}
 	if _, ok := spec.Platforms["kubernetes"]; !ok {
-		return nil
+		return nil, true
 	}
-	return &spec
+	return &spec, true
 }
 
 func (t *V2Spec) validatePipelineJobInputs(job *pipelinespec.PipelineJob) error {
