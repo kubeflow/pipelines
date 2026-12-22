@@ -39,6 +39,24 @@ use a compatible older release while migrating an older environment. This
 change does not rewrite existing compiled pipelines or promise continued fixes
 for end-of-life Python interpreters.
 
+## IAP credential cache
+
+The SDK stores user credentials for Identity-Aware Proxy in
+`~/.config/kfp/credentials.json`. Use a directory you own. On POSIX, keep the
+file at mode `0600` and remove group and other write access from the directory.
+On Windows, use a private directory under your own account. Saving replaces
+the file with an owner-only copy and does not preserve custom sharing grants.
+
+On both platforms, saving requires permission to create a file in that
+directory and rename it over the cache. If a policy allows only in-place
+writes, ask the administrator to permit creation and replacement for your
+account alone. A failed save leaves the previous cache intact.
+
+After an interrupted save, a private `credentials.json.<random>.tmp` file
+may remain. To clear local credentials, stop all SDK processes that use the
+cache, then remove the cache and its leftover temporary files. Revoke any
+exposed credentials with your identity provider.
+
 ```{toctree}
 :maxdepth: 1
 

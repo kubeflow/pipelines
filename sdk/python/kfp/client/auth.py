@@ -61,9 +61,21 @@ def _secure_credentials_directory(
     directory = os.path.dirname(LOCAL_KFP_CREDENTIAL)
     if create:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-    elif not os.path.lexists(directory):
-        yield None
-        return
+    else:
+        # Absence alone permits service-account fallback. An entry found
+        # here still goes through all handle checks before any cache I/O.
+        try:
+            parent = os.lstat(directory)
+            if (
+                not stat.S_ISDIR(parent.st_mode)
+                or getattr(parent, 'st_file_attributes', 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise _unsafe_cache('directory is a link or not a directory')
+            os.lstat(LOCAL_KFP_CREDENTIAL)
+        except FileNotFoundError:
+            yield None
+            return
 
     if os.name == 'posix':
         try:
@@ -79,17 +91,6 @@ def _secure_credentials_directory(
         try:
             info = os.fstat(fd)
             if info.st_uid != os.geteuid():
-                if not create:
-                    # An empty shared directory should not disable service-account auth.
-                    try:
-                        os.stat(
-                            os.path.basename(LOCAL_KFP_CREDENTIAL),
-                            dir_fd=fd,
-                            follow_symlinks=False,
-                        )
-                    except FileNotFoundError:
-                        yield None
-                        return
                 raise _unsafe_cache('directory is not owned by this user')
             # The directory also stores context and registry settings. Preserve
             # existing traversal permissions but reject untrusted writers.
@@ -103,10 +104,23 @@ def _secure_credentials_directory(
             yield verified
 
 
+def _windows_user_sid() -> Any:
+    import win32api
+    import win32con
+    import win32security as security
+
+    token = security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+    )
+    try:
+        return security.GetTokenInformation(token, security.TokenUser)[0]
+    finally:
+        token.Close()
+
+
 def _verify_windows_cache(handle: int, *, directory: bool) -> None:
     """Check the opened object, including its owner and effective allow
     entries."""
-    import win32api
     import win32con
     import win32file
     import win32security as security
@@ -114,13 +128,7 @@ def _verify_windows_cache(handle: int, *, directory: bool) -> None:
     attributes = win32file.GetFileInformationByHandle(handle)[0]
     if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise _unsafe_cache('must not be a symbolic link')
-    token = security.OpenProcessToken(
-        win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
-    )
-    try:
-        user = security.GetTokenInformation(token, security.TokenUser)[0]
-    finally:
-        token.Close()
+    user = _windows_user_sid()
     descriptor = security.GetSecurityInfo(
         handle,
         security.SE_FILE_OBJECT,
@@ -197,10 +205,12 @@ def _create_windows_cache(path: str) -> int:
     import win32file
     import win32security
 
+    # An elevated process may default to the Administrators group as owner.
+    owner = win32security.ConvertSidToStringSid(_windows_user_sid())
     attributes = pywintypes.SECURITY_ATTRIBUTES()
     attributes.SECURITY_DESCRIPTOR = (
         win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-            'D:P(A;;FA;;;OW)', 1
+            f'O:{owner}D:P(A;;FA;;;OW)', 1
         )
     )
     handle = win32file.CreateFile(
