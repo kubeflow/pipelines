@@ -19,9 +19,7 @@ import { describe, expect, it } from 'vitest';
 
 it('rejects vulnerable selector parsers if a dependency reintroduces them', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  const parsers = Object.entries(lock.packages).filter(([path]) =>
-    path.endsWith('/postcss-selector-parser'),
-  );
+  const parsers = installedCopies(lock.packages, 'postcss-selector-parser');
   // Tailwind 4 removes this dependency; any future copies must stay patched.
   for (const [path, dependency] of parsers) {
     expect(satisfies(dependency.version, '>=7.1.6'), `${path}@${dependency.version}`).toBe(true);
@@ -32,7 +30,7 @@ it('rejects vulnerable selector parsers if a dependency reintroduces them', () =
 it('keeps glob traversal and minimatch optimization on patched releases', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   for (const [name, minimum] of Object.entries({ glob: '>=14.0.2', minimatch: '>=11.0.1' })) {
-    const packages = Object.entries(lock.packages).filter(([path]) => path.endsWith(`/${name}`));
+    const packages = installedCopies(lock.packages, name);
     // Storybook 11 removed glob. Check every copy if another dependency brings it back.
     if (name !== 'glob') expect(packages.length, name).toBeGreaterThan(0);
     for (const [path, dependency] of packages) {
