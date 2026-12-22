@@ -107,6 +107,57 @@ def _secure_credentials_directory(
         yield directory
 
 
+def _create_windows_cache(path: str) -> int:
+    """Create a private file before any credentials are written.
+
+    Windows ignores the read permissions in mode 0600. Give only the
+    owner full access and protect the DACL from inherited directory
+    permissions.
+    """
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ('length', wintypes.DWORD),
+            ('descriptor', wintypes.LPVOID),
+            ('inherit', wintypes.BOOL),
+        ]
+
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    descriptor = wintypes.LPVOID()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        'D:P(A;;FA;;;OW)', 1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = SecurityAttributes(
+            ctypes.sizeof(SecurityAttributes), descriptor, False
+        )
+        create = kernel.CreateFileW
+        create.restype = wintypes.HANDLE
+        handle = create(
+            path,
+            0x40000000,  # GENERIC_WRITE
+            0,
+            ctypes.byref(attributes),
+            1,  # CREATE_NEW
+            0x80,  # FILE_ATTRIBUTE_NORMAL
+            None,
+        )
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 def _open_windows_cache(path: str) -> int:
     # O_NOFOLLOW is unavailable on Windows. Open the reparse point itself
     # so replacing the file with a link cannot redirect the read.
@@ -196,14 +247,20 @@ def _write_local_credentials(credentials: Dict[str, Any]) -> None:
             else LOCAL_KFP_CREDENTIAL
         )
         temporary = f'{target}.{secrets.token_hex(16)}.tmp'
-        fd = os.open(
-            temporary,
-            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-            0o600,
-            dir_fd=dir_fd,
-        )
+        if dir_fd is None:
+            fd = _create_windows_cache(temporary)
+        else:
+            fd = os.open(
+                temporary,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+                dir_fd=dir_fd,
+            )
         try:
             with os.fdopen(fd, 'w') as file:
+                if dir_fd is not None:
+                    # A restrictive umask can strip the owner's access.
+                    os.fchmod(file.fileno(), 0o600)
                 file.write(payload)
             os.replace(temporary, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except BaseException:
