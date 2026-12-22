@@ -725,6 +725,12 @@ func (m *MockAPI) FetchPipelineSpecFromRun(_ context.Context, run *apiv2.Run) (*
 	return pipelineSpecStruct, nil
 }
 
+// SetTask replaces a stored task for tests that simulate an out-of-band
+// change, such as a retry reset. UpdateTask preserves omitted fields.
+func (m *MockAPI) SetTask(task *apiv2.PipelineTask) {
+	m.tasks[task.GetTaskId()] = proto.CloneOf(taskForWrite(task))
+}
+
 // AddRun adds a run to the mock for testing
 func (m *MockAPI) AddRun(run *apiv2.Run) {
 	if run.RunId == "" {

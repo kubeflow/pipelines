@@ -356,12 +356,13 @@ func TestImportLauncher_RetryReusesExistingTask(t *testing.T) {
 	firstImporter.State = apiv2.PipelineTask_RUNNING
 	firstImporter.Pods = []*apiv2.PipelineTask_TaskPod{}
 	firstImporter.EndTime = nil
-	_, err = mockAPI.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
-		TaskId: firstImporter.GetTaskId(),
-		Task:   firstImporter,
-		RunId:  runID,
-	})
+	mockAPI.SetTask(firstImporter)
+
+	reset, err := mockAPI.GetTask(t.Context(), &apiv2.GetTaskRequest{RunId: runID, TaskId: firstImporter.GetTaskId()})
 	require.NoError(t, err)
+	require.Equal(t, apiv2.PipelineTask_RUNNING, reset.GetState())
+	require.Empty(t, reset.GetPods())
+	require.Nil(t, reset.GetEndTime())
 
 	importerLauncher.opts.PodName = "retry-pod"
 	importerLauncher.opts.PodUID = "retry-pod-uid"
@@ -376,6 +377,7 @@ func TestImportLauncher_RetryReusesExistingTask(t *testing.T) {
 		}
 	}
 	require.Len(t, importerTasks, 1)
+	require.Equal(t, firstImporter.GetTaskId(), importerTasks[0].GetTaskId())
 	require.Len(t, importerTasks[0].GetPods(), 1)
 	require.Equal(t, "retry-pod", importerTasks[0].GetPods()[0].GetName())
 	require.Equal(t, "retry-pod-uid", importerTasks[0].GetPods()[0].GetUid())
