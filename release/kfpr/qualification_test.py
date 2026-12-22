@@ -130,6 +130,34 @@ class QualificationTest(unittest.TestCase):
         ).hexdigest()
         return path
 
+    def test_qualification_expires_during_sdk_acknowledgment(self) -> None:
+        from kfpr import steps
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch('kfpr.steps.validate_release_pr', return_value=SHA),
+            patch('kfpr.steps._ensure_release_tag') as tag,
+        ):
+            context = self.context(Path(tmp))
+            self.evidence(context)
+            now = datetime.now(timezone.utc)
+
+            def acknowledge(*args, **kwargs):
+                clock.now.return_value = now + timedelta(hours=25)
+
+            with (
+                patch.object(q, 'datetime', wraps=datetime) as clock,
+                patch.object(
+                    steps, '_check_sdk_compatibility', side_effect=acknowledge
+                ),
+            ):
+                clock.now.return_value = now
+                with self.assertRaisesRegex(
+                    ValueError, 'Qualification expired'
+                ):
+                    steps.step_create_sdk_tag(context)
+            tag.assert_not_called()
+
     def test_standalone_publication_requires_included_product(self):
         from typer.testing import CliRunner
 

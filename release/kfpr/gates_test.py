@@ -598,6 +598,15 @@ class ReleaseGatesTest(unittest.TestCase):
             steps.step_qualify_release(self.context)
             qualify.assert_called_once_with(self.context)
 
+    def test_reuse_requires_matching_upstream_tag_without_writes(self) -> None:
+        tag = 'sdk-2.17.3'
+        self.runner.capture.return_value = ''
+        with self.assertRaisesRegex(ValueError, 'without upstream tag'):
+            steps._ensure_release_tag(self.context, tag, verify_only=True)
+        self.runner.capture.return_value = f'{SHA}\trefs/tags/{tag}\n'
+        steps._ensure_release_tag(self.context, tag, verify_only=True)
+        self.runner.run.assert_not_called()
+
     def test_tag_created_on_exact_merge_sha_without_force(self):
         steps._ensure_release_tag(self.context, '2.17.3')
         commands = [call.args[0] for call in self.runner.run.call_args_list]

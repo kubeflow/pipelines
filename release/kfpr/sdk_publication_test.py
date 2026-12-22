@@ -155,6 +155,25 @@ class SDKPublicationTest(unittest.TestCase):
             ],
         )
 
+    def test_reuse_reviews_notes_without_publication_warning(self) -> None:
+        self.runner.run.side_effect = None
+        self.runner.run.return_value.returncode = 0
+        self.metadata.return_value = ('kubeflow', ['kfp<2.17'])
+        with (
+            mock.patch.object(steps, 'prompt_choice', return_value='u'),
+            mock.patch.object(steps, '_require_release_notes_review') as review,
+            mock.patch('builtins.input', return_value='n'),
+        ):
+            steps.step_create_sdk_release(self.context)
+        self.metadata.assert_not_called()
+        review.assert_called_once_with(
+            self.context, 'sdk', reuse_published=True
+        )
+        self.runner.run.assert_called_once_with(
+            ['gh', 'release', 'view', 'sdk-2.17.3', '--repo', steps.REPO],
+            check=False,
+        )
+
     def test_declining_blocks_every_sdk_publication_entry_point(self):
         self.context.metadata = core.ReleaseMetadata.from_version(
             'minor', '2.18.0'
@@ -169,10 +188,26 @@ class SDKPublicationTest(unittest.TestCase):
                 self.subTest(handler=handler),
                 mock.patch('builtins.input', return_value=''),
             ):
+                if handler is steps.step_create_sdk_release:
+                    self.runner.run.side_effect = None
+                    self.runner.run.return_value.returncode = 1
                 with self.assertRaises(SystemExit):
                     handler(self.context)
                 steps._ensure_release_tag.assert_not_called()
-                self.runner.run.assert_not_called()
+                if handler is steps.step_create_sdk_release:
+                    self.runner.run.assert_called_once_with(
+                        [
+                            'gh',
+                            'release',
+                            'view',
+                            'sdk-2.18.0',
+                            '--repo',
+                            steps.REPO,
+                        ],
+                        check=False,
+                    )
+                else:
+                    self.runner.run.assert_not_called()
 
     def test_acknowledgment_allows_publish_but_changed_warning_prompts_again(
         self,
@@ -184,12 +219,22 @@ class SDKPublicationTest(unittest.TestCase):
             self.assertEqual(self.available, set(PACKAGES))
             answer.assert_called_once()
             self.metadata.return_value = ('kubeflow', ['kfp<2.16'])
-            with self.assertRaises(SystemExit):
+            self.runner.run.side_effect = None
+            self.runner.run.reset_mock()
+            self.runner.run.return_value.returncode = 0
+            with (
+                mock.patch.object(steps, 'prompt_choice', return_value='r'),
+                self.assertRaises(SystemExit),
+            ):
                 steps.step_create_sdk_release(self.context)
+            self.runner.run.assert_called_once_with(
+                ['gh', 'release', 'view', 'sdk-2.17.3', '--repo', steps.REPO],
+                check=False,
+            )
         self.assertEqual(self.metadata.call_count, 6)
         self.assertEqual(self.context.state.answers, {'release_sha': SHA})
 
-    def test_unverifiable_metadata_explains_constraint_failure(self):
+    def test_unverifiable_metadata_explains_constraint_failure(self) -> None:
         self.metadata.side_effect = [
             ('PyPI', []),
             ('main', ['kfp; python_version > "3.11"']),

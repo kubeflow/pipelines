@@ -759,8 +759,10 @@ def step_qualify_release(context: ReleaseContext) -> None:
     qualification.qualify_release(context)
 
 
-def _ensure_release_tag(context: ReleaseContext, tag: str) -> None:
-    """Create an immutable upstream tag on the qualified merge commit."""
+def _ensure_release_tag(
+    context: ReleaseContext, tag: str, *, verify_only: bool = False
+) -> None:
+    """Verify or create the upstream tag on the qualified merge commit."""
     sha = str(context.state.answers.get('release_sha', ''))
     if context.runner.dry_run:
         print(f'[dry-run] would tag qualified merged commit as {tag}')
@@ -793,6 +795,10 @@ def _ensure_release_tag(context: ReleaseContext, tag: str) -> None:
                 )
             published = True
             upstream_exists = upstream_exists or remote == upstream
+    if verify_only:
+        if not upstream_exists:
+            raise ValueError(f'Cannot reuse release without upstream tag {tag}')
+        return
     context.runner.run(
         ['git', 'fetch', '--no-tags', upstream, sha], cwd=context.root
     )
@@ -1442,18 +1448,25 @@ def _update_sdk_version_files(
             validate_legacy_wheels(root, metadata.tag)
 
 
-def _prepare_sdk_publication(context: ReleaseContext) -> None:
+def _require_sdk_qualification(context: ReleaseContext) -> None:
     # All three steps can run directly or resume from a checkpoint.
     if not context.include_sdk:
         raise ValueError('Release scope excludes SDK publication')
     qualification.require_qualification(context)
+
+
+def _confirm_sdk_publication(context: ReleaseContext) -> None:
     _check_sdk_compatibility(context, publishing=True)
+    # An operator can leave the compatibility prompt open past the evidence TTL.
+    if not context.runner.dry_run:
+        qualification.require_qualification(context)
     _ensure_release_tag(context, context.metadata.sdk_tag)
 
 
 def step_create_sdk_tag(context: ReleaseContext) -> None:
     """Publish the SDK tag only on the qualified merged commit."""
-    _prepare_sdk_publication(context)
+    _require_sdk_qualification(context)
+    _confirm_sdk_publication(context)
 
 
 def _sdk_release_is_consolidated(context: ReleaseContext) -> bool:
@@ -1752,9 +1765,10 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
 
 def step_create_sdk_release(context: ReleaseContext) -> None:
     """Create the SDK GitHub release after packages are published."""
-    _prepare_sdk_publication(context)
+    _require_sdk_qualification(context)
     metadata = context.metadata
     if context.runner.dry_run:
+        _confirm_sdk_publication(context)
         selected = _notes_range(context, 'sdk', publishing=True)
         _release_notes_preview(
             context,
@@ -1764,7 +1778,6 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
         )
         print(f'[dry-run] would create SDK GitHub release: {metadata.sdk_tag}')
         return
-    consolidated = _sdk_release_is_consolidated(context)
     existing_release = context.runner.run(
         ['gh', 'release', 'view', metadata.sdk_tag, '--repo', REPO], check=False
     )
@@ -1775,8 +1788,11 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
             default='u',
         )
         if choice == 'u':
+            _ensure_release_tag(context, metadata.sdk_tag, verify_only=True)
             _require_release_notes_review(context, 'sdk', reuse_published=True)
             return
+    _confirm_sdk_publication(context)
+    consolidated = _sdk_release_is_consolidated(context)
     selected = _notes_range(context, 'sdk', publishing=True)
     _verify_release_target(context, metadata.sdk_tag, selected)
     notes_path = _release_notes_preview(
@@ -1858,7 +1874,8 @@ def step_publish_sdks(context: ReleaseContext) -> None:
     Args:
       context: Release context with runner and metadata.
     """
-    _prepare_sdk_publication(context)
+    _require_sdk_qualification(context)
+    _confirm_sdk_publication(context)
     if context.runner.dry_run:
         print(
             '[dry-run] would inspect the SDK tag layout and PyPI, publish only '
