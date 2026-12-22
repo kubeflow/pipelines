@@ -77,6 +77,19 @@ func TestAddImplicitDependenciesForInputLists(t *testing.T) {
 	assert.Equal(t, []string{"artifact-producer", "parameter-producer"}, dag.GetTasks()["consumer"].GetDependentTasks())
 }
 
+func TestDAGTaskDependencies(t *testing.T) {
+	dag := &pipelinespec.DagSpec{Tasks: map[string]*pipelinespec.PipelineTaskSpec{
+		"build":    {},
+		"test":     {},
+		"consumer": {DependentTasks: []string{"test", "build", "test", "build"}},
+	}}
+	require.NoError(t, addImplicitDependencies(dag))
+	assert.Equal(t, []string{"build", "test"}, dag.Tasks["consumer"].DependentTasks)
+
+	dag.Tasks["consumer"].DependentTasks = []string{"missing"}
+	require.ErrorContains(t, addImplicitDependencies(dag), "unknown producer task")
+}
+
 func TestDagDriverTask_WithTaskName(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
 

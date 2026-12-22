@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/config/proxy"
 	"github.com/kubeflow/pipelines/kubernetes_platform/go/kubernetesplatform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +28,92 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func sharedExecutorJob(t *testing.T) (*pipelinespec.PipelineJob, *pipelinespec.SinglePlatformSpec) {
+	t.Helper()
+	proxy.InitializeConfigWithEmptyForTests()
+	job := &pipelinespec.PipelineJob{PipelineSpec: &structpb.Struct{}}
+	require.NoError(t, protojson.Unmarshal([]byte(`{
+        "pipelineInfo": {"name": "shared-executors"},
+        "components": {
+            "comp-a": {"executorLabel": "worker"},
+            "comp-b": {"executorLabel": "worker"},
+            "comp-c": {"executorLabel": "import"},
+            "comp-d": {"executorLabel": "import"},
+            "comp-e": {"executorLabel": "other"}
+        },
+        "deploymentSpec": {"executors": {
+            "worker": {"container": {"image": "busybox"}},
+            "import": {"importer": {"reimport": true}},
+            "other": {"container": {"image": "busybox"}}
+        }},
+        "root": {"dag": {"tasks": {
+            "a": {"componentRef": {"name": "comp-a"}},
+            "b": {"componentRef": {"name": "comp-b"}},
+            "c": {"componentRef": {"name": "comp-c"}},
+            "d": {"componentRef": {"name": "comp-d"}},
+            "e": {"componentRef": {"name": "comp-e"}}
+        }}}
+    }`), job.PipelineSpec))
+	platform := &pipelinespec.SinglePlatformSpec{}
+	require.NoError(t, protojson.Unmarshal([]byte(`{"deploymentSpec":{"executors":{
+        "worker": {"podMetadata":{"labels":{"team":"first"}}},
+        "other": {"podMetadata":{"labels":{"team":"second"}}}
+    }}}`), platform))
+	return job, platform
+}
+
+func TestCompileSharedExecutorArguments(t *testing.T) {
+	job, platform := sharedExecutorJob(t)
+	wf, err := Compile(job, platform, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kubernetes-comp-a", "implementations-comp-c", "kubernetes-comp-e"},
+		parameterNames(wf.Spec.Arguments.Parameters))
+
+	root := wf.GetTemplateByName("root")
+	require.NotNil(t, root)
+	require.NotNil(t, root.DAG)
+	tasks := map[string]wfapi.DAGTask{}
+	for _, task := range root.DAG.Tasks {
+		tasks[task.Name] = task
+	}
+	for _, tc := range []struct{ task, parameter, want string }{
+		{"a-driver", paramKubernetesConfig, workflowParameter("kubernetes-comp-a")},
+		{"b-driver", paramKubernetesConfig, workflowParameter("kubernetes-comp-a")},
+		{"a", paramPodLabelVal, "first"},
+		{"b", paramPodLabelVal, "first"},
+		{"c", paramImporter, workflowParameter("implementations-comp-c")},
+		{"d", paramImporter, workflowParameter("implementations-comp-c")},
+		{"e-driver", paramKubernetesConfig, workflowParameter("kubernetes-comp-e")},
+		{"e", paramPodLabelVal, "second"},
+	} {
+		call := tasks[tc.task]
+		p := call.Arguments.GetParameterByName(tc.parameter)
+		if p == nil && tc.parameter == paramPodLabelVal {
+			wrapper := wf.GetTemplateByName(call.Template)
+			require.NotNil(t, wrapper)
+			p = wrapper.DAG.Tasks[0].Arguments.GetParameterByName(tc.parameter)
+		}
+		require.NotNil(t, p, "%s.%s", tc.task, tc.parameter)
+		require.NotNil(t, p.Value)
+		assert.Equal(t, tc.want, p.Value.String(), "%s.%s", tc.task, tc.parameter)
+	}
+}
+
+func TestExecutorArgumentsRetainExistingParameters(t *testing.T) {
+	c := &workflowCompiler{wf: &wfapi.Workflow{}}
+	c.wf.Spec.Arguments.Parameters = []wfapi.Parameter{
+		{Name: "implementations-import", Value: wfapi.AnyStringPtr("existing")},
+	}
+	require.NoError(t, c.Importer("import", nil, &pipelinespec.PipelineDeploymentConfig_ImporterSpec{}))
+	require.Len(t, c.wf.Spec.Arguments.Parameters, 1)
+	assert.Equal(t, "existing", c.wf.Spec.Arguments.Parameters[0].Value.String())
+	placeholder, err := c.useComponentImpl("import")
+	require.NoError(t, err)
+	assert.Equal(t, workflowParameter("implementations-import"), placeholder)
+	_, err = c.useComponentImpl("missing")
+	require.ErrorContains(t, err, "failed to find workflow parameter")
+}
 
 func TestApplyWorkflowSpecPatch(t *testing.T) {
 	tests := []struct {

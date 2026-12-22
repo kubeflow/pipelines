@@ -17,6 +17,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -643,29 +645,25 @@ func (c *workflowCompiler) addDAGDriverTemplate() (string, error) {
 }
 
 func addImplicitDependencies(dagSpec *pipelinespec.DagSpec) error {
-	for _, task := range dagSpec.GetTasks() {
+	tasks := dagSpec.GetTasks()
+	for name, task := range tasks {
 		wrap := func(err error) error {
 			return fmt.Errorf("failed to add implicit deps: %w", err)
 		}
+		// Multiple inputs can come from the same producer. Each dependency
+		// contributes just one edge, including dependencies declared explicitly.
+		dependencies := make(map[string]struct{}, len(task.GetDependentTasks()))
 		addDep := func(producer string) error {
-			if _, ok := dagSpec.GetTasks()[producer]; !ok {
+			if _, ok := tasks[producer]; !ok {
 				return fmt.Errorf("unknown producer task %q in DAG", producer)
 			}
-			if task.DependentTasks == nil {
-				task.DependentTasks = make([]string, 0)
-			}
-			// add the dependency if it's not already added
-			found := false
-			for _, dep := range task.DependentTasks {
-				if dep == producer {
-					found = true
-					break
-				}
-			}
-			if !found {
-				task.DependentTasks = append(task.DependentTasks, producer)
-			}
+			dependencies[producer] = struct{}{}
 			return nil
+		}
+		for _, dep := range task.GetDependentTasks() {
+			if err := addDep(dep); err != nil {
+				return fmt.Errorf("invalid dependency for task %q: %w", name, err)
+			}
 		}
 		addParameterInputDeps := func(input *pipelinespec.TaskInputsSpec_InputParameterSpec) error {
 			switch input.GetKind().(type) {
@@ -721,7 +719,7 @@ func addImplicitDependencies(dagSpec *pipelinespec.DagSpec) error {
 		// Dependencies are collected by iterating input maps, whose order is not
 		// deterministic in Go. Sort so the compiled output is stable across runs;
 		// dependentTasks is a set, so ordering is semantically irrelevant.
-		sort.Strings(task.DependentTasks)
+		task.DependentTasks = slices.Sorted(maps.Keys(dependencies))
 	}
 	return nil
 }

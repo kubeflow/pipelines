@@ -17,6 +17,7 @@ package argocompiler
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,27 +258,17 @@ func (c *workflowCompiler) containerExecutorTask(name string, inputs containerEx
 	if k8sExecCfg == nil {
 		k8sExecCfg = &kubernetesplatform.KubernetesExecutorConfig{}
 	}
+	template := c.addContainerExecutorTemplate(task, k8sExecCfg)
+	call := c.bindPodMetadata(template, k8sExecCfg.GetPodMetadata())
+	parameters := []wfapi.Parameter{
+		{Name: paramPodSpecPatch, Value: wfapi.AnyStringPtr(inputs.podSpecPatch)},
+		{Name: paramCachedDecision, Value: wfapi.AnyStringPtr(inputs.cachedDecision), Default: wfapi.AnyStringPtr("false")},
+	}
+	parameters = append(parameters, call.arguments...)
+	parameters = append(parameters, c.getTaskRetryParametersWithValues(task)...)
 	dagTask := &wfapi.DAGTask{
-		Name:     name,
-		Template: c.addContainerExecutorTemplate(task, k8sExecCfg),
-		When:     when,
-		Arguments: wfapi.Arguments{
-			Parameters: append(
-				[]wfapi.Parameter{
-					{
-						Name:  paramPodSpecPatch,
-						Value: wfapi.AnyStringPtr(inputs.podSpecPatch),
-					},
-					{
-						Name:    paramCachedDecision,
-						Value:   wfapi.AnyStringPtr(inputs.cachedDecision),
-						Default: wfapi.AnyStringPtr("false"),
-					},
-				},
-				append(
-					c.getPodMetadataParameters(k8sExecCfg.GetPodMetadata(), true),
-					c.getTaskRetryParametersWithValues(task)...)...),
-		},
+		Name: name, Template: call.template, When: when,
+		Arguments: wfapi.Arguments{Parameters: parameters},
 	}
 
 	addExitTask(dagTask, inputs.exitTemplate, inputs.hookParentDagID)
@@ -689,102 +680,117 @@ func (c *workflowCompiler) getPodMetadataParameters(podMetadata *kubernetesplatf
 	return parameters
 }
 
-// Return slice of formatted parameters. If includeVal is set to true, the corresponding values for the metadata key
-// and value are included. If input metadata map is empty, empty slice is returned.
-func (c *workflowCompiler) formatPodMetadataParameters(metadata map[string]string, includeVal bool, paramPodMetadataKey string, paramPodMetadataVal string) []wfapi.Parameter {
-	var parameters []wfapi.Parameter
-	// sort metadata alphabetically to ensure metadata are processed in identical order across all runs for a pipeline.
-	sortedMetadataKeys := make([]string, 0, len(metadata))
-	for entry := range metadata {
-		sortedMetadataKeys = append(sortedMetadataKeys, entry)
+// Both the key and value parameters have a numbered suffix for multiple entries.
+func podMetadataSuffix(count, index int) string {
+	if count <= 1 {
+		return ""
 	}
-	sort.Strings(sortedMetadataKeys)
-	// paramPodMetadataKey/value parameters are numbered when more than one annotation/label is set.
-	count := 1
-	key := paramPodMetadataKey
-	val := paramPodMetadataVal
-	for _, metadataKey := range sortedMetadataKeys {
-		if len(sortedMetadataKeys) > 1 {
-			key = paramPodMetadataKey + "-" + strconv.Itoa(count)
-			val = paramPodMetadataVal + "-" + strconv.Itoa(count)
-		}
-		if includeVal {
-			parameters = append(parameters,
-				[]wfapi.Parameter{
-					{
-						Name:  key,
-						Value: wfapi.AnyStringPtr(metadataKey),
-					},
-					{
-						Name:  val,
-						Value: wfapi.AnyStringPtr(metadata[metadataKey]),
-					}}...)
+	return "-" + strconv.Itoa(index+1)
+}
+
+// The same executor config can be used with different retry policies.
+// AddKubernetesSpec shares an immutable metadata object per executor.
+type metadataVariant struct {
+	template string
+	metadata *kubernetesplatform.PodMetadata
+}
+
+type metadataCall struct {
+	template  string
+	arguments []wfapi.Parameter
+}
+
+// Keep a single call on the generic wrapper. On reuse, bind literal pod
+// metadata once in the wrapper, leaving references in their original DAG
+// scope. The underlying container template is still shared by metadata shape.
+func (c *workflowCompiler) bindPodMetadata(template string, metadata *kubernetesplatform.PodMetadata) metadataCall {
+	if len(metadata.GetAnnotations())+len(metadata.GetLabels()) == 0 {
+		return metadataCall{template: template}
+	}
+	if c.metadataCalls == nil {
+		c.metadataCalls = make(map[metadataVariant]metadataCall)
+	}
+	key := metadataVariant{template, metadata}
+	call, seen := c.metadataCalls[key]
+	if !seen {
+		call.arguments = c.getPodMetadataParameters(metadata, true)
+		c.metadataCalls[key] = call
+		call.template = template
+		return call
+	}
+	if call.template != "" {
+		return call
+	}
+
+	literals := make(map[string]*wfapi.AnyString)
+	var arguments []wfapi.Parameter
+	for _, p := range call.arguments {
+		if strings.Contains(p.Value.String(), "{{") {
+			arguments = append(arguments, p)
 		} else {
-			parameters = append(parameters, []wfapi.Parameter{{Name: key}, {Name: val}}...)
+			literals[p.Name] = p.Value
 		}
-		count++
+	}
+	if len(literals) == 0 {
+		call.template = template
+		c.metadataCalls[key] = call
+		return call
+	}
+	wrapper := c.templates[template].DeepCopy()
+	wrapper.Inputs.Parameters = slices.DeleteFunc(wrapper.Inputs.Parameters, func(p wfapi.Parameter) bool { return literals[p.Name] != nil })
+	forwarded := wrapper.DAG.Tasks[0].Arguments.Parameters
+	for i := range forwarded {
+		if value := literals[forwarded[i].Name]; value != nil {
+			forwarded[i].Value = value
+		}
+	}
+	wrapper.Name = c.uniqueTemplateName("system-pod-metadata", "-"+strconv.Itoa(len(c.templates)))
+	c.templates[wrapper.Name] = wrapper
+	c.wf.Spec.Templates = append(c.wf.Spec.Templates, *wrapper)
+	call = metadataCall{template: wrapper.Name, arguments: arguments}
+	c.metadataCalls[key] = call
+	return call
+}
+
+func (c *workflowCompiler) formatPodMetadataParameters(metadata map[string]string, includeVal bool, keyName, valueName string) []wfapi.Parameter {
+	var sortedKeys []string
+	if includeVal {
+		sortedKeys = make([]string, 0, len(metadata))
+		for key := range metadata {
+			sortedKeys = append(sortedKeys, key)
+		}
+		sort.Strings(sortedKeys)
+	}
+	parameters := make([]wfapi.Parameter, 0, 2*len(metadata))
+	for i := range len(metadata) {
+		suffix := podMetadataSuffix(len(metadata), i)
+		key := wfapi.Parameter{Name: keyName + suffix}
+		val := wfapi.Parameter{Name: valueName + suffix}
+		if includeVal {
+			key.Value = wfapi.AnyStringPtr(sortedKeys[i])
+			val.Value = wfapi.AnyStringPtr(metadata[sortedKeys[i]])
+		}
+		parameters = append(parameters, key, val)
 	}
 	return parameters
 }
 
-// Extends the PodMetadata to PodMetadata input parameters.
-// Although the current podMetadata object is always empty, this function
-// doesn't overwrite the existing podMetadata because for security reasons
-// the existing podMetadata should have higher privilege than the user definition.
-func extendPodMetadata(
-	podMetadata *wfapi.Metadata,
-	kubernetesExecutorConfig *kubernetesplatform.KubernetesExecutorConfig,
-) {
-	// Get pod metadata information
-	if kubernetesExecutorConfig.GetPodMetadata() != nil {
-		labels := kubernetesExecutorConfig.GetPodMetadata().GetLabels()
-		if labels != nil {
-			count := 1
-			for range labels {
-				key := paramPodLabelKey
-				val := paramPodLabelVal
-				if len(labels) > 1 {
-					key = key + "-" + strconv.Itoa(count)
-					val = val + "-" + strconv.Itoa(count)
-				}
-				if podMetadata.Labels == nil {
-					podMetadata.Labels = map[string]string{inputParameter(key): inputParameter(val)}
-				} else {
-					podMetadata.Labels = extendMetadataMap(podMetadata.Labels, map[string]string{inputParameter(key): inputParameter(val)})
-				}
-				count++
+// Extend each map in place, preserving existing system metadata.
+func extendPodMetadata(podMetadata *wfapi.Metadata, config *kubernetesplatform.KubernetesExecutorConfig) {
+	add := func(existing map[string]string, count int, keyName, valueName string) map[string]string {
+		if existing == nil && count > 0 {
+			existing = make(map[string]string, count)
+		}
+		for i := range count {
+			suffix := podMetadataSuffix(count, i)
+			key := inputParameter(keyName + suffix)
+			if _, ok := existing[key]; !ok {
+				existing[key] = inputParameter(valueName + suffix)
 			}
 		}
-		annotations := kubernetesExecutorConfig.GetPodMetadata().GetAnnotations()
-		if annotations != nil {
-			count := 1
-			for range annotations {
-				key := paramPodAnnotationKey
-				val := paramPodAnnotationVal
-				if len(annotations) > 1 {
-					key = key + "-" + strconv.Itoa(count)
-					val = val + "-" + strconv.Itoa(count)
-				}
-				if podMetadata.Annotations == nil {
-					podMetadata.Annotations = map[string]string{inputParameter(key): inputParameter(val)}
-				} else {
-					podMetadata.Annotations = extendMetadataMap(podMetadata.Annotations, map[string]string{inputParameter(key): inputParameter(val)})
-				}
-				count++
-			}
-		}
+		return existing
 	}
-}
-
-// Extends metadata map values, highPriorityMap should overwrites lowPriorityMap values
-// The original Map inputs should have higher priority since its defined by admin
-// TODO: Use maps.Copy after moving to go 1.21+
-func extendMetadataMap(
-	highPriorityMap map[string]string,
-	lowPriorityMap map[string]string,
-) map[string]string {
-	for k, v := range highPriorityMap {
-		lowPriorityMap[k] = v
-	}
-	return lowPriorityMap
+	metadata := config.GetPodMetadata()
+	podMetadata.Labels = add(podMetadata.Labels, len(metadata.GetLabels()), paramPodLabelKey, paramPodLabelVal)
+	podMetadata.Annotations = add(podMetadata.Annotations, len(metadata.GetAnnotations()), paramPodAnnotationKey, paramPodAnnotationVal)
 }
