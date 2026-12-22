@@ -188,6 +188,10 @@ func (t *token) unmarshal(pageToken string) error {
 		}); err != nil {
 			return err
 		}
+		// Page-token filters are client-controlled and skip filter.New, so check their limits here.
+		if err := t.Filter.CheckLimits(); err != nil {
+			return err
+		}
 	}
 
 	if envelope != "" && envelope != orderingTokenPrefix(t.OrderingVersion) {

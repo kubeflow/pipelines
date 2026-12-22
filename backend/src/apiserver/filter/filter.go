@@ -31,6 +31,62 @@ import (
 
 const filterMessage = "Filter %v is not implemented for Kubernetes pipeline store. Supported filters are eq, neq, in, and substring."
 
+// Limits on filter size, so one request cannot build an expensive SQL query.
+// Both sit far above what the UI and SDK send.
+const (
+	MaxPredicates = 100
+	// MaxInValues is the maximum total number of list values across all
+	// predicates; each becomes one bind placeholder.
+	MaxInValues = 1000
+)
+
+// CheckLimits rejects filters that exceed MaxPredicates or MaxInValues. Call it
+// on every filter before building SQL, including filters from page tokens.
+func (f *Filter) CheckLimits() error {
+	if f == nil {
+		return nil
+	}
+	if f.predicateCount() > MaxPredicates {
+		return util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+	}
+	if f.listValueCount() > MaxInValues {
+		return util.NewInvalidInputError("filter lists must have at most %d values in total", MaxInValues)
+	}
+	return nil
+}
+
+// predicateMaps returns the predicates of every operator.
+func (f *Filter) predicateMaps() []map[string][]interface{} {
+	return []map[string][]interface{}{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.in, f.substring}
+}
+
+// predicateCount returns the number of predicates; each value is one SQL term.
+func (f *Filter) predicateCount() int {
+	n := 0
+	for _, m := range f.predicateMaps() {
+		for _, vs := range m {
+			n += len(vs)
+		}
+	}
+	return n
+}
+
+// listValueCount returns the total number of list values under every operator,
+// not only IN: squirrel renders an EQ or NEQ list as IN or NOT IN.
+func (f *Filter) listValueCount() int {
+	n := 0
+	for _, m := range f.predicateMaps() {
+		for _, vs := range m {
+			for _, v := range vs {
+				if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice {
+					n += rv.Len()
+				}
+			}
+		}
+	}
+	return n
+}
+
 // Internal representation of a predicate.
 type Predicate struct {
 	operation string
@@ -216,7 +272,13 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 		substring: make(map[string][]interface{}, 0),
 	}
 
+	if len(predicates) > MaxPredicates {
+		return nil, util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+	}
 	if err := f.parsePredicates(predicates); err != nil {
+		return nil, err
+	}
+	if err := f.CheckLimits(); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -602,6 +664,9 @@ func (f *Filter) parsePredicates(preds []*Predicate) error {
 }
 
 func toPredicates(filterProto *apiv2.Filter) ([]*Predicate, error) {
+	if len(filterProto.GetPredicates()) > MaxPredicates {
+		return nil, util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+	}
 	predicates := make([]*Predicate, 0)
 	for _, p := range filterProto.GetPredicates() {
 		if pred, err := toPredicate(p); err != nil {

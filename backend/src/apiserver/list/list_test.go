@@ -32,6 +32,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -1325,4 +1326,19 @@ func TestNextPageToken_TagFilters(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, got.TagFilters)
 	}
+}
+
+func TestNewOptionsFromToken_FilterExceedsLimits(t *testing.T) {
+	vals := make([]string, filter.MaxPredicates+1)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("%q", fmt.Sprintf("v%d", i))
+	}
+	raw := fmt.Sprintf(`{"KeyFieldName":"ID","SortByFieldName":"Name","Filter":{"SUBSTRING":{"pipelines.Name":[%s]}}}`,
+		strings.Join(vals, ","))
+	token := base64.StdEncoding.EncodeToString([]byte(raw))
+
+	got, err := NewOptionsFromToken(token, 10)
+	require.Error(t, err, "forged page token with %d predicates was accepted: %+v", len(vals), got)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+	assert.Contains(t, err.Error(), "predicates")
 }
