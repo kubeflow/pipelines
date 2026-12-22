@@ -238,9 +238,8 @@ def build_task_spec_for_task(
     task: pipeline_task.PipelineTask,
     parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
     tasks_in_current_dag: List[str],
-    name_to_for_loop_group: Optional[
-        Mapping[str, tasks_group.ParallelFor]
-    ] = None,
+    enclosing_loop_groups: Optional[List[tasks_group.ParallelFor]] = None,
+    pipeline_tasks: Optional[Mapping[str, pipeline_task.PipelineTask]] = None,
 ) -> pipeline_spec_pb2.PipelineTaskSpec:
     """Builds PipelineTaskSpec for a pipeline task.
 
@@ -264,6 +263,10 @@ def build_task_spec_for_task(
         task: The task to build a PipelineTaskSpec for.
         parent_component_inputs: The task's parent component's input specs.
         tasks_in_current_dag: The list of tasks names for tasks in the same dag.
+        enclosing_loop_groups: The ParallelFor groups enclosing the task,
+            innermost first. Used to restore loop items used in f-strings.
+        pipeline_tasks: The dict of task name to task, used to tell a loop
+            item apart from a real producer output with the same name.
 
     Returns:
         A PipelineTaskSpec object representing the task.
@@ -453,32 +456,11 @@ def build_task_spec_for_task(
                     input_value, channel.pattern, additional_input_placeholder
                 )
 
-                if name_to_for_loop_group is None:
-                    from kfp.dsl import pipeline_context
-
-                    p = pipeline_context.Pipeline.get_default_pipeline()
-                    if p and p.groups:
-                        name_to_for_loop_group = {
-                            group.name: group
-                            for group in compiler_utils.get_all_groups(
-                                p.groups[0]
-                            )
-                            if isinstance(group, tasks_group.ParallelFor)
-                        }
-                    else:
-                        name_to_for_loop_group = {}
-
-                matched_channel = channel
-                for loop_group in name_to_for_loop_group.values():
-                    loop_arg = loop_group.loop_argument
-                    if loop_arg.full_name == channel.full_name:
-                        matched_channel = loop_arg
-                        break
-                    elif hasattr(loop_arg, '_referenced_subvars'):
-                        for subvar in loop_arg._referenced_subvars.values():
-                            if subvar.full_name == channel.full_name:
-                                matched_channel = subvar
-                                break
+                matched_channel = compiler_utils.restore_loop_channel(
+                    channel,
+                    enclosing_loop_groups or [],
+                    pipeline_tasks or {},
+                )
 
                 if isinstance(matched_channel, for_loop.LoopArgumentVariable):
                     if (
@@ -1805,6 +1787,7 @@ def build_spec_by_group(
     platform_spec: pipeline_spec_pb2.PlatformSpec,
     is_compiled_component: bool,
     group_name_to_component_name: Dict[str, str],
+    pipeline_tasks: Optional[Mapping[str, pipeline_task.PipelineTask]] = None,
 ) -> None:
     """Generates IR spec given a TasksGroup.
 
@@ -1835,6 +1818,7 @@ def build_spec_by_group(
             its component spec, filled in as groups are added. The two differ
             when a pipeline-as-component already added a component with the
             same name, for example when both pipelines use dsl.If.
+        pipeline_tasks: The dict of task name to task in the pipeline.
     """
     if group.name == rootgroup_name:
         group_component_spec = pipeline_spec.root
@@ -1866,7 +1850,12 @@ def build_spec_by_group(
                 task=subgroup,
                 parent_component_inputs=group_component_spec.input_definitions,
                 tasks_in_current_dag=tasks_in_current_dag,
-                name_to_for_loop_group=name_to_for_loop_group,
+                enclosing_loop_groups=compiler_utils.enclosing_for_loop_groups(
+                    subgroup.name,
+                    task_name_to_parent_groups,
+                    name_to_for_loop_group,
+                ),
+                pipeline_tasks=pipeline_tasks,
             )
             task_name_to_task_spec[subgroup.name] = subgroup_task_spec
             subgroup_component_spec = build_component_spec_for_task(
@@ -2675,6 +2664,7 @@ def create_pipeline_spec(
             platform_spec=platform_spec,
             is_compiled_component=False,
             group_name_to_component_name=group_name_to_component_name,
+            pipeline_tasks=pipeline.tasks,
         )
 
     build_exit_handler_groups_recursively(

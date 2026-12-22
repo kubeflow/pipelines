@@ -205,6 +205,58 @@ def _pop_channels_owned_by_loop(
             channels_to_add.pop()
 
 
+def enclosing_for_loop_groups(
+    task_name: str,
+    task_name_to_parent_groups: Mapping[str, List[str]],
+    name_to_for_loop_group: Mapping[str, tasks_group.ParallelFor],
+) -> List[tasks_group.ParallelFor]:
+    """Returns the ParallelFor groups enclosing a task, innermost first."""
+    return [
+        name_to_for_loop_group[group_name]
+        for group_name in reversed(
+            task_name_to_parent_groups.get(task_name, [])
+        )
+        if group_name in name_to_for_loop_group
+    ]
+
+
+def restore_loop_channel(
+    channel: pipeline_channel.PipelineChannel,
+    enclosing_loops: List[tasks_group.ParallelFor],
+    pipeline_tasks: Mapping[str, pipeline_task.PipelineTask],
+) -> pipeline_channel.PipelineChannel:
+    """Restores a loop argument whose identity was lost, e.g. in an f-string.
+
+    Only the loops enclosing the task are searched, innermost first, since
+    loops over the same list share a full_name. A channel that names a real
+    output of its producer task is never replaced.
+    """
+    if not isinstance(channel, pipeline_channel.PipelineChannel) or isinstance(
+        channel,
+        (
+            for_loop.LoopParameterArgument,
+            for_loop.LoopArtifactArgument,
+            for_loop.LoopArgumentVariable,
+        ),
+    ):
+        return channel
+    producer = (
+        pipeline_tasks.get(channel.task_name) if channel.task_name else None
+    )
+    if producer is not None and channel.name in (
+        producer.component_spec.outputs or {}
+    ):
+        return channel
+    for loop_group in enclosing_loops:
+        loop_arg = loop_group.loop_argument
+        if loop_arg.full_name == channel.full_name:
+            return loop_arg
+        for subvar in getattr(loop_arg, '_referenced_subvars', {}).values():
+            if subvar.full_name == channel.full_name:
+                return subvar
+    return channel
+
+
 def get_inputs_for_all_groups(
     pipeline: pipeline_context.Pipeline,
     task_name_to_parent_groups: Mapping[str, List[str]],
@@ -245,42 +297,15 @@ def get_inputs_for_all_groups(
             # If a loop argument's identity is lost (e.g. during string
             # interpolation), restore it by matching against known loop
             # arguments.
-            # Search only the loops enclosing this task, innermost first,
-            # since sibling or nested loops over the same list share a
-            # full_name. Channels that already are loop arguments are kept.
-            is_lost_loop_channel = isinstance(
-                channel, pipeline_channel.PipelineChannel
-            ) and not isinstance(
+            channel = restore_loop_channel(
                 channel,
-                (
-                    for_loop.LoopParameterArgument,
-                    for_loop.LoopArtifactArgument,
-                    for_loop.LoopArgumentVariable,
+                enclosing_for_loop_groups(
+                    task.name,
+                    task_name_to_parent_groups,
+                    name_to_for_loop_group,
                 ),
+                pipeline.tasks,
             )
-            if is_lost_loop_channel:
-                enclosing_loops = [
-                    name_to_for_loop_group[group_name]
-                    for group_name in reversed(
-                        task_name_to_parent_groups.get(task.name, [])
-                    )
-                    if group_name in name_to_for_loop_group
-                ] or list(name_to_for_loop_group.values())
-                restored = None
-                for loop_group in enclosing_loops:
-                    loop_arg = loop_group.loop_argument
-                    if loop_arg.full_name == channel.full_name:
-                        restored = loop_arg
-                    else:
-                        for subvar in getattr(
-                            loop_arg, '_referenced_subvars', {}
-                        ).values():
-                            if subvar.full_name == channel.full_name:
-                                restored = subvar
-                                break
-                    if restored is not None:
-                        channel = restored
-                        break
 
             # If the value is already provided (immediate value), then no
             # need to expose it as input for its parent groups.

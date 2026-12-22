@@ -4023,6 +4023,77 @@ class TestTopologyValidation(unittest.TestCase):
             "Item: {{$.inputs.parameters['pipelinechannel--list-maker-Output-loop-item']}}",
         )
 
+    def _load_producer_with_colliding_output_names(self):
+        # A loaded component can expose both 'Output' (a list) and
+        # 'Output-loop-item' (a scalar). A loop over 'Output' creates a loop
+        # argument with the same full_name as the real scalar output.
+        @dsl.component
+        def make() -> NamedTuple(
+            'Outputs', [('Output', List[str]), ('Output_loop_item', str)]
+        ):
+            return (['a'], 'real')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'make.yaml')
+            compiler.Compiler().compile(make, path)
+            with open(path) as f:
+                text = f.read().replace('Output_loop_item', 'Output-loop-item')
+        return components.load_component_from_text(text)
+
+    def test_real_output_named_like_loop_item_outside_loop(self):
+        producer_op = self._load_producer_with_colliding_output_names()
+
+        @dsl.pipeline
+        def condition_pipeline(flag: bool = True):
+            producer = producer_op()
+            with dsl.ParallelFor(producer.outputs['Output']) as item:
+                print_and_return(text=item)
+            with dsl.If(flag == True):
+                print_and_return(
+                    text=f'v={producer.outputs["Output-loop-item"]}'
+                )
+
+        @dsl.pipeline
+        def root_task_pipeline():
+            producer = producer_op()
+            with dsl.ParallelFor(producer.outputs['Output']) as item:
+                print_and_return(text=item)
+            print_and_return(text=f'v={producer.outputs["Output-loop-item"]}')
+
+        param = 'pipelinechannel--make-Output-loop-item'
+
+        spec = condition_pipeline.pipeline_spec
+        (cond_name,) = [
+            name
+            for name in spec.components
+            if name.startswith('comp-condition')
+        ]
+        cond_task = [
+            task
+            for name, task in spec.root.dag.tasks.items()
+            if name.startswith('condition')
+        ][0]
+        self.assertEqual(
+            cond_task.inputs.parameters[
+                param
+            ].task_output_parameter.output_parameter_key,
+            'Output-loop-item',
+        )
+        self.assertIn(
+            param, spec.components[cond_name].input_definitions.parameters
+        )
+
+        spec = root_task_pipeline.pipeline_spec
+        consumer = [
+            task
+            for name, task in spec.root.dag.tasks.items()
+            if name.startswith('print-and-return')
+            and param in task.inputs.parameters
+        ][0]
+        output = consumer.inputs.parameters[param].task_output_parameter
+        self.assertEqual(output.producer_task, 'make')
+        self.assertEqual(output.output_parameter_key, 'Output-loop-item')
+
 
 class TestYamlComments(unittest.TestCase):
     def test_comments_include_inputs_and_outputs_and_pipeline_name(self):
