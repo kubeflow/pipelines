@@ -3498,30 +3498,33 @@ class TestTopologyValidation(unittest.TestCase):
 
         # 1. Root ExitHandler task passes original items list parameter
         self.assertEqual(
-            my_pipeline.pipeline_spec.root.dag.tasks['exit-handler-1'].inputs
-            .parameters['pipelinechannel--items'].component_input_parameter,
+            my_pipeline.pipeline_spec.root.dag.tasks['exit-handler-1']
+            .inputs.parameters['pipelinechannel--items']
+            .component_input_parameter,
             'items',
         )
 
         # 2. ExitHandler component declares items without leaking loop-item
-        exit_handler_inputs = (
-            my_pipeline.pipeline_spec.components['comp-exit-handler-1']
-            .input_definitions.parameters)
+        exit_handler_inputs = my_pipeline.pipeline_spec.components[
+            'comp-exit-handler-1'
+        ].input_definitions.parameters
         self.assertIn('pipelinechannel--items', exit_handler_inputs)
         self.assertEqual(
             exit_handler_inputs['pipelinechannel--items'].parameter_type,
             type_utils.LIST,
         )
-        self.assertNotIn('pipelinechannel--items-loop-item',
-                         exit_handler_inputs)
+        self.assertNotIn(
+            'pipelinechannel--items-loop-item', exit_handler_inputs
+        )
 
         # 3. ParallelFor loop inside ExitHandler reads declared items list input
-        for_loop_task = (
-            my_pipeline.pipeline_spec.components['comp-exit-handler-1'].dag
-            .tasks['for-loop-2'])
+        for_loop_task = my_pipeline.pipeline_spec.components[
+            'comp-exit-handler-1'
+        ].dag.tasks['for-loop-2']
         self.assertEqual(
-            for_loop_task.inputs.parameters['pipelinechannel--items']
-            .component_input_parameter,
+            for_loop_task.inputs.parameters[
+                'pipelinechannel--items'
+            ].component_input_parameter,
             'pipelinechannel--items',
         )
         self.assertEqual(
@@ -3534,22 +3537,25 @@ class TestTopologyValidation(unittest.TestCase):
         )
 
         # 4. Consumer task inside loop resolves injected input parameter to loop-item parameter
-        consumer_task = (
-            my_pipeline.pipeline_spec.components['comp-for-loop-2'].dag
-            .tasks['print-and-return'])
+        consumer_task = my_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ].dag.tasks['print-and-return']
         self.assertEqual(
-            consumer_task.inputs.parameters['pipelinechannel--items-loop-item']
-            .component_input_parameter,
+            consumer_task.inputs.parameters[
+                'pipelinechannel--items-loop-item'
+            ].component_input_parameter,
             'pipelinechannel--items-loop-item',
         )
         self.assertEqual(
-            consumer_task.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            consumer_task.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "Item: {{$.inputs.parameters['pipelinechannel--items-loop-item']}}",
         )
 
     def test_parallelfor_with_string_interpolation_task_produced_in_exithandler(
-            self):
+        self,
+    ):
 
         @dsl.component
         def list_maker() -> List[str]:
@@ -3567,45 +3573,53 @@ class TestTopologyValidation(unittest.TestCase):
                     print_and_return(text=f'Item: {item}')
 
         # 1. Root ExitHandler task passes producer.output parameter from upstream list_maker task
-        exit_handler_task_inputs = (
-            my_pipeline.pipeline_spec.root.dag.tasks['exit-handler-1'].inputs
-            .parameters)
-        self.assertIn('pipelinechannel--list-maker-Output',
-                      exit_handler_task_inputs)
+        exit_handler_task_inputs = my_pipeline.pipeline_spec.root.dag.tasks[
+            'exit-handler-1'
+        ].inputs.parameters
+        self.assertIn(
+            'pipelinechannel--list-maker-Output', exit_handler_task_inputs
+        )
         self.assertEqual(
-            exit_handler_task_inputs['pipelinechannel--list-maker-Output']
-            .task_output_parameter.producer_task,
+            exit_handler_task_inputs[
+                'pipelinechannel--list-maker-Output'
+            ].task_output_parameter.producer_task,
             'list-maker',
         )
         self.assertEqual(
-            exit_handler_task_inputs['pipelinechannel--list-maker-Output']
-            .task_output_parameter.output_parameter_key,
+            exit_handler_task_inputs[
+                'pipelinechannel--list-maker-Output'
+            ].task_output_parameter.output_parameter_key,
             'Output',
         )
         # Ensure it does not request nonexistent loop item from producer
-        self.assertNotIn('pipelinechannel--list-maker-Output-loop-item',
-                         exit_handler_task_inputs)
+        self.assertNotIn(
+            'pipelinechannel--list-maker-Output-loop-item',
+            exit_handler_task_inputs,
+        )
 
         # 2. ExitHandler component declares items list without leaking loop-item
-        exit_handler_inputs = (
-            my_pipeline.pipeline_spec.components['comp-exit-handler-1']
-            .input_definitions.parameters)
+        exit_handler_inputs = my_pipeline.pipeline_spec.components[
+            'comp-exit-handler-1'
+        ].input_definitions.parameters
         self.assertIn('pipelinechannel--list-maker-Output', exit_handler_inputs)
         self.assertEqual(
-            exit_handler_inputs['pipelinechannel--list-maker-Output']
-            .parameter_type,
+            exit_handler_inputs[
+                'pipelinechannel--list-maker-Output'
+            ].parameter_type,
             type_utils.LIST,
         )
-        self.assertNotIn('pipelinechannel--list-maker-Output-loop-item',
-                         exit_handler_inputs)
+        self.assertNotIn(
+            'pipelinechannel--list-maker-Output-loop-item', exit_handler_inputs
+        )
 
         # 3. ParallelFor loop inside ExitHandler reads declared list input
-        for_loop_task = (
-            my_pipeline.pipeline_spec.components['comp-exit-handler-1'].dag
-            .tasks['for-loop-2'])
+        for_loop_task = my_pipeline.pipeline_spec.components[
+            'comp-exit-handler-1'
+        ].dag.tasks['for-loop-2']
         self.assertEqual(
             for_loop_task.inputs.parameters[
-                'pipelinechannel--list-maker-Output'].component_input_parameter,
+                'pipelinechannel--list-maker-Output'
+            ].component_input_parameter,
             'pipelinechannel--list-maker-Output',
         )
         self.assertEqual(
@@ -3618,18 +3632,19 @@ class TestTopologyValidation(unittest.TestCase):
         )
 
         # 4. Consumer task inside loop resolves injected input parameter to loop-item parameter
-        consumer_task = (
-            my_pipeline.pipeline_spec.components['comp-for-loop-2'].dag
-            .tasks['print-and-return'])
+        consumer_task = my_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ].dag.tasks['print-and-return']
         self.assertEqual(
-            consumer_task.inputs
-            .parameters['pipelinechannel--list-maker-Output-loop-item']
-            .component_input_parameter,
+            consumer_task.inputs.parameters[
+                'pipelinechannel--list-maker-Output-loop-item'
+            ].component_input_parameter,
             'pipelinechannel--list-maker-Output-loop-item',
         )
         self.assertEqual(
-            consumer_task.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            consumer_task.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "Item: {{$.inputs.parameters['pipelinechannel--list-maker-Output-loop-item']}}",
         )
 
@@ -3640,8 +3655,9 @@ class TestTopologyValidation(unittest.TestCase):
             with dsl.ParallelFor([{'a': 'val1', 'b': 'val2'}]) as item:
                 print_and_return(text=f'{item.a} and {item.b}')
 
-        for_loop_comp = (
-            literal_dict_pipeline.pipeline_spec.components['comp-for-loop-2'])
+        for_loop_comp = literal_dict_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ]
         # Loop component declares only the whole item, not undeclared subvariables
         self.assertEqual(
             list(for_loop_comp.input_definitions.parameters.keys()),
@@ -3650,23 +3666,32 @@ class TestTopologyValidation(unittest.TestCase):
 
         consumer_task = for_loop_comp.dag.tasks['print-and-return']
         # Consumer task receives selectors for both fields from the declared item
-        subvar_a_input = (
-            consumer_task.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-a'])
-        subvar_b_input = (
-            consumer_task.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-b'])
-        self.assertEqual(subvar_a_input.component_input_parameter,
-                         'pipelinechannel--loop-item-param-1')
-        self.assertEqual(subvar_a_input.parameter_expression_selector,
-                         'parseJson(string_value)["a"]')
-        self.assertEqual(subvar_b_input.component_input_parameter,
-                         'pipelinechannel--loop-item-param-1')
-        self.assertEqual(subvar_b_input.parameter_expression_selector,
-                         'parseJson(string_value)["b"]')
+        subvar_a_input = consumer_task.inputs.parameters[
+            'pipelinechannel--loop-item-param-1-subvar-a'
+        ]
+        subvar_b_input = consumer_task.inputs.parameters[
+            'pipelinechannel--loop-item-param-1-subvar-b'
+        ]
         self.assertEqual(
-            consumer_task.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            subvar_a_input.component_input_parameter,
+            'pipelinechannel--loop-item-param-1',
+        )
+        self.assertEqual(
+            subvar_a_input.parameter_expression_selector,
+            'parseJson(string_value)["a"]',
+        )
+        self.assertEqual(
+            subvar_b_input.component_input_parameter,
+            'pipelinechannel--loop-item-param-1',
+        )
+        self.assertEqual(
+            subvar_b_input.parameter_expression_selector,
+            'parseJson(string_value)["b"]',
+        )
+        self.assertEqual(
+            consumer_task.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "{{$.inputs.parameters['pipelinechannel--loop-item-param-1-subvar-a']}} and {{$.inputs.parameters['pipelinechannel--loop-item-param-1-subvar-b']}}",
         )
 
@@ -3682,33 +3707,46 @@ class TestTopologyValidation(unittest.TestCase):
                     print_and_return(text=f'Field: {item.a}')
 
         exit_handler_inputs = (
-            pipeline_input_dict_pipeline.pipeline_spec
-            .components['comp-exit-handler-1'].input_definitions.parameters)
+            pipeline_input_dict_pipeline.pipeline_spec.components[
+                'comp-exit-handler-1'
+            ].input_definitions.parameters
+        )
         self.assertIn('pipelinechannel--items', exit_handler_inputs)
-        self.assertNotIn('pipelinechannel--items-loop-item',
-                         exit_handler_inputs)
-        self.assertNotIn('pipelinechannel--items-loop-item-subvar-a',
-                         exit_handler_inputs)
+        self.assertNotIn(
+            'pipelinechannel--items-loop-item', exit_handler_inputs
+        )
+        self.assertNotIn(
+            'pipelinechannel--items-loop-item-subvar-a', exit_handler_inputs
+        )
 
-        loop_comp_2 = (
-            pipeline_input_dict_pipeline.pipeline_spec
-            .components['comp-for-loop-2'])
-        self.assertIn('pipelinechannel--items-loop-item',
-                      loop_comp_2.input_definitions.parameters)
-        self.assertNotIn('pipelinechannel--items-loop-item-subvar-a',
-                         loop_comp_2.input_definitions.parameters)
+        loop_comp_2 = pipeline_input_dict_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ]
+        self.assertIn(
+            'pipelinechannel--items-loop-item',
+            loop_comp_2.input_definitions.parameters,
+        )
+        self.assertNotIn(
+            'pipelinechannel--items-loop-item-subvar-a',
+            loop_comp_2.input_definitions.parameters,
+        )
 
         consumer_2 = loop_comp_2.dag.tasks['print-and-return']
-        subvar_input_2 = (
-            consumer_2.inputs
-            .parameters['pipelinechannel--items-loop-item-subvar-a'])
-        self.assertEqual(subvar_input_2.component_input_parameter,
-                         'pipelinechannel--items-loop-item')
-        self.assertEqual(subvar_input_2.parameter_expression_selector,
-                         'parseJson(string_value)["a"]')
+        subvar_input_2 = consumer_2.inputs.parameters[
+            'pipelinechannel--items-loop-item-subvar-a'
+        ]
         self.assertEqual(
-            consumer_2.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            subvar_input_2.component_input_parameter,
+            'pipelinechannel--items-loop-item',
+        )
+        self.assertEqual(
+            subvar_input_2.parameter_expression_selector,
+            'parseJson(string_value)["a"]',
+        )
+        self.assertEqual(
+            consumer_2.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "Field: {{$.inputs.parameters['pipelinechannel--items-loop-item-subvar-a']}}",
         )
 
@@ -3723,29 +3761,36 @@ class TestTopologyValidation(unittest.TestCase):
             with dsl.ParallelFor(producer.output) as item:
                 print_and_return(text=f'{item.a}')
 
-        producer_outputs = (
-            task_output_dict_pipeline.pipeline_spec
-            .components['comp-list-dict-maker'].output_definitions.parameters)
+        producer_outputs = task_output_dict_pipeline.pipeline_spec.components[
+            'comp-list-dict-maker'
+        ].output_definitions.parameters
         # Real producer only outputs 'Output'
         self.assertEqual(list(producer_outputs.keys()), ['Output'])
 
-        loop_comp_3 = (
-            task_output_dict_pipeline.pipeline_spec
-            .components['comp-for-loop-1'])
-        self.assertIn('pipelinechannel--list-dict-maker-Output-loop-item',
-                      loop_comp_3.input_definitions.parameters)
+        loop_comp_3 = task_output_dict_pipeline.pipeline_spec.components[
+            'comp-for-loop-1'
+        ]
+        self.assertIn(
+            'pipelinechannel--list-dict-maker-Output-loop-item',
+            loop_comp_3.input_definitions.parameters,
+        )
         self.assertNotIn(
             'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a',
-            loop_comp_3.input_definitions.parameters)
+            loop_comp_3.input_definitions.parameters,
+        )
 
         consumer_3 = loop_comp_3.dag.tasks['print-and-return']
-        subvar_input_3 = (
-            consumer_3.inputs.parameters[
-                'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a'])
-        self.assertEqual(subvar_input_3.component_input_parameter,
-                         'pipelinechannel--list-dict-maker-Output-loop-item')
-        self.assertEqual(subvar_input_3.parameter_expression_selector,
-                         'parseJson(string_value)["a"]')
+        subvar_input_3 = consumer_3.inputs.parameters[
+            'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a'
+        ]
+        self.assertEqual(
+            subvar_input_3.component_input_parameter,
+            'pipelinechannel--list-dict-maker-Output-loop-item',
+        )
+        self.assertEqual(
+            subvar_input_3.parameter_expression_selector,
+            'parseJson(string_value)["a"]',
+        )
 
         # 4. Enclosing Condition inside loop: scalar already exposed by ancestor
         @dsl.pipeline
@@ -3754,8 +3799,9 @@ class TestTopologyValidation(unittest.TestCase):
                 with dsl.If(cond == True):
                     print_and_return(text=f'{item.a} and {item.b}')
 
-        loop_comp_4 = (
-            if_inside_loop_pipeline.pipeline_spec.components['comp-for-loop-2'])
+        loop_comp_4 = if_inside_loop_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ]
         # Loop component declares only the whole item and condition param
         self.assertEqual(
             set(loop_comp_4.input_definitions.parameters.keys()),
@@ -3764,59 +3810,72 @@ class TestTopologyValidation(unittest.TestCase):
 
         # Condition task in loop DAG selects the fields from loop-item
         cond_task_4 = loop_comp_4.dag.tasks['condition-3']
-        subvar_a_cond_input = (
-            cond_task_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-a'])
-        subvar_b_cond_input = (
-            cond_task_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-b'])
-        self.assertEqual(subvar_a_cond_input.component_input_parameter,
-                         'pipelinechannel--loop-item-param-1')
-        self.assertEqual(subvar_a_cond_input.parameter_expression_selector,
-                         'parseJson(string_value)["a"]')
-        self.assertEqual(subvar_b_cond_input.component_input_parameter,
-                         'pipelinechannel--loop-item-param-1')
-        self.assertEqual(subvar_b_cond_input.parameter_expression_selector,
-                         'parseJson(string_value)["b"]')
+        subvar_a_cond_input = cond_task_4.inputs.parameters[
+            'pipelinechannel--loop-item-param-1-subvar-a'
+        ]
+        subvar_b_cond_input = cond_task_4.inputs.parameters[
+            'pipelinechannel--loop-item-param-1-subvar-b'
+        ]
+        self.assertEqual(
+            subvar_a_cond_input.component_input_parameter,
+            'pipelinechannel--loop-item-param-1',
+        )
+        self.assertEqual(
+            subvar_a_cond_input.parameter_expression_selector,
+            'parseJson(string_value)["a"]',
+        )
+        self.assertEqual(
+            subvar_b_cond_input.component_input_parameter,
+            'pipelinechannel--loop-item-param-1',
+        )
+        self.assertEqual(
+            subvar_b_cond_input.parameter_expression_selector,
+            'parseJson(string_value)["b"]',
+        )
 
         # Condition component declares the exposed scalar subvars
-        cond_comp_4 = (
-            if_inside_loop_pipeline.pipeline_spec.components['comp-condition-3']
+        cond_comp_4 = if_inside_loop_pipeline.pipeline_spec.components[
+            'comp-condition-3'
+        ]
+        self.assertIn(
+            'pipelinechannel--loop-item-param-1-subvar-a',
+            cond_comp_4.input_definitions.parameters,
         )
-        self.assertIn('pipelinechannel--loop-item-param-1-subvar-a',
-                      cond_comp_4.input_definitions.parameters)
-        self.assertIn('pipelinechannel--loop-item-param-1-subvar-b',
-                      cond_comp_4.input_definitions.parameters)
+        self.assertIn(
+            'pipelinechannel--loop-item-param-1-subvar-b',
+            cond_comp_4.input_definitions.parameters,
+        )
 
         # Consumer task inside condition consumes exposed scalar directly without re-applying selector
         consumer_4 = cond_comp_4.dag.tasks['print-and-return']
         self.assertEqual(
-            consumer_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-a']
-            .component_input_parameter,
+            consumer_4.inputs.parameters[
+                'pipelinechannel--loop-item-param-1-subvar-a'
+            ].component_input_parameter,
             'pipelinechannel--loop-item-param-1-subvar-a',
         )
         self.assertEqual(
-            consumer_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-a']
-            .parameter_expression_selector,
+            consumer_4.inputs.parameters[
+                'pipelinechannel--loop-item-param-1-subvar-a'
+            ].parameter_expression_selector,
             '',
         )
         self.assertEqual(
-            consumer_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-b']
-            .component_input_parameter,
+            consumer_4.inputs.parameters[
+                'pipelinechannel--loop-item-param-1-subvar-b'
+            ].component_input_parameter,
             'pipelinechannel--loop-item-param-1-subvar-b',
         )
         self.assertEqual(
-            consumer_4.inputs
-            .parameters['pipelinechannel--loop-item-param-1-subvar-b']
-            .parameter_expression_selector,
+            consumer_4.inputs.parameters[
+                'pipelinechannel--loop-item-param-1-subvar-b'
+            ].parameter_expression_selector,
             '',
         )
         self.assertEqual(
-            consumer_4.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            consumer_4.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "{{$.inputs.parameters['pipelinechannel--loop-item-param-1-subvar-a']}} and {{$.inputs.parameters['pipelinechannel--loop-item-param-1-subvar-b']}}",
         )
 
@@ -3829,41 +3888,59 @@ class TestTopologyValidation(unittest.TestCase):
                     print_and_return(text=f'{item.a}')
 
         cond_comp_5 = (
-            task_output_dict_inside_condition_pipeline.pipeline_spec
-            .components['comp-condition-1'])
-        self.assertIn('pipelinechannel--list-dict-maker-Output',
-                      cond_comp_5.input_definitions.parameters)
-        self.assertNotIn('pipelinechannel--list-dict-maker-Output-loop-item',
-                         cond_comp_5.input_definitions.parameters)
+            task_output_dict_inside_condition_pipeline.pipeline_spec.components[
+                'comp-condition-1'
+            ]
+        )
+        self.assertIn(
+            'pipelinechannel--list-dict-maker-Output',
+            cond_comp_5.input_definitions.parameters,
+        )
+        self.assertNotIn(
+            'pipelinechannel--list-dict-maker-Output-loop-item',
+            cond_comp_5.input_definitions.parameters,
+        )
         self.assertNotIn(
             'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a',
-            cond_comp_5.input_definitions.parameters)
+            cond_comp_5.input_definitions.parameters,
+        )
 
         loop_comp_5 = (
-            task_output_dict_inside_condition_pipeline.pipeline_spec
-            .components['comp-for-loop-2'])
-        self.assertIn('pipelinechannel--list-dict-maker-Output-loop-item',
-                      loop_comp_5.input_definitions.parameters)
+            task_output_dict_inside_condition_pipeline.pipeline_spec.components[
+                'comp-for-loop-2'
+            ]
+        )
+        self.assertIn(
+            'pipelinechannel--list-dict-maker-Output-loop-item',
+            loop_comp_5.input_definitions.parameters,
+        )
         self.assertNotIn(
             'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a',
-            loop_comp_5.input_definitions.parameters)
+            loop_comp_5.input_definitions.parameters,
+        )
 
         consumer_5 = loop_comp_5.dag.tasks['print-and-return']
-        subvar_input_5 = (
-            consumer_5.inputs.parameters[
-                'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a'])
-        self.assertEqual(subvar_input_5.component_input_parameter,
-                         'pipelinechannel--list-dict-maker-Output-loop-item')
-        self.assertEqual(subvar_input_5.parameter_expression_selector,
-                         'parseJson(string_value)["a"]')
+        subvar_input_5 = consumer_5.inputs.parameters[
+            'pipelinechannel--list-dict-maker-Output-loop-item-subvar-a'
+        ]
         self.assertEqual(
-            consumer_5.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            subvar_input_5.component_input_parameter,
+            'pipelinechannel--list-dict-maker-Output-loop-item',
+        )
+        self.assertEqual(
+            subvar_input_5.parameter_expression_selector,
+            'parseJson(string_value)["a"]',
+        )
+        self.assertEqual(
+            consumer_5.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "{{$.inputs.parameters['pipelinechannel--list-dict-maker-Output-loop-item-subvar-a']}}",
         )
 
     def test_parallelfor_with_string_interpolation_task_produced_in_condition(
-            self):
+        self,
+    ):
 
         @dsl.component
         def list_maker() -> List[str]:
@@ -3877,42 +3954,47 @@ class TestTopologyValidation(unittest.TestCase):
                     print_and_return(text=f'Item: {item}')
 
         # 1. Condition task passes producer output parameter from upstream list_maker task
-        cond_task_inputs = (
-            my_pipeline.pipeline_spec.root.dag.tasks['condition-1'].inputs
-            .parameters)
+        cond_task_inputs = my_pipeline.pipeline_spec.root.dag.tasks[
+            'condition-1'
+        ].inputs.parameters
         self.assertIn('pipelinechannel--list-maker-Output', cond_task_inputs)
         self.assertEqual(
-            cond_task_inputs['pipelinechannel--list-maker-Output']
-            .task_output_parameter.producer_task,
+            cond_task_inputs[
+                'pipelinechannel--list-maker-Output'
+            ].task_output_parameter.producer_task,
             'list-maker',
         )
         self.assertEqual(
-            cond_task_inputs['pipelinechannel--list-maker-Output']
-            .task_output_parameter.output_parameter_key,
+            cond_task_inputs[
+                'pipelinechannel--list-maker-Output'
+            ].task_output_parameter.output_parameter_key,
             'Output',
         )
-        self.assertNotIn('pipelinechannel--list-maker-Output-loop-item',
-                         cond_task_inputs)
+        self.assertNotIn(
+            'pipelinechannel--list-maker-Output-loop-item', cond_task_inputs
+        )
 
         # 2. Condition component declares list input without leaking loop-item
-        cond_inputs = (
-            my_pipeline.pipeline_spec.components['comp-condition-1']
-            .input_definitions.parameters)
+        cond_inputs = my_pipeline.pipeline_spec.components[
+            'comp-condition-1'
+        ].input_definitions.parameters
         self.assertIn('pipelinechannel--list-maker-Output', cond_inputs)
         self.assertEqual(
             cond_inputs['pipelinechannel--list-maker-Output'].parameter_type,
             type_utils.LIST,
         )
-        self.assertNotIn('pipelinechannel--list-maker-Output-loop-item',
-                         cond_inputs)
+        self.assertNotIn(
+            'pipelinechannel--list-maker-Output-loop-item', cond_inputs
+        )
 
         # 3. ParallelFor loop inside Condition reads declared list input
-        for_loop_task = (
-            my_pipeline.pipeline_spec.components['comp-condition-1'].dag
-            .tasks['for-loop-2'])
+        for_loop_task = my_pipeline.pipeline_spec.components[
+            'comp-condition-1'
+        ].dag.tasks['for-loop-2']
         self.assertEqual(
             for_loop_task.inputs.parameters[
-                'pipelinechannel--list-maker-Output'].component_input_parameter,
+                'pipelinechannel--list-maker-Output'
+            ].component_input_parameter,
             'pipelinechannel--list-maker-Output',
         )
         self.assertEqual(
@@ -3925,18 +4007,19 @@ class TestTopologyValidation(unittest.TestCase):
         )
 
         # 4. Consumer task inside loop resolves injected input parameter to loop-item parameter
-        consumer_task = (
-            my_pipeline.pipeline_spec.components['comp-for-loop-2'].dag
-            .tasks['print-and-return'])
+        consumer_task = my_pipeline.pipeline_spec.components[
+            'comp-for-loop-2'
+        ].dag.tasks['print-and-return']
         self.assertEqual(
-            consumer_task.inputs
-            .parameters['pipelinechannel--list-maker-Output-loop-item']
-            .component_input_parameter,
+            consumer_task.inputs.parameters[
+                'pipelinechannel--list-maker-Output-loop-item'
+            ].component_input_parameter,
             'pipelinechannel--list-maker-Output-loop-item',
         )
         self.assertEqual(
-            consumer_task.inputs.parameters['text'].runtime_value.constant
-            .string_value,
+            consumer_task.inputs.parameters[
+                'text'
+            ].runtime_value.constant.string_value,
             "Item: {{$.inputs.parameters['pipelinechannel--list-maker-Output-loop-item']}}",
         )
 

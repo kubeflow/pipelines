@@ -238,8 +238,9 @@ def build_task_spec_for_task(
     task: pipeline_task.PipelineTask,
     parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
     tasks_in_current_dag: List[str],
-    name_to_for_loop_group: Optional[Mapping[str,
-                                             tasks_group.ParallelFor]] = None,
+    name_to_for_loop_group: Optional[
+        Mapping[str, tasks_group.ParallelFor]
+    ] = None,
 ) -> pipeline_spec_pb2.PipelineTaskSpec:
     """Builds PipelineTaskSpec for a pipeline task.
 
@@ -454,12 +455,14 @@ def build_task_spec_for_task(
 
                 if name_to_for_loop_group is None:
                     from kfp.dsl import pipeline_context
+
                     p = pipeline_context.Pipeline.get_default_pipeline()
                     if p and p.groups:
                         name_to_for_loop_group = {
                             group.name: group
                             for group in compiler_utils.get_all_groups(
-                                p.groups[0])
+                                p.groups[0]
+                            )
                             if isinstance(group, tasks_group.ParallelFor)
                         }
                     else:
@@ -478,42 +481,52 @@ def build_task_spec_for_task(
                                 break
 
                 if isinstance(matched_channel, for_loop.LoopArgumentVariable):
-                    if (additional_input_name
-                            in parent_component_inputs.parameters or
-                            channel.full_name
-                            in parent_component_inputs.parameters):
+                    if (
+                        additional_input_name
+                        in parent_component_inputs.parameters
+                        or channel.full_name
+                        in parent_component_inputs.parameters
+                    ):
                         component_input_parameter = (
-                            additional_input_name if additional_input_name
-                            in parent_component_inputs.parameters else
-                            channel.full_name)
+                            additional_input_name
+                            if additional_input_name
+                            in parent_component_inputs.parameters
+                            else channel.full_name
+                        )
                         pipeline_task_spec.inputs.parameters[
-                            additional_input_name].component_input_parameter = (
-                                component_input_parameter)
+                            additional_input_name
+                        ].component_input_parameter = component_input_parameter
                     else:
-                        loop_item_input_name = (
-                            compiler_utils
-                            .additional_input_name_for_pipeline_channel(
-                                matched_channel.loop_argument))
-                        assert loop_item_input_name in parent_component_inputs.parameters, \
+                        loop_item_input_name = compiler_utils.additional_input_name_for_pipeline_channel(
+                            matched_channel.loop_argument
+                        )
+                        assert (
+                            loop_item_input_name
+                            in parent_component_inputs.parameters
+                        ), (
                             f'component_input_parameter: {loop_item_input_name} not found. All inputs: {parent_component_inputs}'
+                        )
                         pipeline_task_spec.inputs.parameters[
-                            additional_input_name].component_input_parameter = (
-                                loop_item_input_name)
+                            additional_input_name
+                        ].component_input_parameter = loop_item_input_name
                         pipeline_task_spec.inputs.parameters[
-                            additional_input_name].parameter_expression_selector = (
-                                f'parseJson(string_value)["{matched_channel.subvar_name}"]'
-                            )
-                elif isinstance(matched_channel,
-                                for_loop.LoopParameterArgument):
-                    component_input_parameter = (
-                        compiler_utils
-                        .additional_input_name_for_pipeline_channel(
-                            matched_channel))
-                    assert component_input_parameter in parent_component_inputs.parameters, \
+                            additional_input_name
+                        ].parameter_expression_selector = f'parseJson(string_value)["{matched_channel.subvar_name}"]'
+                elif isinstance(
+                    matched_channel, for_loop.LoopParameterArgument
+                ):
+                    component_input_parameter = compiler_utils.additional_input_name_for_pipeline_channel(
+                        matched_channel
+                    )
+                    assert (
+                        component_input_parameter
+                        in parent_component_inputs.parameters
+                    ), (
                         f'component_input_parameter: {component_input_parameter} not found. All inputs: {parent_component_inputs}'
+                    )
                     pipeline_task_spec.inputs.parameters[
-                        additional_input_name].component_input_parameter = (
-                            component_input_parameter)
+                        additional_input_name
+                    ].component_input_parameter = component_input_parameter
                 elif channel.task_name:
                     # Value is produced by an upstream task.
                     if channel.task_name in tasks_in_current_dag:

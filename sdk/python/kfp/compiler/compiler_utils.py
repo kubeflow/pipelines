@@ -245,19 +245,42 @@ def get_inputs_for_all_groups(
             # If a loop argument's identity is lost (e.g. during string
             # interpolation), restore it by matching against known loop
             # arguments.
-            is_pipeline_channel = isinstance(channel,
-                                             pipeline_channel.PipelineChannel)
-            if is_pipeline_channel:
-                for loop_group in name_to_for_loop_group.values():
+            # Search only the loops enclosing this task, innermost first,
+            # since sibling or nested loops over the same list share a
+            # full_name. Channels that already are loop arguments are kept.
+            is_lost_loop_channel = isinstance(
+                channel, pipeline_channel.PipelineChannel
+            ) and not isinstance(
+                channel,
+                (
+                    for_loop.LoopParameterArgument,
+                    for_loop.LoopArtifactArgument,
+                    for_loop.LoopArgumentVariable,
+                ),
+            )
+            if is_lost_loop_channel:
+                enclosing_loops = [
+                    name_to_for_loop_group[group_name]
+                    for group_name in reversed(
+                        task_name_to_parent_groups.get(task.name, [])
+                    )
+                    if group_name in name_to_for_loop_group
+                ] or list(name_to_for_loop_group.values())
+                restored = None
+                for loop_group in enclosing_loops:
                     loop_arg = loop_group.loop_argument
                     if loop_arg.full_name == channel.full_name:
-                        channel = loop_arg
-                        break
-                    elif hasattr(loop_arg, '_referenced_subvars'):
-                        for subvar in loop_arg._referenced_subvars.values():
+                        restored = loop_arg
+                    else:
+                        for subvar in getattr(
+                            loop_arg, '_referenced_subvars', {}
+                        ).values():
                             if subvar.full_name == channel.full_name:
-                                channel = subvar
+                                restored = subvar
                                 break
+                    if restored is not None:
+                        channel = restored
+                        break
 
             # If the value is already provided (immediate value), then no
             # need to expose it as input for its parent groups.
