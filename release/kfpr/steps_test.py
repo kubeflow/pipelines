@@ -143,6 +143,7 @@ class QualifiedPublicationTest(unittest.TestCase):
         for target in (
             'qualification.require_qualification',
             '_check_sdk_compatibility',
+            '_sdk_release_snapshot',
             'rtd.publish_backend_docs',
             '_ensure_release_tag',
             '_should_set_backend_latest',
