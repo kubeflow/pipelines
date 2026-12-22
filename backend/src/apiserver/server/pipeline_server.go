@@ -396,6 +396,12 @@ func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cle
 	// there is nothing to reconcile against. Resending the filter was the only
 	// way to paginate a tag-filtered query then, so honor what was requested.
 	if pageToken == "" || !opts.TagFiltersRecorded {
+		// opts.Filter can come from a page token that was never compared with
+		// the current request, so check that its predicates plus the requested
+		// tags stay within filter.MaxPredicates.
+		if opts.Filter.PredicateCount()+len(requested) > filter.MaxPredicates {
+			return nil, util.NewInvalidInputError("filter must have at most %d predicates", filter.MaxPredicates)
+		}
 		opts.TagFilters = requested
 		return requested, nil
 	}
