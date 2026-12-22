@@ -227,8 +227,12 @@ jobs:
           source .github/resources/scripts/helper-functions.sh
           # The released manifest uses this tag, distinct from the current runtime archive.
           image=mysql:8.4
-          pull_image_with_backoff "$image"
-          retry 3 10 kind load docker-image --name "$CLUSTER_NAME" "$image"
+          platform=$(runtime_image_platform "$CLUSTER_NAME")
+          archive=$(mktemp)
+          trap 'rm -f "$archive"' EXIT
+          pull_image_with_backoff "$image" "$platform"
+          docker save "--platform=$platform" "$image" -o "$archive"
+          retry 3 10 kind load image-archive --name "$CLUSTER_NAME" "$archive"
 
       - name: Deploy pinned KFP 2.18.0
         run: |
