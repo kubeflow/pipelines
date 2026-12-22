@@ -132,6 +132,76 @@ class TestAuth(parameterized.TestCase):
             )
             self.assertIn('D:P(A;;FA;;;OW)', result.stdout)
 
+    def test_shared_settings_directory_keeps_its_mode(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home)
+            (directory / 'context.json').write_text('{}')
+            directory.chmod(0o755)
+            with patch.object(
+                auth,
+                'LOCAL_KFP_CREDENTIAL',
+                str(directory / 'credentials.json'),
+            ):
+                self.assertEqual(auth._read_local_credentials(), {})
+                auth._write_local_credentials({'new': True})
+                self.assertEqual(auth._read_local_credentials(), {'new': True})
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+
+    def test_group_writable_cache_directory_is_rejected(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            cache.parent.chmod(0o770)
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaisesRegex(PermissionError, 'writable'):
+                    auth._read_local_credentials()
+                with self.assertRaisesRegex(PermissionError, 'writable'):
+                    auth._write_local_credentials({'new': True})
+                self.assertEqual(cache.read_text(), '{}')
+
+    def test_windows_cache_checks_owner_and_acl(self) -> None:
+        security = MagicMock()
+        security.GetTokenInformation.return_value = ('user', 0)
+        security.ConvertStringSidToSid.side_effect = str
+        security.ACCESS_ALLOWED_ACE_TYPE = 0
+        security.ACCESS_DENIED_ACE_TYPE = 1
+        descriptor = security.GetSecurityInfo.return_value
+        owner = descriptor.GetSecurityDescriptorOwner
+        acl = descriptor.GetSecurityDescriptorDacl.return_value
+        acl.GetAceCount.return_value = 1
+        files = MagicMock()
+        files.GetFileInformationByHandle.return_value = (0,)
+        with patch.dict(
+            'sys.modules',
+            {
+                'win32api': MagicMock(),
+                'win32con': SimpleNamespace(
+                    TOKEN_QUERY=8,
+                    GENERIC_READ=0x80000000,
+                    GENERIC_EXECUTE=0x20000000,
+                ),
+                'win32file': files,
+                'win32security': security,
+            },
+        ):
+            owner.return_value = 'other'
+            with self.assertRaisesRegex(PermissionError, 'not owned'):
+                auth._verify_windows_cache(1, directory=False)
+            owner.return_value = 'user'
+            acl.GetAce.return_value = ((0, 0), 1, 'other')
+            with self.assertRaisesRegex(PermissionError, 'another principal'):
+                auth._verify_windows_cache(1, directory=False)
+            auth._verify_windows_cache(1, directory=True)
+            acl.GetAce.return_value = ((0, 0), 2, 'other')
+            with self.assertRaisesRegex(PermissionError, 'another principal'):
+                auth._verify_windows_cache(1, directory=True)
+            acl.GetAce.return_value = ((0, 0), 1, 'user')
+            auth._verify_windows_cache(1, directory=False)
+
     def test_private_cache_needs_no_chmod(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX permissions are required')
@@ -249,7 +319,10 @@ class TestAuth(parameterized.TestCase):
                 os.umask(old_umask)
 
             self.assertEqual((token, reused), ('id-token', True))
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            self.assertEqual(
+                stat.S_IMODE(directory.stat().st_mode),
+                0o755 if existing else 0o700,
+            )
             self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
             self.assertEqual(
                 json.loads(cache.read_text())['audience']['refresh_token'],
@@ -403,7 +476,7 @@ class TestAuth(parameterized.TestCase):
                         auth._read_local_credentials()
             self.assertEqual(cache.read_text(), '{}')
             self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o644)
-            self.assertEqual(chmod.call_count, 1)  # The directory only.
+            chmod.assert_not_called()
             read_cache.assert_not_called()
 
     def test_iap_credential_cache_rejects_foreign_directory_owner(self) -> None:
