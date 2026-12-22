@@ -44,7 +44,7 @@ export enum PipelineTabsHeaders {
 }
 
 export enum PipelineTabsTooltips {
-  PRIVATE = 'Only people who have access to this namespace will be able to view and use these pipelines.',
+  PRIVATE = 'Pipelines owned by this namespace, and pipelines other namespaces shared with it. Only the owner namespace can change a pipeline.',
   SHARED = 'Everyone in your organization will be able to view and use these pipelines.',
 }
 

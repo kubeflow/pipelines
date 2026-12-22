@@ -37,6 +37,8 @@ export interface BaseResource {
   display_name?: string;
   error?: string;
   namespace?: string;
+  // Owner namespace of a resource that was shared into the viewer's namespace.
+  sharedFrom?: string;
 }
 
 export interface ResourceSelectorProps extends NavigationProps {
@@ -170,7 +172,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
           error: (r as any).error,
           id: r.id!,
           otherFields: [
-            { display_name: r.display_name, name: r.name, namespace: r.namespace },
+            { display_name: r.display_name, name: r.name, sharedFrom: r.sharedFrom },
             r.description,
             formatDateString(r.created_at),
           ] as any,

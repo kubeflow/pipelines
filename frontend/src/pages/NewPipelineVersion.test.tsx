@@ -14,15 +14,16 @@
  * limitations under the License.
  */
 
+import { ResponseError } from 'src/apisv2/pipeline';
 import * as React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { NewPipelineVersion } from './NewPipelineVersion';
 import { flushPromisesInAct, invokeAndFlush } from 'src/TestUtils';
 import { PageProps } from './Page';
 import { Apis } from 'src/lib/Apis';
-import { RoutePage, QUERY_PARAMS } from 'src/components/Router';
+import { RoutePage, RouteParams, QUERY_PARAMS } from 'src/components/Router';
 
 // Exposes protected drop handlers for testing (JSDOM lacks DataTransfer/FileList support).
 class TestNewPipelineVersion extends NewPipelineVersion {
@@ -400,6 +401,192 @@ describe('NewPipelineVersion', () => {
       });
     });
 
+    it('creates the default version under the pipeline returned by a URL import', async () => {
+      createPipelineSpy.mockResolvedValue({ pipeline_id: 'created-pipeline-id' } as any);
+      createPipelineVersionSpy.mockResolvedValue({
+        pipeline_id: 'created-pipeline-id',
+        pipeline_version_id: 'created-version-id',
+        display_name: 'v1',
+      } as any);
+      await renderNewPipelineVersion('', { buildInfo: { apiServerMultiUser: false } });
+      fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+        target: { value: 'test pipeline name' },
+      });
+      fireEvent.change(screen.getByLabelText(/Package Url/), {
+        target: { value: 'https://dummy_package_url' },
+      });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+      await waitFor(() => expect(navigateSpy).toHaveBeenCalled());
+
+      expect(createPipelineVersionSpy).toHaveBeenCalledTimes(1);
+      const [pathPipelineId, body] = createPipelineVersionSpy.mock.calls[0];
+      expect(pathPipelineId).toBe('created-pipeline-id');
+      expect(body).toEqual(
+        expect.objectContaining({
+          pipeline_id: 'created-pipeline-id',
+          package_url: { pipeline_url: 'https://dummy_package_url' },
+        }),
+      );
+      expect(navigateSpy).toHaveBeenLastCalledWith(
+        RoutePage.PIPELINE_DETAILS.replace(
+          ':' + RouteParams.pipelineId,
+          'created-pipeline-id',
+        ).replace(':' + RouteParams.pipelineVersionId, 'created-version-id'),
+      );
+    });
+
+    describe('upload visibility', () => {
+      const multiUserProps = { namespace: 'ns', buildInfo: { apiServerMultiUser: true } };
+
+      function fillUrlImport(): void {
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+      }
+
+      async function createAndGetRequest() {
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
+        return createPipelineSpy.mock.calls[0][0];
+      }
+
+      it('keeps Shared after switching to a new version and back', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+        await userEvent.click(
+          screen.getByLabelText('Create a new pipeline version under an existing pipeline'),
+        );
+        await userEvent.click(screen.getByLabelText(/^Create a new pipeline$/));
+
+        expect(screen.getByLabelText(/^Shared$/)).toBeChecked();
+        expect(screen.getByLabelText(/^Private$/)).not.toBeChecked();
+        fillUrlImport();
+        expect((await createAndGetRequest()).namespace).toBeUndefined();
+      });
+
+      it('uploads into the namespace when Private is chosen again after a mode switch', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+        await userEvent.click(
+          screen.getByLabelText('Create a new pipeline version under an existing pipeline'),
+        );
+        await userEvent.click(screen.getByLabelText(/^Create a new pipeline$/));
+        await userEvent.click(screen.getByLabelText(/^Private$/));
+        fillUrlImport();
+
+        expect((await createAndGetRequest()).namespace).toBe('ns');
+      });
+
+      it('creates a private pipeline when build info loads after the page', async () => {
+        await renderNewPipelineVersion('', { namespace: 'ns', buildInfo: undefined });
+        renderResult!.rerender(
+          <NewPipelineVersion {...(generateProps('') as any)} {...multiUserProps} />,
+        );
+        expect(screen.getByLabelText(/^Private$/)).toBeChecked();
+        fillUrlImport();
+
+        expect((await createAndGetRequest()).namespace).toBe('ns');
+      });
+
+      function updateContext(namespace?: string, apiServerMultiUser = true) {
+        renderResult!.rerender(
+          <NewPipelineVersion
+            {...generateProps()}
+            buildInfo={{ apiServerMultiUser }}
+            namespace={namespace}
+          />,
+        );
+      }
+
+      it('blocks URL creation while the server mode is unknown, then allows single-user creation', async () => {
+        await renderNewPipelineVersion();
+        fillUrlImport();
+        const create = screen.getByRole('button', { name: 'Create' });
+        fireEvent.click(create);
+        expect(createPipelineSpy).not.toHaveBeenCalled();
+        expect(create).toBeDisabled();
+        updateContext(undefined, false);
+        expect((await createAndGetRequest()).namespace).toBeUndefined();
+      });
+
+      it('does not publish a filled URL import globally when multi-user mode arrives first', async () => {
+        await renderNewPipelineVersion();
+        fillUrlImport();
+        updateContext();
+        expect(screen.getByLabelText(/^Private$/)).toBeChecked();
+        const create = screen.getByRole('button', { name: 'Create' });
+        fireEvent.click(create);
+        expect(createPipelineSpy).not.toHaveBeenCalled();
+        expect(create).toBeDisabled();
+        expect(screen.getByText(/Select a namespace before creating/)).toBeVisible();
+      });
+
+      it('unblocks a filled private upload when the namespace arrives without another edit', async () => {
+        await renderNewPipelineVersion('', { buildInfo: multiUserProps.buildInfo });
+        fillUrlImport();
+        expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+        updateContext('resolved');
+        expect(screen.queryByText(/Select a namespace before creating/)).toBeNull();
+        expect((await createAndGetRequest()).namespace).toBe('resolved');
+      });
+
+      it('rechecks grants when a consumer becomes the owner and when it switches back', async () => {
+        await renderNewPipelineVersion('', multiUserProps);
+        fillUrlImport();
+        await userEvent.type(screen.getByLabelText(/Share with namespaces/), 'team-a{enter}');
+        updateContext('team-a');
+        const create = screen.getByRole('button', { name: 'Create' });
+        fireEvent.click(create);
+        expect(createPipelineSpy).not.toHaveBeenCalled();
+        expect(create).toBeDisabled();
+        updateContext('ns');
+        expect(await createAndGetRequest()).toMatchObject({
+          namespace: 'ns',
+          sharing: { namespaces: ['team-a'] },
+        });
+      });
+
+      it('guards a file submission queued as the namespace disappears', async () => {
+        await renderNewPipelineVersion('', multiUserProps, { withRef: true });
+        await userEvent.click(screen.getByLabelText(/Upload a file/i));
+        await simulateFileDrop([new File(['pipeline'], 'pipeline.yaml')]);
+        const create = screen.getByRole('button', { name: 'Create' });
+        expect(create).toBeEnabled();
+        act(() => {
+          renderResult!.rerender(
+            <TestNewPipelineVersion
+              ref={componentRef}
+              {...generateProps()}
+              buildInfo={multiUserProps.buildInfo}
+            />,
+          );
+          fireEvent.click(create);
+        });
+        await flushPromisesInAct();
+        expect(uploadPipelineSpy).not.toHaveBeenCalled();
+        expect(create).toBeDisabled();
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+        expect(create).toBeEnabled();
+      });
+
+      it('blocks a private upload until a namespace is selected', async () => {
+        await renderNewPipelineVersion('', { buildInfo: { apiServerMultiUser: true } });
+        fillUrlImport();
+
+        expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+        expect(
+          screen.getByText(/Select a namespace before creating a private pipeline/),
+        ).toBeVisible();
+
+        await userEvent.click(screen.getByLabelText(/^Shared$/));
+        expect((await createAndGetRequest()).namespace).toBeUndefined();
+      });
+    });
+
     describe('sharing on upload', () => {
       const multiUserProps = { namespace: 'ns', buildInfo: { apiServerMultiUser: true } };
 
@@ -432,6 +619,32 @@ describe('NewPipelineVersion', () => {
         );
       });
 
+      it('displays the server reason when URL creation fails', async () => {
+        const content = 'Sharing is unsupported by this pipeline store';
+        createPipelineSpy.mockRejectedValue(
+          new ResponseError(
+            new Response(JSON.stringify({ message: content }), { status: 400 }),
+            'Bad Request',
+          ),
+        );
+        await renderNewPipelineVersion('', multiUserProps);
+        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+          target: { value: 'test pipeline name' },
+        });
+        fireEvent.change(screen.getByLabelText(/Package Url/), {
+          target: { value: 'https://dummy_package_url' },
+        });
+        await addSharedNamespace('team-a');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
+
+        await waitFor(() =>
+          expect(updateDialogSpy).toHaveBeenCalledWith(expect.objectContaining({ content })),
+        );
+        expect(createPipelineVersionSpy).not.toHaveBeenCalled();
+      });
+
       it('creates a private pipeline from url with sharing', async () => {
         await renderNewPipelineVersion('', multiUserProps);
         fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
@@ -448,6 +661,21 @@ describe('NewPipelineVersion', () => {
         expect(createPipelineSpy).toHaveBeenLastCalledWith(
           expect.objectContaining({ namespace: 'ns', sharing: { namespaces: ['team-a'] } }),
         );
+        await waitFor(() =>
+          expect(navigateSpy).toHaveBeenCalledWith(
+            RoutePage.PIPELINE_DETAILS.replace(
+              ':' + RouteParams.pipelineId,
+              MOCK_PIPELINE.pipeline_id,
+            ).replace(
+              ':' + RouteParams.pipelineVersionId,
+              MOCK_PIPELINE_VERSION.pipeline_version_id,
+            ),
+          ),
+        );
+        expect(createPipelineVersionSpy).toHaveBeenCalledWith(
+          MOCK_PIPELINE.pipeline_id,
+          expect.objectContaining({ pipeline_id: MOCK_PIPELINE.pipeline_id }),
+        );
       });
 
       it('blocks creation when a shared namespace is invalid', async () => {
@@ -462,27 +690,6 @@ describe('NewPipelineVersion', () => {
 
         expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
         expect(screen.getAllByText(/"ns" owns this pipeline already/).length).toBeGreaterThan(0);
-      });
-
-      it('creates a private pipeline when build info loads after the page', async () => {
-        await renderNewPipelineVersion('', { namespace: 'ns', buildInfo: undefined });
-        renderResult!.rerender(
-          <NewPipelineVersion {...(generateProps('') as any)} {...multiUserProps} />,
-        );
-        fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
-          target: { value: 'test pipeline name' },
-        });
-        fireEvent.change(screen.getByLabelText(/Package Url/), {
-          target: { value: 'https://dummy_package_url' },
-        });
-        await addSharedNamespace('team-a');
-
-        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
-        await waitFor(() => expect(createPipelineSpy).toHaveBeenCalledTimes(1));
-
-        expect(createPipelineSpy).toHaveBeenLastCalledWith(
-          expect.objectContaining({ namespace: 'ns', sharing: { namespaces: ['team-a'] } }),
-        );
       });
 
       it('hides the input for shared pipelines, new versions and single user mode', async () => {
@@ -821,7 +1028,9 @@ describe('NewPipelineVersion', () => {
       });
 
       it('shows error message for invalid pipeline name', async () => {
-        await renderNewPipelineVersion('', { buildInfo: { pipelineStore: 'kubernetes' } });
+        await renderNewPipelineVersion('', {
+          buildInfo: { pipelineStore: 'kubernetes', apiServerMultiUser: false },
+        });
 
         // Select the first radio button for "Create a new pipeline"
         const createNewPipelineBtn = screen.getByLabelText(/^Create a new pipeline$/);

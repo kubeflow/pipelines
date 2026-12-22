@@ -21,6 +21,7 @@ import { PipelineTabsHeaders } from '../pages/PrivateAndSharedPipelines';
 
 function generateProps(): PrivateSharedSelectorProps {
   return {
+    isPrivate: true,
     onChange: vi.fn(),
   };
 }
@@ -31,9 +32,9 @@ describe('PrivateSharedSelector', () => {
     expect(tree).toMatchSnapshot();
   });
 
-  it('it changes checked input on click', async () => {
+  it('it reports clicks and shows the value from its parent', async () => {
     const props = generateProps();
-    render(
+    const { rerender } = render(
       <BuildInfoContext.Provider value={{ apiServerMultiUser: true }}>
         <PrivateSharedSelector {...props} />
       </BuildInfoContext.Provider>,
@@ -45,9 +46,16 @@ describe('PrivateSharedSelector', () => {
     expect(sharedInput.checked).toBe(false);
 
     fireEvent.click(sharedInput);
+    expect(props.onChange).toHaveBeenCalledWith(false);
+    // The selection only changes when the parent passes the new value.
+    expect(privateInput.checked).toBe(true);
 
+    rerender(
+      <BuildInfoContext.Provider value={{ apiServerMultiUser: true }}>
+        <PrivateSharedSelector {...props} isPrivate={false} />
+      </BuildInfoContext.Provider>,
+    );
     expect(privateInput.checked).toBe(false);
     expect(sharedInput.checked).toBe(true);
-    expect(props.onChange).toHaveBeenCalledWith(false);
   });
 });

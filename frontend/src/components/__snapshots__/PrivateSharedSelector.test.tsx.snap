@@ -12,7 +12,7 @@ exports[`PrivateSharedSelector > it renders correctly 1`] = `
         class="flex_f16jawj4 f507s4l"
       >
         <label
-          aria-label="Only people who have access to this namespace will be able to view and use this pipeline."
+          aria-label="Owned by this namespace: only people with access to it can change the pipeline. You can also share it with selected namespaces, which can then view and run it."
           class="MuiFormControlLabel-root MuiFormControlLabel-labelPlacementEnd css-19opgx6-MuiFormControlLabel-root"
           data-mui-internal-clone-element="true"
           id="createNewPrivatePipelineBtn"
@@ -115,7 +115,7 @@ exports[`PrivateSharedSelector > it renders correctly 1`] = `
       class="flex_f16jawj4 f507s4l"
     >
       <label
-        aria-label="Only people who have access to this namespace will be able to view and use this pipeline."
+        aria-label="Owned by this namespace: only people with access to it can change the pipeline. You can also share it with selected namespaces, which can then view and run it."
         class="MuiFormControlLabel-root MuiFormControlLabel-labelPlacementEnd css-19opgx6-MuiFormControlLabel-root"
         data-mui-internal-clone-element="true"
         id="createNewPrivatePipelineBtn"

@@ -28,14 +28,12 @@ import {
 import { V2Pipeline } from 'src/apisv2/pipeline';
 import BusyButton from 'src/atoms/BusyButton';
 import {
-  getSharedFromNamespace,
+  getPipelineAccess,
   SharedNamespacesInput,
-  sharingErrorToMessage,
   validateSharedNamespaces,
 } from 'src/components/PipelineSharing';
+import { apiErrorToMessage } from 'src/lib/ApiErrors';
 import { Apis } from 'src/lib/Apis';
-import { BuildInfoContext } from 'src/lib/BuildInfo';
-import { NamespaceContext } from 'src/lib/KubeflowClient';
 
 interface ManageSharingDialogProps {
   pipeline: V2Pipeline;
@@ -48,26 +46,31 @@ function ManageSharingDialog({ pipeline, onClose, onSaved }: ManageSharingDialog
   const mutation = useMutation<V2Pipeline, string, string[]>({
     mutationFn: async (nextNamespaces) => {
       try {
-        // An empty `sharing` wrapper revokes every grant; omitting it would keep them.
+        // A present `sharing` replaces the grants, so an empty list revokes all of them.
         return await Apis.pipelineServiceApiV2.updatePipeline(pipeline.pipeline_id!, {
           sharing: { namespaces: nextNamespaces },
         });
       } catch (err) {
-        throw await sharingErrorToMessage(err);
+        throw await apiErrorToMessage(err);
       }
     },
-    onSuccess: (updated, nextNamespaces) => {
-      onSaved({ ...pipeline, ...updated, sharing: { namespaces: nextNamespaces } });
-    },
+    // The server normalizes the list (deduplicated, sorted), so show what it stored. A successful
+    // owner response without `sharing` means there are no grants left.
+    onSuccess: (updated) =>
+      onSaved({ ...updated, sharing: { namespaces: updated.sharing?.namespaces ?? [] } }),
   });
   const validationError = validateSharedNamespaces(namespaces, pipeline.namespace);
+  // Closing while the request is in flight would hide its outcome.
+  const close = () => {
+    if (!mutation.isPending) onClose();
+  };
 
   return (
-    <Dialog open={true} onClose={onClose} fullWidth={true} maxWidth='sm'>
+    <Dialog open={true} onClose={close} fullWidth={true} maxWidth='sm'>
       <DialogTitle>Manage sharing</DialogTitle>
       <DialogContent>
         <DialogContentText style={{ marginBottom: 16 }}>
-          {`Owner namespace: ${pipeline.namespace}. Save with no namespaces to stop sharing.`}
+          {`Owner namespace: ${pipeline.namespace}. Remove every namespace and save to stop sharing.`}
         </DialogContentText>
         <SharedNamespacesInput
           id='manageSharedNamespaces'
@@ -83,14 +86,14 @@ function ManageSharingDialog({ pipeline, onClose, onSaved }: ManageSharingDialog
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} color='secondary' disabled={mutation.isPending}>
+        <Button onClick={close} color='secondary' disabled={mutation.isPending}>
           Cancel
         </Button>
         <BusyButton
           id='saveSharingBtn'
           title='Save'
           busy={mutation.isPending}
-          disabled={!!validationError}
+          disabled={!!validationError || mutation.isPending}
           onClick={() => mutation.mutate(namespaces)}
         />
       </DialogActions>
@@ -100,27 +103,33 @@ function ManageSharingDialog({ pipeline, onClose, onSaved }: ManageSharingDialog
 
 interface PipelineSharingPanelProps {
   pipeline: V2Pipeline | null;
+  namespace: string | undefined;
+  multiUser: boolean | undefined;
   onPipelineUpdated: (pipeline: V2Pipeline) => void;
 }
 
 /**
  * Sharing state for a private pipeline in multi-user mode: owners see the grants and can change
- * them, consumers see the owner and that the pipeline is read-only for them.
+ * them, consumers see the owner and that the pipeline is read-only for them. Nothing is shown
+ * until the viewer's namespace is known.
  */
-export function PipelineSharingPanel({ pipeline, onPipelineUpdated }: PipelineSharingPanelProps) {
-  const buildInfo = React.useContext(BuildInfoContext);
-  const namespace = React.useContext(NamespaceContext);
+export function PipelineSharingPanel({
+  pipeline,
+  namespace,
+  multiUser,
+  onPipelineUpdated,
+}: PipelineSharingPanelProps) {
   const [dialogOpen, setDialogOpen] = React.useState(false);
+  const access = getPipelineAccess(pipeline, namespace, multiUser);
 
-  if (!buildInfo?.apiServerMultiUser || !pipeline?.namespace) {
+  if (!pipeline || access === 'not-applicable' || access === 'unresolved') {
     return null;
   }
 
-  const sharedFrom = getSharedFromNamespace(pipeline, namespace);
-  if (sharedFrom) {
+  if (access === 'consumer') {
     return (
       <Alert severity='info' data-testid='pipeline-sharing-consumer' style={{ margin: '0 20px' }}>
-        {`Shared from ${sharedFrom}. You can view this pipeline and create runs from it. Only the owner namespace can upload versions, delete it or change sharing.`}
+        {`Shared from ${pipeline.namespace}. You can view this pipeline and create runs from it. Only the owner namespace can upload versions, delete it or change sharing.`}
       </Alert>
     );
   }

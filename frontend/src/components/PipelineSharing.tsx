@@ -15,18 +15,37 @@
  */
 
 import * as React from 'react';
-import { Autocomplete, Chip, TextField } from '@mui/material';
-import { ResponseError, V2Pipeline } from 'src/apisv2/pipeline';
-import { errorToMessage } from 'src/lib/Utils';
+import { Autocomplete, Chip, TextField, Tooltip } from '@mui/material';
+import { V2Pipeline } from 'src/apisv2/pipeline';
+import { CustomRendererProps } from 'src/components/CustomTable';
+import { NameWithTooltip } from 'src/components/CustomTableNameColumn';
 
+// Keep these in line with NormalizeSharedNamespaces in
+// backend/src/apiserver/model/pipeline_sharing.go (DNS-1123 labels, at most 20, never the owner).
 export const MAX_SHARED_NAMESPACES = 20;
-
+export const MAX_NAMESPACE_NAME_LENGTH = 63;
 const NAMESPACE_NAME_REGEX = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
-const MAX_NAMESPACE_NAME_LENGTH = 63;
+
+/**
+ * How the viewer relates to a pipeline. Sharing only applies to namespaced pipelines in
+ * multi-user mode; until the viewer's namespace is known, nobody is treated as the owner.
+ */
+export type PipelineAccess = 'not-applicable' | 'unresolved' | 'owner' | 'consumer';
+
+export function getPipelineAccess(
+  pipeline: Pick<V2Pipeline, 'namespace'> | null | undefined,
+  currentNamespace: string | undefined,
+  multiUser: boolean | undefined,
+): PipelineAccess {
+  if (!multiUser || !pipeline?.namespace) return 'not-applicable';
+  if (!currentNamespace) return 'unresolved';
+  return pipeline.namespace === currentNamespace ? 'owner' : 'consumer';
+}
 
 /**
  * Returns the owner namespace when the pipeline belongs to a namespace other than the one the
- * viewer is working in, which means it was shared into the viewer's namespace.
+ * viewer is working in, which means it was shared into the viewer's namespace. Callers outside
+ * the namespaced (multi-user) views must not pass a namespace.
  */
 export function getSharedFromNamespace(
   pipeline: Pick<V2Pipeline, 'namespace'> | null | undefined,
@@ -50,7 +69,7 @@ export function validateSharedNamespaces(
     (name) => name.length > MAX_NAMESPACE_NAME_LENGTH || !NAMESPACE_NAME_REGEX.test(name),
   );
   if (invalid !== undefined) {
-    return `"${invalid}" is not a valid namespace name. Use lowercase letters, digits and hyphens, starting and ending with a letter or digit.`;
+    return `"${invalid}" is not a valid namespace name. Use at most ${MAX_NAMESPACE_NAME_LENGTH} lowercase letters, digits and hyphens, starting and ending with a letter or digit.`;
   }
   if (ownerNamespace && namespaces.includes(ownerNamespace)) {
     return `"${ownerNamespace}" owns this pipeline already; remove it from the shared namespaces.`;
@@ -58,43 +77,30 @@ export function validateSharedNamespaces(
   return undefined;
 }
 
-/**
- * The generated client throws ResponseError with a generic message; the API server's reason
- * (for example the sharing limit or a Kubernetes-store rejection) is in the response body.
- */
-export async function sharingErrorToMessage(error: unknown): Promise<string> {
-  if (!(error instanceof ResponseError)) {
-    return (await errorToMessage(error)) || 'Unknown error.';
-  }
-  const text = await error.response
-    .clone()
-    .text()
-    .catch(() => '');
-  let message = text;
-  try {
-    const body = JSON.parse(text);
-    message = body?.message || body?.error || text;
-  } catch {
-    // Not JSON: show the body as is.
-  }
-  return message || `Request failed with HTTP ${error.response.status}.`;
-}
+const SEPARATORS = /[\s,]+/;
 
 function normalizeNamespaces(values: string[]): string[] {
-  const names = values.flatMap((value) => value.split(/[\s,]+/)).filter((name) => name !== '');
+  const names = values.flatMap((value) => value.split(SEPARATORS)).filter((name) => name !== '');
   return Array.from(new Set(names));
 }
 
-export const SharedFromChip: React.FC<{ namespace: string }> = ({ namespace }) => (
-  <Chip
-    size='small'
-    variant='outlined'
-    color='primary'
-    label={`Shared from ${namespace}`}
-    data-testid='shared-from-indicator'
-    style={{ marginLeft: 8, flexShrink: 0 }}
-  />
-);
+export const SharedFromChip: React.FC<{ namespace: string }> = ({ namespace }) => {
+  const label = `Shared from ${namespace}`;
+  // Namespaces can be 63 characters long; cap the chip and expose the full text.
+  return (
+    <Tooltip title={label} enterDelay={300}>
+      <Chip
+        size='small'
+        variant='outlined'
+        color='primary'
+        label={label}
+        aria-label={label}
+        data-testid='shared-from-indicator'
+        style={{ marginLeft: 8, flexShrink: 0, maxWidth: 'min(220px, 50%)' }}
+      />
+    </Tooltip>
+  );
+};
 
 /** Keeps the owner chip visible in narrow table cells by truncating the name instead. */
 export const NameWithSharedFrom: React.FC<{
@@ -103,12 +109,21 @@ export const NameWithSharedFrom: React.FC<{
 }> = ({ sharedFrom, children }) =>
   sharedFrom ? (
     <span style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{children}</span>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 48 }}>{children}</span>
       <SharedFromChip namespace={sharedFrom} />
     </span>
   ) : (
     <>{children}</>
   );
+
+export type PipelineNameValue = { display_name?: string; name?: string; sharedFrom?: string };
+
+/** Table name cell that tags pipelines shared into the viewer's namespace with their owner. */
+export const PipelineNameWithOwner: React.FC<CustomRendererProps<PipelineNameValue>> = (props) => (
+  <NameWithSharedFrom sharedFrom={props.value?.sharedFrom}>
+    <NameWithTooltip {...props} />
+  </NameWithSharedFrom>
+);
 
 interface SharedNamespacesInputProps {
   id: string;
@@ -118,9 +133,11 @@ interface SharedNamespacesInputProps {
   disabled?: boolean;
 }
 
+export const SHARED_NAMESPACES_HELP = `Consumer namespaces can view and run this pipeline; only the owner namespace can upload versions, delete it or change sharing. Press Enter, comma or space to add a name, or leave the field (up to ${MAX_SHARED_NAMESPACES}, each at most ${MAX_NAMESPACE_NAME_LENGTH} characters).`;
+
 /**
  * Free-text chip input: consumer namespaces may not be listable by the publisher, so there are no
- * suggestions. Enter or blur commits the typed text; commas or spaces separate several names.
+ * suggestions. Enter, comma, space or leaving the field commits the typed name.
  */
 export const SharedNamespacesInput: React.FC<SharedNamespacesInputProps> = ({
   id,
@@ -129,6 +146,7 @@ export const SharedNamespacesInput: React.FC<SharedNamespacesInputProps> = ({
   ownerNamespace,
   disabled,
 }) => {
+  const [inputValue, setInputValue] = React.useState('');
   const error = validateSharedNamespaces(namespaces, ownerNamespace);
   return (
     <Autocomplete<string, true, false, true>
@@ -139,6 +157,17 @@ export const SharedNamespacesInput: React.FC<SharedNamespacesInputProps> = ({
       disabled={disabled}
       options={[]}
       value={namespaces}
+      inputValue={inputValue}
+      onInputChange={(_, value, reason) => {
+        if (reason === 'input' && SEPARATORS.test(value)) {
+          const parts = value.split(SEPARATORS);
+          const pending = parts.pop() ?? '';
+          onChange(normalizeNamespaces([...namespaces, ...parts]));
+          setInputValue(pending);
+          return;
+        }
+        setInputValue(value);
+      }}
       onChange={(_, values) => onChange(normalizeNamespaces(values))}
       style={{ maxWidth: 600 }}
       renderInput={(params) => (
@@ -148,10 +177,7 @@ export const SharedNamespacesInput: React.FC<SharedNamespacesInputProps> = ({
           label='Share with namespaces (optional)'
           placeholder={namespaces.length ? '' : 'e.g. team-analytics'}
           error={!!error}
-          helperText={
-            error ||
-            'Consumer namespaces can view and run this pipeline. Only the owner namespace can upload versions, delete it or change sharing.'
-          }
+          helperText={error || SHARED_NAMESPACES_HELP}
         />
       )}
     />

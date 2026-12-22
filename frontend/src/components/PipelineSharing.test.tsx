@@ -14,10 +14,14 @@
  * limitations under the License.
  */
 
-import { ResponseError } from 'src/apisv2/pipeline';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import * as React from 'react';
+import { vi } from 'vitest';
 import {
+  getPipelineAccess,
   getSharedFromNamespace,
-  sharingErrorToMessage,
+  SharedNamespacesInput,
   validateSharedNamespaces,
 } from 'src/components/PipelineSharing';
 
@@ -31,38 +35,62 @@ describe('getSharedFromNamespace', () => {
   });
 });
 
-describe('validateSharedNamespaces', () => {
-  it('accepts valid consumer namespaces', () => {
-    expect(validateSharedNamespaces(['team-a', 'b1'], 'owner')).toBeUndefined();
-    expect(validateSharedNamespaces([], 'owner')).toBeUndefined();
-  });
-
-  it('rejects invalid names, the owner namespace and more than 20 entries', () => {
-    expect(validateSharedNamespaces(['Team_A'], 'owner')).toMatch(/"Team_A" is not a valid/);
-    expect(validateSharedNamespaces(['a'.repeat(64)], 'owner')).toMatch(/is not a valid/);
-    expect(validateSharedNamespaces(['owner'], 'owner')).toMatch(/"owner" owns this pipeline/);
-    const tooMany = Array.from({ length: 22 }, (_, index) => `ns-${index}`);
-    expect(validateSharedNamespaces(tooMany, 'owner')).toMatch(/at most 20 namespaces; remove 2/);
+describe('getPipelineAccess', () => {
+  it('requires multi-user mode, a namespaced pipeline and a positive namespace match', () => {
+    expect(getPipelineAccess({ namespace: 'owner' }, 'other', false)).toBe('not-applicable');
+    expect(getPipelineAccess({ namespace: 'owner' }, 'other', undefined)).toBe('not-applicable');
+    expect(getPipelineAccess({}, 'owner', true)).toBe('not-applicable');
+    expect(getPipelineAccess({ namespace: 'owner' }, undefined, true)).toBe('unresolved');
+    expect(getPipelineAccess({ namespace: 'owner' }, 'owner', true)).toBe('owner');
+    expect(getPipelineAccess({ namespace: 'owner' }, 'other', true)).toBe('consumer');
   });
 });
 
-describe('sharingErrorToMessage', () => {
-  it('reads the API server message from a response error', async () => {
-    const error = new ResponseError(
-      new Response(JSON.stringify({ error: 'too many', message: 'at most 20 namespaces' }), {
-        status: 400,
-      }),
-    );
-    expect(await sharingErrorToMessage(error)).toBe('at most 20 namespaces');
+describe('validateSharedNamespaces', () => {
+  const names = (count: number) => Array.from({ length: count }, (_, index) => `ns-${index}`);
+
+  it('accepts valid consumer namespaces up to the limits', () => {
+    expect(validateSharedNamespaces(['team-a', 'b1'], 'owner')).toBeUndefined();
+    expect(validateSharedNamespaces([], 'owner')).toBeUndefined();
+    expect(validateSharedNamespaces(names(20), 'owner')).toBeUndefined();
+    expect(validateSharedNamespaces(['a'.repeat(63)], 'owner')).toBeUndefined();
   });
 
-  it('falls back to the body text, the status and plain errors', async () => {
-    expect(
-      await sharingErrorToMessage(new ResponseError(new Response('plain text', { status: 500 }))),
-    ).toBe('plain text');
-    expect(await sharingErrorToMessage(new ResponseError(new Response('', { status: 403 })))).toBe(
-      'Request failed with HTTP 403.',
+  it('rejects 21 namespaces, 64-character names, invalid names and the owner', () => {
+    expect(validateSharedNamespaces(names(21), 'owner')).toMatch(/at most 20 namespaces; remove 1/);
+    expect(validateSharedNamespaces(['a'.repeat(64)], 'owner')).toMatch(/at most 63 lowercase/);
+    expect(validateSharedNamespaces(['Team_A'], 'owner')).toMatch(/"Team_A" is not a valid/);
+    expect(validateSharedNamespaces(['-team'], 'owner')).toMatch(/is not a valid/);
+    expect(validateSharedNamespaces(['owner'], 'owner')).toMatch(/"owner" owns this pipeline/);
+  });
+});
+
+describe('SharedNamespacesInput', () => {
+  function Harness({ onChange }: { onChange: (namespaces: string[]) => void }) {
+    const [namespaces, setNamespaces] = React.useState<string[]>([]);
+    return (
+      <SharedNamespacesInput
+        id='test'
+        namespaces={namespaces}
+        onChange={(next) => {
+          setNamespaces(next);
+          onChange(next);
+        }}
+        ownerNamespace='owner'
+      />
     );
-    expect(await sharingErrorToMessage(new Error('network down'))).toBe('network down');
+  }
+
+  it('adds names on comma, space, Enter and blur, without duplicates', async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const input = screen.getByLabelText(/Share with namespaces/);
+
+    await userEvent.type(input, 'team-a,team-b team-c{enter}team-a ');
+    await userEvent.type(input, 'team-d');
+    await userEvent.tab();
+
+    expect(onChange).toHaveBeenLastCalledWith(['team-a', 'team-b', 'team-c', 'team-d']);
+    expect(screen.getByText(/Press Enter, comma or space to add a name/)).toBeInTheDocument();
   });
 });

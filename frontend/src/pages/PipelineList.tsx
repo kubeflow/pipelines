@@ -59,8 +59,15 @@ const descriptionCustomRenderer: React.FC<CustomRendererProps<string>> = (
   return <Description description={props.value || ''} forceInline={true} />;
 };
 
+const DELETE_SELECT_TITLE = 'Select at least one pipeline and/or one pipeline version to delete';
+const DELETE_FOREIGN_TITLE =
+  'Pipelines shared from another namespace can only be deleted by their owner namespace';
+
 class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   private _tableRef = React.createRef<CustomTable>();
+  // IDs of shared-in pipelines seen on any page, so selections kept across
+  // pagination are still recognized.
+  private _foreignPipelineIds = new Set<string>();
 
   constructor(props: any) {
     super(props);
@@ -223,9 +230,17 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
         // Only the multi-user private view has a namespace; it also lists pipelines shared into it.
         this.props.namespace ? true : undefined,
       );
+      if (request.isCurrent?.() === false) return '';
       displayPipelines = response.pipelines || [];
       displayPipelines.forEach((exp) => (exp.expandState = ExpandState.COLLAPSED));
-      if (request.isCurrent?.() === false) return '';
+      for (const pipeline of displayPipelines) {
+        const sharedFrom = getSharedFromNamespace(pipeline, this.props.namespace);
+        if (sharedFrom) {
+          this._foreignPipelineIds.add(pipeline.pipeline_id!);
+        } else {
+          this._foreignPipelineIds.delete(pipeline.pipeline_id!);
+        }
+      }
       this.clearBanner();
     } catch (err) {
       if (request.isCurrent?.() === false) return '';
@@ -273,36 +288,45 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
 
   private _clearPaginationSelection = (): void => {
     this.setStateSafe({ selectedIds: [], selectedVersionIds: {} });
-    const actions = this.props.toolbarProps.actions;
-    actions[ButtonKeys.DELETE_RUN].disabled = true;
-    this.props.updateToolbar({ actions });
+    this._updateDeleteButton([], {});
   };
 
   // selection changes passed in via "selectedIds" can be
   // (1) changes of selected pipeline ids, and will be stored in "this.state.selectedIds" or
   // (2) changes of selected pipeline version ids, and will be stored in "selectedVersionIds" with key "pipelineId"
   private _selectionChanged(pipelineId: string | undefined, selectedIds: string[]): void {
+    let selectedPipelineIds = this.state.selectedIds || [];
+    let selectedVersionIds = this.state.selectedVersionIds || {};
     if (pipelineId) {
       // Update selected pipeline version ids.
-      this.setStateSafe({
-        selectedVersionIds: {
-          ...this.state.selectedVersionIds,
-          ...{ [pipelineId!]: selectedIds || [] },
-        },
-      });
-      const actions = this.props.toolbarProps.actions;
-      actions[ButtonKeys.DELETE_RUN].disabled =
-        (this.state.selectedIds?.length || 0) < 1 && (selectedIds?.length || 0) < 1;
-      this.props.updateToolbar({ actions });
+      selectedVersionIds = { ...selectedVersionIds, [pipelineId]: selectedIds || [] };
+      this.setStateSafe({ selectedVersionIds });
     } else {
       // Update selected pipeline ids.
-      this.setStateSafe({ selectedIds: selectedIds || [] });
-      const selectedVersionIdsCt = this._deepCountDictionary(this.state.selectedVersionIds || {});
-      const actions = this.props.toolbarProps.actions;
-      actions[ButtonKeys.DELETE_RUN].disabled =
-        (selectedIds?.length || 0) < 1 && selectedVersionIdsCt < 1;
-      this.props.updateToolbar({ actions });
+      selectedPipelineIds = selectedIds || [];
+      this.setStateSafe({ selectedIds: selectedPipelineIds });
     }
+    this._updateDeleteButton(selectedPipelineIds, selectedVersionIds);
+  }
+
+  private _updateDeleteButton(
+    selectedPipelineIds: string[],
+    selectedVersionIds: { [pipelineId: string]: string[] },
+  ): void {
+    const touchesForeign =
+      selectedPipelineIds.some((id) => this._foreignPipelineIds.has(id)) ||
+      Object.keys(selectedVersionIds).some(
+        (id) => selectedVersionIds[id].length > 0 && this._foreignPipelineIds.has(id),
+      );
+    const nothingSelected =
+      selectedPipelineIds.length < 1 && this._deepCountDictionary(selectedVersionIds) < 1;
+    const actions = this.props.toolbarProps.actions;
+    actions[ButtonKeys.DELETE_RUN] = {
+      ...actions[ButtonKeys.DELETE_RUN],
+      disabled: nothingSelected || touchesForeign,
+      disabledTitle: touchesForeign ? DELETE_FOREIGN_TITLE : DELETE_SELECT_TITLE,
+    };
+    this.props.updateToolbar({ actions });
   }
 
   private _deepCountDictionary(dict: { [pipelineId: string]: string[] }): number {

@@ -316,17 +316,62 @@ describe('PipelineList', () => {
     });
     await renderPipelineList({ namespace: 'test-ns' });
     await waitForPipelinesLoad();
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
+    expect(listPipelinesSpy.mock.calls.at(-1)?.slice(0, 5)).toEqual([
       'test-ns',
       '',
       10,
       'created_at desc',
       '',
-      true,
-    );
+    ]);
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[5]).toBe(true);
     expect(getPipelineListState()).toHaveProperty('displayPipelines', [
       { expandState: ExpandState.COLLAPSED, display_name: 'pipeline1', name: 'pipeline1' },
     ]);
+  });
+
+  const own = { pipeline_id: 'own', display_name: 'own pipeline', namespace: 'test-ns' };
+  const foreign = {
+    pipeline_id: 'foreign',
+    display_name: 'foreign pipeline',
+    namespace: 'owner-ns',
+  };
+
+  function expectDeleteDisabled(disabled: boolean) {
+    const actions = updateToolbarSpy.mock.calls.at(-1)![0].actions;
+    expect(actions[ButtonKeys.DELETE_RUN].disabled).toBe(disabled);
+  }
+
+  it('blocks foreign and mixed selections across pages', async () => {
+    listPipelinesSpy.mockImplementation(async (_namespace, token) =>
+      token ? { pipelines: [own] } : { pipelines: [foreign], next_page_token: 'more' },
+    );
+    await renderPipelineList({ namespace: 'test-ns' });
+    await selectPipeline('foreign');
+    expectDeleteDisabled(true);
+    await userEvent.click(screen.getByTestId('next-page-btn'));
+    await userEvent.click(await waitForRowById('own'));
+    await waitForSelectedPipelines(['foreign', 'own']);
+    expectDeleteDisabled(true);
+  });
+
+  it('allows deleting an owned pipeline alongside unselected foreign rows', async () => {
+    listPipelinesSpy.mockResolvedValue({ pipelines: [own, foreign] });
+    await renderPipelineList({ namespace: 'test-ns' });
+    await selectPipeline('own');
+    expectDeleteDisabled(false);
+  });
+
+  it('blocks deletion of an expanded foreign version', async () => {
+    listPipelinesSpy.mockResolvedValue({ pipelines: [foreign] });
+    listPipelineVersionsSpy.mockResolvedValue({
+      pipeline_versions: [
+        { pipeline_id: 'foreign', pipeline_version_id: 'version', display_name: 'Version' },
+      ],
+    });
+    await renderPipelineList({ namespace: 'test-ns' });
+    await userEvent.click(screen.getByRole('button', { name: /expand/i }));
+    await selectPipelineVersion('foreign', 'version');
+    expectDeleteDisabled(true);
   });
 
   it('marks pipelines shared into the private view with their owner namespace', async () => {
@@ -338,14 +383,8 @@ describe('PipelineList', () => {
     });
     await renderPipelineList({ namespace: 'test-ns' });
 
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
-      'test-ns',
-      '',
-      10,
-      'created_at desc',
-      '',
-      true,
-    );
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[0]).toBe('test-ns');
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[5]).toBe(true);
     expect(screen.getAllByTestId('shared-from-indicator')).toHaveLength(1);
     const foreignRow = screen.getByText('foreign pipeline').closest('.tableRow');
     expect(foreignRow?.textContent).toContain('Shared from owner-ns');
@@ -360,14 +399,8 @@ describe('PipelineList', () => {
     });
     await renderPipelineList();
 
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
-      undefined,
-      '',
-      10,
-      'created_at desc',
-      '',
-      undefined,
-    );
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[0]).toBe(undefined);
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[5]).toBe(undefined);
     expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
   });
 
@@ -382,14 +415,8 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
-      'test-ns',
-      '',
-      10,
-      'created_at desc',
-      '',
-      true,
-    );
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[0]).toBe('test-ns');
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[5]).toBe(true);
     expect(updateBannerSpy).toHaveBeenLastCalledWith({});
   });
 
@@ -420,14 +447,8 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(
-      undefined,
-      '',
-      10,
-      'created_at desc',
-      '',
-      undefined,
-    );
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[0]).toBe(undefined);
+    expect(listPipelinesSpy.mock.calls.at(-1)?.[5]).toBe(undefined);
     expect(screen.getByText('test pipeline name0')).toBeVisible();
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({

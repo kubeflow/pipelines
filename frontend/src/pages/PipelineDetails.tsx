@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import type * as React from 'react';
+import * as React from 'react';
 import { CircularProgress } from '@mui/material';
 import * as JsYaml from 'js-yaml';
-import { Apis } from 'src/lib/Apis';
+import { Apis, BuildInfo } from 'src/lib/Apis';
 import { convertFlowElements } from 'src/lib/v2/StaticFlow';
 import type { PipelineFlowElement } from 'src/lib/v2/FlowTypes';
 import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
@@ -25,14 +25,15 @@ import { classes } from 'typestyle';
 import { V2ListPipelineVersionsResponse, V2Pipeline, V2PipelineVersion } from 'src/apisv2/pipeline';
 import { QUERY_PARAMS, RoutePage, RouteParams } from 'src/components/Router';
 import { ToolbarActionMap, ToolbarProps } from 'src/components/Toolbar';
-import { getSharedFromNamespace } from 'src/components/PipelineSharing';
+import { getPipelineAccess } from 'src/components/PipelineSharing';
 import { PipelineSharingPanel } from 'src/components/PipelineSharingPanel';
 import { NamespaceContext } from 'src/lib/KubeflowClient';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { commonCss, padding } from 'src/Css';
 import Buttons, { ButtonKeys } from 'src/lib/Buttons';
 import { URLParser } from 'src/lib/URLParser';
 import { logger } from 'src/lib/Utils';
-import { Page } from './Page';
+import { Page, PageProps } from './Page';
 import PipelineDetailsV2 from './PipelineDetailsV2';
 import { V2Run } from 'src/apisv2/run';
 import { V2RecurringRun } from 'src/apisv2/recurringrun';
@@ -55,10 +56,12 @@ type Origin = {
   v2RecurringRun?: V2RecurringRun;
 };
 
-class PipelineDetails extends Page<{}, PipelineDetailsState> {
-  static contextType = NamespaceContext;
-  declare context: React.ContextType<typeof NamespaceContext>;
+interface PipelineDetailsProps {
+  namespace?: string;
+  buildInfo?: BuildInfo;
+}
 
+export class PipelineDetailsPage extends Page<PipelineDetailsProps, PipelineDetailsState> {
   constructor(props: any) {
     super(props);
 
@@ -70,7 +73,7 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
     };
   }
 
-  public getInitialToolbarState(): ToolbarProps {
+  public getInitialToolbarState(pipeline = this.state?.v2Pipeline): ToolbarProps {
     const buttons = new Buttons(this.props, this.refresh.bind(this));
     const origin = this.getOrigin();
     const pipelineIdFromParams = this.props.params[RouteParams.pipelineId] ?? '';
@@ -129,10 +132,7 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
           pipelineVersionIdFromParams ? true : false /* useCurrentResource */,
         );
       return {
-        actions: this._restrictConsumerActions(
-          buttons.getToolbarActionMap(),
-          this.state?.v2Pipeline,
-        ),
+        actions: this._restrictConsumerActions(buttons.getToolbarActionMap(), pipeline),
         breadcrumbs: [{ displayName: 'Pipelines', href: RoutePage.PIPELINES }],
         pageTitle: this.props.params[RouteParams.pipelineId] ?? '',
       };
@@ -153,6 +153,8 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
         {!this.state.graphIsLoading && (
           <PipelineSharingPanel
             pipeline={v2Pipeline}
+            namespace={this.props.namespace}
+            multiUser={this.props.buildInfo?.apiServerMultiUser}
             onPipelineUpdated={(pipeline) => this.setStateSafe({ v2Pipeline: pipeline })}
           />
         )}
@@ -268,7 +270,7 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
 
     let templateString = '';
     let breadcrumbs: Array<{ displayName: string; href: string }> = [];
-    const toolbarActions = this.props.toolbarProps.actions;
+    let toolbarActions = this.props.toolbarProps.actions;
     let pageTitle: string;
 
     // If fromRunId or fromRecurringRunId is specified,
@@ -349,15 +351,14 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
         return;
       }
 
-      this._restrictConsumerActions(toolbarActions, v2Pipeline);
+      if (!this._isMounted) return;
+      toolbarActions = this.getInitialToolbarState(v2Pipeline).actions;
       v2SelectedVersion = await this.getSelectedVersion(pipelineId, versionId);
 
       if (!v2SelectedVersion) {
         // An empty pipeline, which doesn't have any version.
         pageTitle = v2Pipeline.display_name!;
-        const actions = this.props.toolbarProps.actions;
-        actions[ButtonKeys.DELETE_RUN].disabled = true;
-        this.props.updateToolbar({ actions });
+        toolbarActions[ButtonKeys.DELETE_RUN].disabled = true;
       } else {
         pageTitle = `${v2Pipeline.display_name} (${v2SelectedVersion.display_name})`;
         try {
@@ -384,6 +385,7 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
       breadcrumbs = [{ displayName: 'Pipelines', href: RoutePage.PIPELINES }];
     }
 
+    if (!this._isMounted) return;
     this.props.updateToolbar({ breadcrumbs, actions: toolbarActions, pageTitle });
 
     const graphV2 = await this._createGraph(templateString);
@@ -450,15 +452,25 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
     }
   }
 
-  // Consumers of a shared-in pipeline are read-only; the server would reject these actions.
+  // Consumers of a shared-in pipeline are read-only; the server would reject these actions. Until
+  // the viewer's namespace is known, ownership is unproven, so the actions stay disabled too.
   private _restrictConsumerActions(
     actions: ToolbarActionMap,
     pipeline: V2Pipeline | null | undefined,
   ): ToolbarActionMap {
-    if (!getSharedFromNamespace(pipeline, this.context)) {
+    const access = getPipelineAccess(
+      pipeline,
+      this.props.namespace,
+      this.props.buildInfo?.apiServerMultiUser,
+    );
+    const loading = !pipeline && this.props.buildInfo?.apiServerMultiUser;
+    if (!loading && access !== 'consumer' && access !== 'unresolved') {
       return actions;
     }
-    const disabledTitle = 'Only the owner namespace can change a shared pipeline';
+    const disabledTitle =
+      access === 'consumer'
+        ? 'Only the owner namespace can change a shared pipeline'
+        : 'Select a namespace to change this pipeline';
     for (const key of [ButtonKeys.NEW_PIPELINE_VERSION, ButtonKeys.DELETE_RUN]) {
       if (actions[key]) {
         actions[key] = { ...actions[key], disabled: true, disabledTitle };
@@ -478,4 +490,21 @@ class PipelineDetails extends Page<{}, PipelineDetailsState> {
   }
 }
 
-export default PipelineDetails;
+/**
+ * Ownership depends on the selected namespace and on multi-user mode, so the page remounts and
+ * reloads, including its toolbar, whenever either changes.
+ */
+const EnhancedPipelineDetails: React.FC<PageProps> = (props) => {
+  const namespace = React.useContext(NamespaceContext);
+  const buildInfo = React.useContext(BuildInfoContext);
+  return (
+    <PipelineDetailsPage
+      key={`${props.params[RouteParams.pipelineId]}:${buildInfo?.apiServerMultiUser ?? 'loading'}:${namespace ?? ''}`}
+      {...props}
+      namespace={namespace}
+      buildInfo={buildInfo}
+    />
+  );
+};
+
+export default EnhancedPipelineDetails;

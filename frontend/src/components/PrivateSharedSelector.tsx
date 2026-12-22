@@ -22,24 +22,19 @@ import { PipelineTabsHeaders } from '../pages/PrivateAndSharedPipelines';
 import { Radio, Tooltip, FormControlLabel } from '@mui/material';
 
 export interface PrivateSharedSelectorProps {
+  // Controlled by the parent, which also decides what the upload sends.
+  isPrivate: boolean;
   onChange: (isPrivate: boolean) => void;
 }
 
 export enum PipelineButtonTooltips {
-  PRIVATE = 'Only people who have access to this namespace will be able to view and use this pipeline.',
+  PRIVATE = 'Owned by this namespace: only people with access to it can change the pipeline. You can also share it with selected namespaces, which can then view and run it.',
   SHARED = 'Everyone in your organization will be able to view and use this pipeline.',
 }
 
 const PrivateSharedSelector: React.FC<PrivateSharedSelectorProps> = (
   props,
 ): React.JSX.Element | null => {
-  const [namespacedPipeline, setNamespacedPipeline] = React.useState(true);
-
-  const updateSelection = (isPrivate: boolean) => {
-    setNamespacedPipeline(isPrivate);
-    props.onChange(isPrivate);
-  };
-
   return (
     <React.Fragment>
       <div>Select if the new pipeline will be private or shared.</div>
@@ -48,18 +43,18 @@ const PrivateSharedSelector: React.FC<PrivateSharedSelectorProps> = (
           <FormControlLabel
             id='createNewPrivatePipelineBtn'
             label={PipelineTabsHeaders.PRIVATE}
-            checked={namespacedPipeline === true}
+            checked={props.isPrivate}
             control={<Radio color='primary' />}
-            onChange={() => updateSelection(true)}
+            onChange={() => props.onChange(true)}
           />
         </Tooltip>
         <Tooltip title={PipelineButtonTooltips.SHARED} placement='top-start'>
           <FormControlLabel
             id='createNewSharedPipelineBtn'
             label={PipelineTabsHeaders.SHARED}
-            checked={namespacedPipeline === false}
+            checked={!props.isPrivate}
             control={<Radio color='primary' />}
-            onChange={() => updateSelection(false)}
+            onChange={() => props.onChange(false)}
           />
         </Tooltip>
       </div>

@@ -21,7 +21,7 @@ import { load } from 'js-yaml';
 import { Apis } from 'src/lib/Apis';
 import TestUtils, { mockResizeObserver } from 'src/TestUtils';
 import { RouteParams } from 'src/components/Router';
-import PipelineDetails from './PipelineDetails';
+import { PipelineDetailsPage as PipelineDetails } from './PipelineDetails';
 import template from 'src/data/test/lightweight_python_functions_v2_pipeline_rev.yaml?raw';
 
 beforeEach(() => {

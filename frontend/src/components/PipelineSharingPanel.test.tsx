@@ -14,14 +14,13 @@
  * limitations under the License.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import * as React from 'react';
 import { vi } from 'vitest';
 import { ResponseError, V2Pipeline } from 'src/apisv2/pipeline';
 import { PipelineSharingPanel } from 'src/components/PipelineSharingPanel';
 import { Apis } from 'src/lib/Apis';
-import { BuildInfoContext } from 'src/lib/BuildInfo';
-import { NamespaceContext } from 'src/lib/KubeflowClient';
 import { CommonTestWrapper } from 'src/TestWrapper';
 
 const ownerPipeline: V2Pipeline = {
@@ -31,86 +30,166 @@ const ownerPipeline: V2Pipeline = {
   sharing: { namespaces: ['team-a'] },
 };
 
+function Harness({
+  initial,
+  namespace,
+  multiUser,
+}: {
+  initial: V2Pipeline;
+  namespace: string | undefined;
+  multiUser: boolean;
+}) {
+  const [pipeline, setPipeline] = React.useState(initial);
+  return (
+    <PipelineSharingPanel
+      pipeline={pipeline}
+      namespace={namespace}
+      multiUser={multiUser}
+      onPipelineUpdated={setPipeline}
+    />
+  );
+}
+
 function renderPanel(
   pipeline: V2Pipeline,
-  { namespace = 'owner-ns', multiUser = true, onPipelineUpdated = vi.fn() } = {},
+  options: { namespace?: string; multiUser?: boolean } = {},
 ) {
-  render(
+  const namespace = 'namespace' in options ? options.namespace : 'owner-ns';
+  return render(
     <CommonTestWrapper>
-      <BuildInfoContext.Provider value={{ apiServerMultiUser: multiUser }}>
-        <NamespaceContext.Provider value={namespace}>
-          <PipelineSharingPanel pipeline={pipeline} onPipelineUpdated={onPipelineUpdated} />
-        </NamespaceContext.Provider>
-      </BuildInfoContext.Provider>
+      <Harness initial={pipeline} namespace={namespace} multiUser={options.multiUser ?? true} />
     </CommonTestWrapper>,
   );
-  return onPipelineUpdated;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function openDialog(): Promise<HTMLElement> {
+  await userEvent.click(screen.getByRole('button', { name: 'Manage sharing' }));
+  return screen.getByLabelText(/Share with namespaces/);
 }
 
 describe('PipelineSharingPanel', () => {
-  const updatePipelineSpy = vi.spyOn(Apis.pipelineServiceApiV2, 'updatePipeline');
+  let updatePipelineSpy: ReturnType<
+    typeof vi.spyOn<typeof Apis.pipelineServiceApiV2, 'updatePipeline'>
+  >;
 
   beforeEach(() => {
-    updatePipelineSpy.mockReset();
+    updatePipelineSpy = vi.spyOn(Apis.pipelineServiceApiV2, 'updatePipeline');
   });
 
-  it('shows the grants and lets the owner replace them', async () => {
-    updatePipelineSpy.mockResolvedValue({ ...ownerPipeline, sharing: undefined });
-    const onPipelineUpdated = renderPanel(ownerPipeline);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows the grants the server stored, not the ones that were submitted', async () => {
+    updatePipelineSpy.mockResolvedValue({
+      ...ownerPipeline,
+      sharing: { namespaces: ['team-a', 'team-b', 'team-c'] },
+    });
+    renderPanel(ownerPipeline);
     expect(screen.getByText('Shared with: team-a')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Manage sharing' }));
-    await userEvent.type(screen.getByLabelText(/Share with namespaces/), 'team-b{enter}');
+    const input = await openDialog();
+    await userEvent.type(input, 'team-c team-b{enter}');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(onPipelineUpdated).toHaveBeenCalled());
+    expect(await screen.findByText('Shared with: team-a, team-b, team-c')).toBeInTheDocument();
     expect(updatePipelineSpy).toHaveBeenCalledWith('pipeline-id', {
-      sharing: { namespaces: ['team-a', 'team-b'] },
+      sharing: { namespaces: ['team-a', 'team-c', 'team-b'] },
     });
-    expect(onPipelineUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ sharing: { namespaces: ['team-a', 'team-b'] } }),
-    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('sends an empty sharing wrapper to revoke every grant', async () => {
+  it('treats a successful response without sharing as no grants', async () => {
     updatePipelineSpy.mockResolvedValue({ ...ownerPipeline, sharing: undefined });
-    const onPipelineUpdated = renderPanel(ownerPipeline);
+    renderPanel(ownerPipeline);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Manage sharing' }));
-    await userEvent.click(screen.getByTestId('CancelIcon'));
+    await openDialog();
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(onPipelineUpdated).toHaveBeenCalled());
-    expect(updatePipelineSpy).toHaveBeenCalledWith('pipeline-id', { sharing: { namespaces: [] } });
+    expect(await screen.findByText('Not shared with other namespaces.')).toBeInTheDocument();
   });
 
-  it('shows the server reason when an update is rejected', async () => {
-    updatePipelineSpy.mockRejectedValue(
-      new ResponseError(
-        new Response(
-          JSON.stringify({ message: 'sharing is not supported by the Kubernetes pipeline store' }),
-          { status: 400 },
-        ),
-        'Response returned an error code',
-      ),
+  it('revokes every grant with a PATCH that carries an empty namespace list', async () => {
+    updatePipelineSpy.mockRestore();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ...ownerPipeline, sharing: undefined }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
     );
-    const onPipelineUpdated = renderPanel(ownerPipeline);
+    renderPanel(ownerPipeline);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Manage sharing' }));
+    const input = await openDialog();
+    await userEvent.click(input);
+    await userEvent.keyboard('{Backspace}');
+    expect(screen.queryByRole('button', { name: 'team-a' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Failed to update sharing: sharing is not supported by the Kubernetes pipeline store',
-    );
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(onPipelineUpdated).not.toHaveBeenCalled();
+    expect(await screen.findByText('Not shared with other namespaces.')).toBeInTheDocument();
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toMatch(/\/apis\/v2\/pipelines\/pipeline-id$/);
+    expect(init?.method).toBe('PATCH');
+    expect(JSON.parse(String(init?.body))).toEqual({ sharing: { namespaces: [] } });
   });
+
+  it.each(['Escape', 'backdrop'])(
+    'ignores %s while saving and then shows the server reason',
+    async (dismiss) => {
+      const pending = deferred<V2Pipeline>();
+      updatePipelineSpy.mockReturnValue(pending.promise);
+      renderPanel(ownerPipeline);
+
+      await openDialog();
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      if (dismiss === 'Escape') {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      } else {
+        // MUI checks that the press starts and ends outside the dialog paper.
+        await userEvent.click(screen.getByRole('dialog').parentElement!);
+      }
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+      await act(async () => {
+        pending.reject(
+          new ResponseError(
+            new Response(
+              JSON.stringify({
+                message: 'sharing is not supported by the Kubernetes pipeline store',
+              }),
+              { status: 400 },
+            ),
+            'Response returned an error code',
+          ),
+        );
+      });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Failed to update sharing: sharing is not supported by the Kubernetes pipeline store',
+      );
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByText('Shared with: team-a')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    },
+  );
 
   it('blocks saving more than the namespace limit', async () => {
     const namespaces = Array.from({ length: 21 }, (_, index) => `team-${index}`);
     renderPanel({ ...ownerPipeline, sharing: { namespaces } });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Manage sharing' }));
+    await openDialog();
 
     expect(screen.getByText(/Share with at most 20 namespaces; remove 1/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
@@ -122,6 +201,13 @@ describe('PipelineSharingPanel', () => {
     expect(screen.getByTestId('pipeline-sharing-consumer')).toHaveTextContent(
       'Shared from owner-ns',
     );
+    expect(screen.queryByRole('button', { name: 'Manage sharing' })).toBeNull();
+  });
+
+  it('shows no controls until the namespace is known', () => {
+    renderPanel(ownerPipeline, { namespace: undefined });
+
+    expect(screen.queryByTestId('pipeline-sharing-owner')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Manage sharing' })).toBeNull();
   });
 

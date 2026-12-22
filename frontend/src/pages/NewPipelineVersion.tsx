@@ -33,7 +33,7 @@ import { ToolbarProps } from 'src/components/Toolbar';
 import { color, commonCss, padding, zIndex } from 'src/Css';
 import { Apis, PipelineSortKeys, BuildInfo } from 'src/lib/Apis';
 import { URLParser } from 'src/lib/URLParser';
-import { errorToMessage, logger } from 'src/lib/Utils';
+import { logger } from 'src/lib/Utils';
 import { Page, PageProps } from './Page';
 import { NamespaceContext } from 'src/lib/KubeflowClient';
 import PrivateSharedSelector from 'src/components/PrivateSharedSelector';
@@ -42,11 +42,11 @@ import { V2Pipeline, V2PipelineVersion } from 'src/apisv2/pipeline';
 import PipelinesDialogV2 from 'src/components/PipelinesDialogV2';
 import { NameWithTooltip } from 'src/components/CustomTableNameColumn';
 import { SharedNamespacesInput, validateSharedNamespaces } from 'src/components/PipelineSharing';
+import { apiErrorToMessage } from 'src/lib/ApiErrors';
 
 import { Button, FormControlLabel, InputAdornment, Radio } from '@mui/material';
 
 interface NewPipelineVersionState {
-  validationError: string;
   isbeingCreated: boolean;
   errorMessage: string;
 
@@ -165,9 +165,8 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
       pipelineVersionName: '',
       pipelineVersionDisplayName: '',
       pipelineVersionDescription: '',
-      validationError: '',
-      // Matches PrivateSharedSelector's default. Build info can load after construction, so this
-      // must not depend on it; the namespace is only applied in multi-user mode.
+      // Build info can load after construction, so the default must not depend on it; the
+      // namespace is only applied in multi-user mode.
       isPrivate: true,
       sharedNamespaces: [],
     };
@@ -190,7 +189,6 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
       pipelineVersionDisplayName,
       pipelineVersionDescription,
       isbeingCreated,
-      validationError,
       pipelineSelectorOpen,
       codeSourceUrl,
       importMethod,
@@ -201,6 +199,7 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
     } = this.state;
 
     const buildInfo = this.props.buildInfo;
+    const validationError = this._validationError();
 
     return (
       <div className={classes(commonCss.page, padding(20, 'lr'))}>
@@ -247,9 +246,8 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
 
           {newPipeline === true && this.props.buildInfo?.apiServerMultiUser && (
             <PrivateSharedSelector
-              onChange={(val) => {
-                this.setState({ isPrivate: val }, this._validate.bind(this));
-              }}
+              isPrivate={this.state.isPrivate}
+              onChange={(isPrivate) => this.setState({ isPrivate })}
             ></PrivateSharedSelector>
           )}
 
@@ -294,9 +292,7 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
                 <SharedNamespacesInput
                   id='newPipelineSharedNamespaces'
                   namespaces={this.state.sharedNamespaces}
-                  onChange={(sharedNamespaces) =>
-                    this.setState({ sharedNamespaces }, this._validate.bind(this))
-                  }
+                  onChange={(sharedNamespaces) => this.setState({ sharedNamespaces })}
                   ownerNamespace={this.props.namespace}
                 />
               )}
@@ -530,40 +526,30 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
     if (pipelineId) {
       const pipelineResponse = await Apis.pipelineServiceApiV2.getPipeline(pipelineId);
       const currDate = new Date();
-      this.setStateSafe(
-        {
-          pipelineId,
-          pipelineName: pipelineResponse.display_name,
-          pipeline: pipelineResponse,
-          pipelineVersionName:
-            pipelineResponse.display_name +
-            '-version-at-' +
-            currDate.toISOString().toLowerCase().replace(/:/g, '-'),
-        },
-        () => {
-          this._validate();
-        },
-      );
-    } else {
-      this._validate();
+      this.setStateSafe({
+        pipelineId,
+        pipelineName: pipelineResponse.display_name,
+        pipeline: pipelineResponse,
+        pipelineVersionName:
+          pipelineResponse.display_name +
+          '-version-at-' +
+          currDate.toISOString().toLowerCase().replace(/:/g, '-'),
+      });
     }
   }
 
   public handleChange = (name: string) => (event: any) => {
     const value = (event.target as TextFieldProps).value;
-    this.setState({ [name]: value } as any, this._validate.bind(this));
+    this.setState({ [name]: value } as any);
 
     // When pipeline name is changed, we have some special logic
     if (name === 'pipelineName') {
       // Suggest a version name based on pipeline name
       const currDate = new Date();
-      this.setState(
-        {
-          pipelineVersionName:
-            value + '-version-at-' + currDate.toISOString().toLowerCase().replace(/:/g, '-'),
-        },
-        this._validate.bind(this),
-      );
+      this.setState({
+        pipelineVersionName:
+          value + '-version-at-' + currDate.toISOString().toLowerCase().replace(/:/g, '-'),
+      });
     }
   };
 
@@ -574,23 +560,20 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
       pipeline = this.state.unconfirmedSelectedPipeline;
     }
 
-    this.setStateSafe(
-      {
-        pipeline,
-        pipelineId: (pipeline && pipeline.pipeline_id) || '',
-        pipelineName: (pipeline && pipeline.name) || '',
-        pipelineDisplayName: (pipeline && pipeline.display_name) || '',
-        pipelineSelectorOpen: false,
-        // Suggest a version name based on pipeline name
-        pipelineVersionName:
-          (pipeline &&
-            pipeline.name +
-              '-version-at-' +
-              currDate.toISOString().toLowerCase().replace(/:/g, '-')) ||
-          '',
-      },
-      () => this._validate(),
-    );
+    this.setStateSafe({
+      pipeline,
+      pipelineId: (pipeline && pipeline.pipeline_id) || '',
+      pipelineName: (pipeline && pipeline.name) || '',
+      pipelineDisplayName: (pipeline && pipeline.display_name) || '',
+      pipelineSelectorOpen: false,
+      // Suggest a version name based on pipeline name
+      pipelineVersionName:
+        (pipeline &&
+          pipeline.name +
+            '-version-at-' +
+            currDate.toISOString().toLowerCase().replace(/:/g, '-')) ||
+        '',
+    });
   }
 
   protected _onDropForTest(files: File[]): void {
@@ -601,14 +584,14 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
 
   private async _create(): Promise<void> {
     this.setState({ isbeingCreated: true }, async () => {
+      // The namespace can change between the click and this callback.
+      if (this._validationError()) {
+        this.setState({ isbeingCreated: false });
+        return;
+      }
       try {
-        let namespace: undefined | string;
-        if (this.props.buildInfo?.apiServerMultiUser) {
-          if (this.state.isPrivate) {
-            namespace = this.props.namespace;
-          }
-        }
-        const sharedNamespaces = this._canShareOnUpload() ? this.state.sharedNamespaces : [];
+        const namespace = this._canShareOnUpload() ? this.props.namespace : undefined;
+        const sharedNamespaces = namespace ? this.state.sharedNamespaces : [];
         // 3 use case for now:
         // (1) new pipeline (and a default version) from local file
         // (2) new pipeline (and a default version) from url
@@ -645,10 +628,13 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
           };
           const createPipelineResponse =
             await Apis.pipelineServiceApiV2.createPipeline(newPipeline);
+          // setState is not applied synchronously here, so pass the new ID explicitly.
           this.setState({ pipelineId: createPipelineResponse.pipeline_id });
-          pipelineVersionResponse = await this._createPipelineVersion();
+          pipelineVersionResponse = await this._createPipelineVersion(
+            createPipelineResponse.pipeline_id!,
+          );
         } else {
-          pipelineVersionResponse = await this._createPipelineVersion();
+          pipelineVersionResponse = await this._createPipelineVersion(this.state.pipelineId!);
         }
 
         // If success, go to pipeline details page of the new version
@@ -667,7 +653,8 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
           open: true,
         });
       } catch (err) {
-        const errorMessage = await errorToMessage(err);
+        // Validation and pipeline-store errors only explain themselves in the response body.
+        const errorMessage = await apiErrorToMessage(err);
         await this.showErrorDialog('Pipeline version creation failed', errorMessage);
         logger.error('Error creating pipeline version:', err);
         this.setState({ isbeingCreated: false });
@@ -675,7 +662,7 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
     });
   }
 
-  private async _createPipelineVersion(): Promise<V2PipelineVersion> {
+  private async _createPipelineVersion(pipelineId: string): Promise<V2PipelineVersion> {
     if (this.state.importMethod === ImportMethod.LOCAL) {
       if (!this.state.file) {
         throw new Error('File should be selected');
@@ -683,7 +670,7 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
       return Apis.uploadPipelineVersionV2(
         this.state.pipelineVersionName,
         this.state.pipelineVersionDisplayName,
-        this.state.pipelineId!,
+        pipelineId,
         this.state.file,
         this.state.pipelineVersionDescription,
         this.state.codeSourceUrl || undefined,
@@ -691,77 +678,61 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
     } else {
       // this.state.importMethod === ImportMethod.URL
       let newPipeline: V2PipelineVersion = {
-        pipeline_id: this.state.pipelineId,
+        pipeline_id: pipelineId,
         display_name: this.state.pipelineVersionDisplayName,
         name: this.state.pipelineVersionName,
         description: this.state.pipelineVersionDescription,
         package_url: { pipeline_url: this.state.packageUrl },
         code_source_url: this.state.codeSourceUrl || undefined,
       };
-      return Apis.pipelineServiceApiV2.createPipelineVersion(this.state.pipelineId!, newPipeline);
+      return Apis.pipelineServiceApiV2.createPipelineVersion(pipelineId, newPipeline);
     }
   }
 
-  private _validate(): void {
-    // Validate state
-    // 3 valid use case for now:
-    // (1) new pipeline (and a default version) from local file
-    // (2) new pipeline (and a default version) from url
-    // (3) new pipeline version (under an existing pipeline) from url
+  private _validationError(): string {
     const { fileName, pipeline, pipelineVersionName, packageUrl, newPipeline, pipelineName } =
       this.state;
-    try {
-      if (newPipeline) {
-        if (!packageUrl && !fileName) {
-          throw new Error('Must specify either package url  or file in .yaml, .zip, or .tar.gz');
-        }
-        if (!pipelineName) {
-          throw new Error('Pipeline name is required');
-        }
-        if (this._canShareOnUpload()) {
-          const sharingError = validateSharedNamespaces(
-            this.state.sharedNamespaces,
-            this.props.namespace,
-          );
-          if (sharingError) {
-            throw new Error(sharingError);
-          }
-        }
-        if (this.props.buildInfo?.pipelineStore === 'kubernetes') {
-          if (!getK8sNameRegex().test(pipelineName)) {
-            throw new Error(
-              'Pipeline name must match Kubernetes naming pattern: lowercase letters, numbers, hyphens, and dots',
-            );
-          }
-        }
-      } else {
-        if (!pipeline) {
-          throw new Error('Pipeline is required');
-        }
-        if (!pipelineVersionName) {
-          throw new Error('Pipeline version name name is required');
-        }
-        if (pipelineVersionName && pipelineVersionName.length > 100) {
-          throw new Error('Pipeline version name must contain no more than 100 characters');
-        }
-        if (this.props.buildInfo?.pipelineStore === 'kubernetes') {
-          if (!getK8sNameRegex().test(pipelineVersionName)) {
-            throw new Error(
-              'Pipeline version name must match Kubernetes naming pattern: lowercase letters, numbers, hyphens, and dots',
-            );
-          }
-        }
-        if (!packageUrl && !fileName) {
-          throw new Error('Please specify either package url or file in .yaml, .zip, or .tar.gz');
-        }
+    const { buildInfo, namespace } = this.props;
+    const kubernetes = buildInfo?.pipelineStore === 'kubernetes';
+
+    if (newPipeline) {
+      if (!packageUrl && !fileName) {
+        return 'Must specify either package url  or file in .yaml, .zip, or .tar.gz';
       }
-      this.setState({ validationError: '' });
-    } catch (err) {
-      this.setState({
-        validationError:
-          err instanceof Error ? err.message : 'Validation failed for pipeline version.',
-      });
+      if (!pipelineName) {
+        return 'Pipeline name is required';
+      }
+      if (typeof buildInfo?.apiServerMultiUser !== 'boolean') {
+        return 'Waiting for pipeline visibility settings. Reload the page if this persists.';
+      }
+      if (buildInfo.apiServerMultiUser && this.state.isPrivate) {
+        if (!namespace) {
+          return 'Select a namespace before creating a private pipeline, or choose Shared instead.';
+        }
+        const sharingError = validateSharedNamespaces(this.state.sharedNamespaces, namespace);
+        if (sharingError) return sharingError;
+      }
+      if (kubernetes && !getK8sNameRegex().test(pipelineName)) {
+        return 'Pipeline name must match Kubernetes naming pattern: lowercase letters, numbers, hyphens, and dots';
+      }
+    } else {
+      if (!pipeline) {
+        return 'Pipeline is required';
+      }
+      if (!pipelineVersionName) {
+        return 'Pipeline version name name is required';
+      }
+      if (pipelineVersionName.length > 100) {
+        return 'Pipeline version name must contain no more than 100 characters';
+      }
+      if (kubernetes && !getK8sNameRegex().test(pipelineVersionName)) {
+        return 'Pipeline version name must match Kubernetes naming pattern: lowercase letters, numbers, hyphens, and dots';
+      }
+      if (!packageUrl && !fileName) {
+        return 'Please specify either package url or file in .yaml, .zip, or .tar.gz';
+      }
     }
+    return '';
   }
 
   // Only new private pipelines in multi-user mode can name consumer namespaces.
@@ -783,23 +754,16 @@ export class NewPipelineVersion extends Page<NewPipelineVersionProps, NewPipelin
   }
 
   private _onDrop(files: File[]): void {
-    this.setStateSafe(
-      {
-        dropzoneActive: false,
-        file: files[0],
-        fileName: files[0].name,
-        pipelineName: this.state.pipelineName || files[0].name.split('.')[0],
-      },
-      () => {
-        this._validate();
-      },
-    );
+    this.setStateSafe({
+      dropzoneActive: false,
+      file: files[0],
+      fileName: files[0].name,
+      pipelineName: this.state.pipelineName || files[0].name.split('.')[0],
+    });
   }
 
   private _onDropRejected(): void {
-    this.setStateSafe({ dropzoneActive: false, file: null, fileName: '' }, () => {
-      this._validate();
-    });
+    this.setStateSafe({ dropzoneActive: false, file: null, fileName: '' });
     this.props.updateSnackbar({
       autoHideDuration: 5000,
       message: PIPELINE_PACKAGE_REJECT_MESSAGE,
