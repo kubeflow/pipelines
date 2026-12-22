@@ -1225,12 +1225,8 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 				}
 				require.NotNil(t, value, "%s.GetFieldValue(%q) returns nil, so sorting by %q cannot build a page token", modelName, modelField, apiField)
 
-				// Only scalar values can be a sort cursor, so JSON values stop here.
-				switch reflect.Indirect(reflect.ValueOf(value)).Kind() {
-				case reflect.Map, reflect.Slice:
-					return
-				}
-
+				// Include JSON fields. The server can issue object and array
+				// values for artifact metadata, producers and task details.
 				opts, err := NewOptions(listable, 1, apiField, nil)
 				require.NoError(t, err)
 				pageToken, err := opts.NextPageToken(listable)
@@ -1345,7 +1341,7 @@ func TestPageTokenFilterValues(t *testing.T) {
 		{"empty qualifier", `"Filter":{"EQ":{".Name":["a"]}}`, false},
 		{"empty column", `"Filter":{"EQ":{"pipelines.":["a"]}}`, false},
 		{"many values", `"Filter":{"NEQ":{"pipelines.Name":[` + strings.Repeat("0,", 6000) + `0]}}`, true},
-		{"array cursor", `"SortByFieldValue":[` + strings.Repeat("0,", 5000) + `0]`, false},
+		{"array key", `"KeyFieldValue":[` + strings.Repeat("0,", 5000) + `0]`, false},
 		{"object cursor", `"KeyFieldValue":{"nested":true}`, false},
 		{"tag key", `"TagFilters":{"env":"test"}`, true},
 		{"long tag key", fmt.Sprintf(`"TagFilters":{%q:"test"}`, strings.Repeat("x", model.MaxTagKeyLength+1)), true},

@@ -150,14 +150,13 @@ func (t *token) unmarshal(pageToken string) error {
 		return errorF(err)
 	}
 
-	// Sort and tie-break values identify one row, never a list of SQL
-	// parameters. Reject malformed cursors before query construction.
-	for _, value := range []any{t.SortByFieldValue, t.KeyFieldValue} {
-		switch value.(type) {
-		case []any, map[string]any:
-			return util.NewInvalidInputError("page token cursor values must be scalars")
-		}
+	// The tie-break key identifies a single row. The sort value can be
+	// a JSON object or array for fields such as artifact metadata.
+	switch t.KeyFieldValue.(type) {
+	case []any, map[string]any:
+		return util.NewInvalidInputError("page token key must be a scalar")
 	}
+
 	// Validate all identifier fields to prevent SQL injection attacks.
 	// pageToken fields are used to construct SQL queries; unvalidated field names
 	// allow injection of arbitrary SQL through the pageToken parameter.
