@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -93,16 +94,12 @@ func (m *MockAPI) ListRuns(_ context.Context, req *apiv2.ListRunsRequest) (*apiv
 
 func (m *MockAPI) hydrateTask(task *apiv2.PipelineTask) *apiv2.PipelineTask {
 	// Create a copy of the task to populate with artifacts
-	populatedTask := proto.Clone(task).(*apiv2.PipelineTask)
-	populatedTask.Inputs = &apiv2.PipelineTask_InputOutputs{}
-	populatedTask.Outputs = &apiv2.PipelineTask_InputOutputs{}
-
-	// Copy existing parameters if they exist
-	if task.Inputs != nil {
-		populatedTask.Inputs.Parameters = task.Inputs.Parameters
+	populatedTask := proto.CloneOf(taskForWrite(task))
+	if populatedTask.Inputs == nil {
+		populatedTask.Inputs = &apiv2.PipelineTask_InputOutputs{}
 	}
-	if task.Outputs != nil {
-		populatedTask.Outputs.Parameters = task.Outputs.Parameters
+	if populatedTask.Outputs == nil {
+		populatedTask.Outputs = &apiv2.PipelineTask_InputOutputs{}
 	}
 
 	type hydratedArtifact struct {
@@ -269,12 +266,10 @@ func (m *MockAPI) UpdateTask(_ context.Context, req *apiv2.UpdateTaskRequest) (*
 	if _, exists := m.tasks[req.TaskId]; !exists {
 		return nil, fmt.Errorf("task not found: %s", req.TaskId)
 	}
-	task := req.Task
+	task := mergeMockTaskUpdate(m.tasks[req.TaskId], req.Task)
 	task.TaskId = req.TaskId
-	preserveOmittedTaskFields(m.tasks[req.TaskId], task)
 	m.tasks[req.TaskId] = task
-	task = m.hydrateTask(task)
-	return task, nil
+	return m.hydrateTask(task), nil
 }
 
 func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
@@ -282,51 +277,42 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 		Tasks: make(map[string]*apiv2.PipelineTask),
 	}
 
-	for taskID, task := range req.Tasks {
+	for taskID, patch := range req.Tasks {
 		if _, exists := m.tasks[taskID]; !exists {
 			return nil, fmt.Errorf("task not found: %s", taskID)
 		}
+		task := mergeMockTaskUpdate(m.tasks[taskID], patch)
 		task.TaskId = taskID
-		preserveOmittedTaskFields(m.tasks[taskID], task)
 		m.tasks[taskID] = task
-		hydratedTask := m.hydrateTask(task)
-		response.Tasks[taskID] = hydratedTask
+		response.Tasks[taskID] = m.hydrateTask(task)
 	}
 
 	return response, nil
 }
 
-// preserveOmittedTaskFields keeps task identity and previously propagated
-// parameters when a caller patches just the task status, as the API server does.
-func preserveOmittedTaskFields(existing, update *apiv2.PipelineTask) {
-	if update.GetName() == "" {
-		update.Name = existing.GetName()
+// A task update patches only supplied fields. An I/O wrapper without
+// parameters does not change stored parameters. Artifacts are linked separately.
+func mergeMockTaskUpdate(existing, update *apiv2.PipelineTask) *apiv2.PipelineTask {
+	task := proto.CloneOf(taskForWrite(existing))
+	patch := proto.CloneOf(taskForWrite(update))
+	if len(patch.GetInputs().GetParameters()) == 0 {
+		patch.Inputs = nil
 	}
-	if update.GetDisplayName() == "" {
-		update.DisplayName = existing.GetDisplayName()
+	if len(patch.GetOutputs().GetParameters()) == 0 {
+		patch.Outputs = nil
 	}
-	if update.GetRunId() == "" {
-		update.RunId = existing.GetRunId()
+
+	// Replace each supplied field. proto.Merge would append pods and
+	// retain stale status fields when given an empty metadata message.
+	fields := task.ProtoReflect()
+	patch.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		fields.Set(field, value)
+		return true
+	})
+	if patch.LifecycleMessage != nil && patch.GetLifecycleMessage() == "" {
+		task.LifecycleMessage, task.LifecycleCategory = nil, nil
 	}
-	if update.GetScopePath() == "" {
-		update.ScopePath = existing.GetScopePath()
-	}
-	// Copy pointer fields, since the caller may still hold the existing task.
-	if update.ParentTaskId == nil && existing.ParentTaskId != nil {
-		update.ParentTaskId = proto.String(existing.GetParentTaskId())
-	}
-	if update.GetType() == apiv2.PipelineTask_TASK_TYPE_UNSPECIFIED {
-		update.Type = existing.GetType()
-	}
-	if update.TypeAttributes == nil {
-		update.TypeAttributes = proto.CloneOf(existing.GetTypeAttributes())
-	}
-	if update.Inputs == nil {
-		update.Inputs = proto.CloneOf(existing.GetInputs())
-	}
-	if update.Outputs == nil {
-		update.Outputs = proto.CloneOf(existing.GetOutputs())
-	}
+	return task
 }
 
 func (m *MockAPI) GetTask(_ context.Context, req *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {
