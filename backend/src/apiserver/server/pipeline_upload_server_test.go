@@ -98,13 +98,15 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 					}
 					body := bytes.NewReader(buffer.Bytes())
 					request := httptest.NewRequest(http.MethodPost, endpoint, body)
+					request.Header.Set("Expect", "100-continue")
 					request.Header.Set("Content-Type", writer.FormDataContentType())
 					request.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 					response := httptest.NewRecorder()
 					handler(response, request)
 					if tc.multiUser && !tc.allowed {
 						assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-						// A denied caller is rejected before the request body is read.
+						// Denials must not trigger a 100 Continue or parse the form.
+						assert.Nil(t, request.MultipartForm)
 						assert.Equal(t, buffer.Len(), body.Len())
 						var responseError struct {
 							ErrorMessage string `json:"error_message"`
@@ -165,6 +167,58 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 					}, review.requests[0])
 				})
 			}
+		}
+	}
+}
+
+func TestRejectedUploadHTTPBody(t *testing.T) {
+	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.PodNamespace, "kfp-system-test")
+	viper.Set(common.MultiUserMode, false)
+	viper.Set(common.KubeflowUserIDHeader, "kubeflow-userid")
+	clients, server := setupClientManagerAndServer()
+	t.Cleanup(func() { clients.Close() })
+	_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
+	require.NoError(t, err)
+	clients.SubjectAccessReviewClientFake = &recordingSubjectAccessReviewClient{allowed: false}
+	server = updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+	viper.Set(common.MultiUserMode, true)
+
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, route := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
+		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
+	} {
+		for _, tc := range []struct {
+			name      string
+			major     int
+			length    int64
+			remaining int
+		}{
+			{"HTTP1 fixed length", 1, int64(buffer.Len()), 0},
+			{"HTTP1 stream", 1, -1, buffer.Len()},
+			{"HTTP2", 2, int64(buffer.Len()), buffer.Len()},
+		} {
+			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
+				body := bytes.NewReader(buffer.Bytes())
+				req := httptest.NewRequest(http.MethodPost, route.path, body)
+				req.ProtoMajor, req.ContentLength = tc.major, tc.length
+				req.Header.Set("Content-Type", writer.FormDataContentType())
+				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+				w := httptest.NewRecorder()
+				route.handler(w, req)
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), "permission to create")
+				require.Nil(t, req.MultipartForm)
+				require.Equal(t, tc.remaining, body.Len())
+			})
 		}
 	}
 }

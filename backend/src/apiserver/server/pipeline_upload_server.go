@@ -20,6 +20,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -92,12 +93,14 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	glog.Infof("Upload pipeline called")
 	pipelineNamespace := r.URL.Query().Get(NamespaceStringQuery)
 	if err := validation.ValidateFieldLength("Pipeline", "Namespace", pipelineNamespace); err != nil {
+		discardRejectedUpload(r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pipelineNamespace = s.resourceManager.ReplaceNamespace(pipelineNamespace)
 	err := validation.ValidateNamespaceRequired(pipelineNamespace)
 	if err != nil {
+		discardRejectedUpload(r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -108,6 +111,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
+		discardRejectedUpload(r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace)))
 		return
 	}
@@ -218,6 +222,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	pipelineID := r.URL.Query().Get(PipelineKey)
 	if pipelineID == "" {
 		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
+		discardRejectedUpload(r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
 		return
 	}
@@ -225,12 +230,14 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	parent, err := s.resourceManager.GetPipeline(pipelineID)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Error reading namespace: %v", err)
+		discardRejectedUpload(r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
 		return
 	}
 
 	err = validation.ValidateNamespaceRequired(parent.Namespace)
 	if err != nil {
+		discardRejectedUpload(r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -243,6 +250,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
+		discardRejectedUpload(r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, "", false))
 		return
 	}
@@ -328,6 +336,16 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 
 	if s.options.CollectMetrics {
 		pipelineVersionCount.Inc()
+	}
+}
+
+// Some HTTP/1 clients finish writing the request before reading the response.
+// Closing early can give them a broken pipe instead of the API error. Discard
+// fixed-length bodies without parsing or spooling the form. Never prompt a
+// client waiting for 100 Continue to start sending, or wait on an open stream.
+func discardRejectedUpload(r *http.Request) {
+	if r.ProtoMajor == 1 && r.ContentLength > 0 && r.Header.Get("Expect") == "" {
+		_, _ = io.Copy(io.Discard, r.Body)
 	}
 }
 
