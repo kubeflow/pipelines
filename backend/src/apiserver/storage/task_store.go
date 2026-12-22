@@ -365,7 +365,39 @@ type taskQueryer interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
+// Read each linked artifact once in the same snapshot as the link query.
+// The subquery deduplicates by ID without comparing JSON columns.
+func linkedArtifactsByID(db taskQueryer, taskIDs []string, d dialect.DBDialect) (map[string]*model.Artifact, error) {
+	q := d.QuoteIdentifier
+	qb := d.QueryBuilder()
+	linkedIDs := qb.Select(q("ArtifactID")).From(q("artifact_tasks")).
+		Where(sq.Eq{q("TaskID"): taskIDs}).PlaceholderFormat(sq.Question)
+	query, args, err := qb.Select(dialect.QuoteAll(q, artifactColumns)...).
+		From(q(artifactTableName)).
+		Where(sq.Expr(q("UUID")+" IN (?)", linkedIDs)).
+		ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	byID := make(map[string]*model.Artifact)
+	for rows.Next() {
+		artifact, err := scanArtifactRow(rows)
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to scan linked artifact")
+		}
+		byID[artifact.UUID] = artifact
+	}
+	return byID, rows.Err()
+}
+
 // hydrateArtifactsForTasks replaces transient artifact slices in one batch.
+// Links share read-only artifact values within this snapshot.
 func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
 	q := d.QuoteIdentifier
 	qb := d.QueryBuilder()
@@ -390,7 +422,12 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		return nil
 	}
 
-	// Query artifact links for these tasks
+	artifactsByID, err := linkedArtifactsByID(db, taskIDs, d)
+	if err != nil || len(artifactsByID) == 0 {
+		return err
+	}
+
+	// Select the stored UUID so lookups use its canonical spelling on case-insensitive databases.
 	sqlStr, args, err := qb.
 		Select(
 			q("artifact_tasks")+"."+q("TaskID"),
@@ -399,15 +436,6 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 			q("artifact_tasks")+"."+q("ArtifactKey"),
 			q("artifact_tasks")+"."+q("Iteration"),
 			q("artifacts")+"."+q("UUID"),
-			q("artifacts")+"."+q("Namespace"),
-			q("artifacts")+"."+q("Type"),
-			q("artifacts")+"."+q("URI"),
-			q("artifacts")+"."+q("Name"),
-			q("artifacts")+"."+q("Description"),
-			q("artifacts")+"."+q("CreatedAtInSec"),
-			q("artifacts")+"."+q("LastUpdateInSec"),
-			q("artifacts")+"."+q("Metadata"),
-			q("artifacts")+"."+q("NumberValue"),
 		).
 		From(q("artifact_tasks")).
 		Join(q("artifacts")+" ON "+q("artifact_tasks")+"."+q("ArtifactID")+" = "+q("artifacts")+"."+q("UUID")).
@@ -436,46 +464,15 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		var producer sql.NullString
 		var key string
 		var iteration int64
-		var artUUID, artNamespace, artName string
-		var artDescription sql.NullString
-		var artType sql.NullInt32
-		var createdAt, updatedAt sql.NullInt64
-		var metadata, artURI sql.NullString
-		var numberValue sql.NullFloat64
-
-		if err := rows.Scan(&taskID, &linkType, &producer, &key, &iteration,
-			&artUUID, &artNamespace, &artType, &artURI, &artName, &artDescription, &createdAt, &updatedAt, &metadata, &numberValue); err != nil {
+		var artifactID string
+		if err := rows.Scan(&taskID, &linkType, &producer, &key, &iteration, &artifactID); err != nil {
 			return err
 		}
 
 		task := taskByID[taskID]
-		if task == nil {
+		artifact := artifactsByID[artifactID]
+		if task == nil || artifact == nil {
 			continue
-		}
-
-		var metaMap model.JSONData
-		if metadata.Valid {
-			if err := json.Unmarshal([]byte(metadata.String), &metaMap); err != nil {
-				return err
-			}
-		}
-		mArtifact := &model.Artifact{
-			UUID:            artUUID,
-			Namespace:       artNamespace,
-			Type:            model.ArtifactType(artType.Int32),
-			Name:            artName,
-			CreatedAtInSec:  createdAt.Int64,
-			LastUpdateInSec: updatedAt.Int64,
-			Metadata:        metaMap,
-		}
-		if artURI.Valid {
-			mArtifact.URI = &artURI.String
-		}
-		if artDescription.Valid {
-			mArtifact.Description = artDescription.String
-		}
-		if numberValue.Valid {
-			mArtifact.NumberValue = &numberValue.Float64
 		}
 
 		// Parse producer JSON to IOProducer using protobuf-aware decoding
@@ -514,7 +511,7 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		}
 
 		h := model.TaskArtifactHydrated{
-			Value:    mArtifact,
+			Value:    artifact,
 			Producer: producerProto,
 			Key:      key,
 			Type:     apiv2.IOType(linkType.Int32),

@@ -193,3 +193,28 @@ func TestMockAPI_UpdateTask_KeepsOmittedIdentity(t *testing.T) {
 	require.Equal(t, iteration, updated.GetTypeAttributes().GetIterationIndex())
 	require.Equal(t, apiv2.PipelineTask_SUCCEEDED, updated.GetState())
 }
+
+func TestMockAPI_StatusUpdateKeepsParameters(t *testing.T) {
+	api := NewMockAPI()
+	params := func(key string) *apiv2.PipelineTask_InputOutputs {
+		return &apiv2.PipelineTask_InputOutputs{
+			Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{{ParameterKey: key}},
+		}
+	}
+	created, err := api.CreateTask(t.Context(), &apiv2.CreateTaskRequest{
+		RunId: "run",
+		Task:  &apiv2.PipelineTask{RunId: "run", Inputs: params("source"), Outputs: params("collected")},
+	})
+	require.NoError(t, err)
+	_, err = api.UpdateTask(t.Context(), &apiv2.UpdateTaskRequest{
+		RunId: "run", TaskId: created.GetTaskId(), Task: &apiv2.PipelineTask{State: apiv2.PipelineTask_SUCCEEDED},
+	})
+	require.NoError(t, err)
+	stored, err := api.GetTask(t.Context(), &apiv2.GetTaskRequest{RunId: "run", TaskId: created.GetTaskId()})
+	require.NoError(t, err)
+	require.Equal(t, apiv2.PipelineTask_SUCCEEDED, stored.GetState())
+	require.Len(t, stored.GetInputs().GetParameters(), 1)
+	require.Equal(t, "source", stored.GetInputs().GetParameters()[0].GetParameterKey())
+	require.Len(t, stored.GetOutputs().GetParameters(), 1)
+	require.Equal(t, "collected", stored.GetOutputs().GetParameters()[0].GetParameterKey())
+}

@@ -17,12 +17,14 @@ package kfpapi
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	gc "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -103,19 +105,70 @@ func (k *clientAdapter) ListRuns(ctx context.Context, req *gc.ListRunsRequest) (
 	})
 }
 
+// Preserve fields from newer API versions on the read-only copies below.
+func withUnknownFields[T proto.Message](original, filtered T) T {
+	if unknown := original.ProtoReflect().GetUnknown(); len(unknown) > 0 {
+		filtered.ProtoReflect().SetUnknown(unknown)
+	}
+	return filtered
+}
+
+// Task artifacts are output-only. The runtime links artifacts separately,
+// then often reuses a task from a FULL read for a cache or parameter update.
+// Keep that snapshot intact and avoid cloning its entire artifact graph.
+func taskForWrite(task *gc.PipelineTask) *gc.PipelineTask {
+	if len(task.GetInputs().GetArtifacts()) == 0 && len(task.GetOutputs().GetArtifacts()) == 0 {
+		return task
+	}
+	parameters := func(io *gc.PipelineTask_InputOutputs) *gc.PipelineTask_InputOutputs {
+		if len(io.GetArtifacts()) == 0 {
+			return io
+		}
+		return withUnknownFields(io, &gc.PipelineTask_InputOutputs{Parameters: io.GetParameters()})
+	}
+	return withUnknownFields(task, &gc.PipelineTask{
+		Name: task.Name, DisplayName: task.DisplayName, TaskId: task.TaskId, RunId: task.RunId,
+		Pods: task.Pods, CacheFingerprint: task.CacheFingerprint, CachedTaskId: task.CachedTaskId,
+		CreateTime: task.CreateTime, EndTime: task.EndTime, State: task.State,
+		StatusMetadata: task.StatusMetadata, StateHistory: task.StateHistory,
+		Type: task.Type, TypeAttributes: task.TypeAttributes, ScopePath: task.ScopePath,
+		ParentTaskId: task.ParentTaskId, ChildTasks: task.ChildTasks,
+		LifecycleMessage: task.LifecycleMessage, LifecycleCategory: task.LifecycleCategory,
+		Inputs: parameters(task.Inputs), Outputs: parameters(task.Outputs),
+	})
+}
+
 func (k *clientAdapter) CreateTask(ctx context.Context, req *gc.CreateTaskRequest) (*gc.PipelineTask, error) {
+	if task := taskForWrite(req.GetTask()); task != req.GetTask() {
+		req = withUnknownFields(req, &gc.CreateTaskRequest{RunId: req.GetRunId(), Task: task})
+	}
 	return boundedWrite(ctx, "CreateTask", k.retryPolicy, func(callCtx context.Context) (*gc.PipelineTask, error) {
 		return k.c.Run.CreateTask(callCtx, req)
 	})
 }
 
 func (k *clientAdapter) UpdateTask(ctx context.Context, req *gc.UpdateTaskRequest) (*gc.PipelineTask, error) {
+	if task := taskForWrite(req.GetTask()); task != req.GetTask() {
+		req = withUnknownFields(req, &gc.UpdateTaskRequest{RunId: req.GetRunId(), TaskId: req.GetTaskId(), Task: task})
+	}
 	return boundedWrite(ctx, "UpdateTask", k.retryPolicy, func(callCtx context.Context) (*gc.PipelineTask, error) {
 		return k.c.Run.UpdateTask(callCtx, req)
 	})
 }
 
 func (k *clientAdapter) UpdateTasksBulk(ctx context.Context, req *gc.UpdateTasksBulkRequest) (*gc.UpdateTasksBulkResponse, error) {
+	var tasks map[string]*gc.PipelineTask
+	for id, original := range req.GetTasks() {
+		if task := taskForWrite(original); task != original {
+			if tasks == nil {
+				tasks = maps.Clone(req.GetTasks())
+			}
+			tasks[id] = task
+		}
+	}
+	if tasks != nil {
+		req = withUnknownFields(req, &gc.UpdateTasksBulkRequest{RunId: req.GetRunId(), Tasks: tasks})
+	}
 	return boundedWrite(ctx, "UpdateTasksBulk", k.retryPolicy, func(callCtx context.Context) (*gc.UpdateTasksBulkResponse, error) {
 		return k.c.Run.UpdateTasksBulk(callCtx, req)
 	})
@@ -464,10 +517,12 @@ func evaluateAndUpdateParentStatus(
 	// Update the parent task status
 	parentTask.State = newStatus
 	parentTask.EndTime = timestamppb.New(time.Now())
+	// UpdateTask merges the supplied fields. Echoing the FULL read would
+	// re-send every artifact and could overwrite newer parent metadata.
 	_, err := kfpAPIClient.UpdateTask(ctx, &gc.UpdateTaskRequest{
 		TaskId: parentTask.GetTaskId(),
-		Task:   parentTask,
 		RunId:  parentTask.GetRunId(),
+		Task:   &gc.PipelineTask{State: newStatus, EndTime: parentTask.EndTime},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update parent task %s status to %s: %w", parentTask.GetTaskId(), newStatus, err)

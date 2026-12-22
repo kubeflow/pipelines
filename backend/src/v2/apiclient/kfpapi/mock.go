@@ -271,7 +271,7 @@ func (m *MockAPI) UpdateTask(_ context.Context, req *apiv2.UpdateTaskRequest) (*
 	}
 	task := req.Task
 	task.TaskId = req.TaskId
-	preserveTaskIdentity(m.tasks[req.TaskId], task)
+	preserveOmittedTaskFields(m.tasks[req.TaskId], task)
 	m.tasks[req.TaskId] = task
 	task = m.hydrateTask(task)
 	return task, nil
@@ -287,7 +287,7 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 			return nil, fmt.Errorf("task not found: %s", taskID)
 		}
 		task.TaskId = taskID
-		preserveTaskIdentity(m.tasks[taskID], task)
+		preserveOmittedTaskFields(m.tasks[taskID], task)
 		m.tasks[taskID] = task
 		hydratedTask := m.hydrateTask(task)
 		response.Tasks[taskID] = hydratedTask
@@ -296,9 +296,9 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 	return response, nil
 }
 
-// preserveTaskIdentity keeps identity fields that a partial update omits,
-// matching the API server, which only overwrites non-empty fields.
-func preserveTaskIdentity(existing, update *apiv2.PipelineTask) {
+// preserveOmittedTaskFields keeps task identity and previously propagated
+// parameters when a caller patches just the task status, as the API server does.
+func preserveOmittedTaskFields(existing, update *apiv2.PipelineTask) {
 	if update.GetName() == "" {
 		update.Name = existing.GetName()
 	}
@@ -320,6 +320,12 @@ func preserveTaskIdentity(existing, update *apiv2.PipelineTask) {
 	}
 	if update.TypeAttributes == nil {
 		update.TypeAttributes = proto.CloneOf(existing.GetTypeAttributes())
+	}
+	if update.Inputs == nil {
+		update.Inputs = proto.CloneOf(existing.GetInputs())
+	}
+	if update.Outputs == nil {
+		update.Outputs = proto.CloneOf(existing.GetOutputs())
 	}
 }
 

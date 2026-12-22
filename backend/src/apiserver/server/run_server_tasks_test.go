@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -667,6 +668,61 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 		}
 	}
 
+}
+
+func TestTaskArtifactConversionSharesRepeatedValues(t *testing.T) {
+	artifact := &model.Artifact{UUID: "artifact", Metadata: model.JSONData{"kind": "model"}}
+	task := &model.Task{
+		InputArtifactsHydrated:  []model.TaskArtifactHydrated{{Value: artifact, Key: "input", Type: apiv2.IOType_COMPONENT_INPUT}},
+		OutputArtifactsHydrated: []model.TaskArtifactHydrated{{Value: artifact, Key: "output", Type: apiv2.IOType_OUTPUT}},
+	}
+	converted, err := toAPITask(task, nil)
+	require.NoError(t, err)
+	input := converted.GetInputs().GetArtifacts()[0]
+	output := converted.GetOutputs().GetArtifacts()[0]
+	require.Equal(t, "input", input.GetArtifactKey())
+	require.Equal(t, "output", output.GetArtifactKey())
+	require.Same(t, input.GetArtifacts()[0], output.GetArtifacts()[0])
+	wire, err := proto.Marshal(converted)
+	require.NoError(t, err)
+	var received apiv2.PipelineTask
+	require.NoError(t, proto.Unmarshal(wire, &received))
+	require.True(t, proto.Equal(converted, &received))
+	require.NotSame(t, received.GetInputs().GetArtifacts()[0].GetArtifacts()[0], received.GetOutputs().GetArtifacts()[0].GetArtifacts()[0])
+}
+
+// A full run page can repeat an artifact on many links. Count the wire
+// bytes without allocating a buffer for the full response.
+func TestTaskArtifactConversionKeepsAllLinksAcrossRuns(t *testing.T) {
+	shared := &model.Artifact{UUID: "model", URI: proto.String(strings.Repeat("x", 64<<10))}
+	makeRun := func(id string) *model.Run {
+		task := &model.Task{UUID: id + "-task", RunUUID: id}
+		for range 800 {
+			task.OutputArtifactsHydrated = append(task.OutputArtifactsHydrated, model.TaskArtifactHydrated{
+				Key: "models", Type: apiv2.IOType_OUTPUT, Value: shared,
+			})
+		}
+		return &model.Run{
+			UUID: id, PipelineSpec: model.PipelineSpec{PipelineVersionId: "version"},
+			Tasks: []*model.Task{task},
+		}
+	}
+	runs := toAPIRuns([]*model.Run{makeRun("first"), makeRun("second")})
+	require.Len(t, runs, 2)
+	var first *apiv2.Artifact
+	for _, run := range runs {
+		require.Nil(t, run.GetError())
+		require.Len(t, run.GetTasks(), 1)
+		groups := run.GetTasks()[0].GetOutputs().GetArtifacts()
+		require.Len(t, groups, 1)
+		artifacts := groups[0].GetArtifacts()
+		require.Len(t, artifacts, 800)
+		if first == nil {
+			first = artifacts[0]
+		}
+		require.Same(t, first, artifacts[799])
+	}
+	require.Greater(t, proto.Size(&apiv2.ListRunsResponse{Runs: runs}), 100<<20)
 }
 
 func TestTask_RunHydration_GroupsArtifactsByKeyAndIteration(t *testing.T) {
