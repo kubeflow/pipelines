@@ -264,6 +264,25 @@ class OsvScannerWorkflowTest(unittest.TestCase):
         self.assertIn('evidence', evidence['with']['path'])
         self.assertLess(steps.index(evidence), steps.index(upload))
 
+    def test_first_party_json_lanes_preserve_remediation_with_evidence(self):
+        for workflow, job in (
+            ('osv-scanner.yml', 'scan-images'),
+            ('release-qualification.yml', 'images'),
+        ):
+            with self.subTest(workflow=workflow):
+                path = WORKFLOW_PATH.with_name(workflow)
+                steps = yaml.safe_load(path.read_text())['jobs'][job]['steps']
+                runs = [step.get('run', '') for step in steps]
+                plan = 'python -m kfpr.image_remediation evidence'
+                self.assertIn(plan, runs)
+                upload = next(
+                    step
+                    for step in steps
+                    if 'actions/upload-artifact@' in step.get('uses', '')
+                )
+                self.assertLess(runs.index(plan), steps.index(upload))
+                self.assertIn('evidence', upload['with']['path'])
+
     def test_ci_scripts_tests_run_for_osv_workflow_changes(self):
         self.assertIn(
             "      - '.github/workflows/osv-scanner.yml'",

@@ -240,3 +240,31 @@ def findings(
                 }
             )
     return findings
+
+
+def image_updates(report: dict) -> list[dict]:
+    """Group advisory fixes by installed package, preserving OS binary
+    names."""
+    updates = []
+    for path, ecosystem, name, version, item in _packages(report):
+        advisories = {}
+        for advisory in item.get('vulnerabilities', []):
+            versions, _ = _fixed_versions(
+                advisory, name, ecosystem, comparison_only=False
+            )
+            advisories.setdefault(advisory['id'], set()).update(versions)
+        if advisories:
+            updates.append(
+                {
+                    'target': path,
+                    'ecosystem': ecosystem,
+                    'package': name,
+                    'installed_version': version,
+                    'binary': item['package'].get('os_package_name'),
+                    'fixed_versions_by_advisory': {
+                        key: sorted(value)
+                        for key, value in sorted(advisories.items())
+                    },
+                }
+            )
+    return updates
