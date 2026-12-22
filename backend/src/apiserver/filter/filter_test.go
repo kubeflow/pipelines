@@ -1521,8 +1521,16 @@ func TestRepeatedIntegerTokenPreservesLegacyCriteria(t *testing.T) {
 	require.NoError(t, err)
 	var next Filter
 	require.NoError(t, json.Unmarshal(data, &next))
-	require.Equal(t, []any{2.0, 1.0}, next.neq["count"])
+	require.Equal(t, []any{int64(2), int64(1)}, next.neq["count"])
 	restored, err := json.Marshal(&next)
 	require.NoError(t, err)
 	require.JSONEq(t, string(data), string(restored))
+}
+
+func TestTokenPreservesLargeIntegerComparisons(t *testing.T) {
+	var f Filter
+	require.NoError(t, json.Unmarshal([]byte(`{"NEQ":{"count":[9007199254740992,9007199254740993,9007199254740993,1.25]},"IN":{"value":[[9007199254740993,1.25]]}}`), &f))
+	require.Equal(t, []any{int64(9007199254740992), int64(9007199254740993), 1.25}, f.neq["count"])
+	require.Equal(t, []any{int64(9007199254740993), 1.25}, f.in["value"][0])
+	require.Error(t, json.Unmarshal([]byte(`{"GT":{"count":[9223372036854775808]}}`), &f))
 }

@@ -17,6 +17,7 @@
 package filter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -129,7 +130,9 @@ func (f *Filter) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON implements JSON Unmarshaler for Filter.
 func (f *Filter) UnmarshalJSON(b []byte) error {
 	ffm := filterForMarshaling{}
-	err := json.Unmarshal(b, &ffm)
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	err := decoder.Decode(&ffm)
 	if err != nil {
 		return err
 	}
@@ -144,6 +147,16 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 	f.in = ffm.IN
 	f.substring = ffm.SUBSTRING
 	f.caseInsensitiveKeys = ffm.CaseInsensitiveKeys
+
+	// Keep integer precision before deduplication, including adjacent int64s
+	// beyond the exact range of float64.
+	for _, m := range []map[string][]any{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.substring} {
+		for _, values := range m {
+			if err := restoreNumbers(values); err != nil {
+				return err
+			}
+		}
+	}
 
 	// Serialized filters come from client-supplied page tokens.
 	if err := f.normalizeComparisons(); err != nil {
@@ -164,6 +177,9 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 				}
 				return util.NewInvalidInputError("IN requires a list of scalar values")
 			}
+			if err := restoreNumbers(iface); err != nil {
+				return err
+			}
 			strs := make([]string, len(iface))
 			allStrings := true
 			for j, elem := range iface {
@@ -183,6 +199,25 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	return nil
+}
+
+func restoreNumbers(values []any) error {
+	for i, v := range values {
+		n, ok := v.(json.Number)
+		if !ok {
+			continue
+		}
+		var err error
+		if strings.ContainsAny(n.String(), ".eE") {
+			values[i], err = n.Float64()
+		} else {
+			values[i], err = n.Int64()
+		}
+		if err != nil {
+			return util.NewInvalidInputError("filter number out of range")
+		}
+	}
 	return nil
 }
 
@@ -323,6 +358,33 @@ func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 // field names (e.g. "name", "display_name") that should use case-insensitive
 // comparison; it may be nil when no fields need this treatment.
 func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) error {
+	_, err := f.QualifyForPagination(keyMap, prefix, caseInsensitiveAPIFields)
+	return err
+}
+
+// Older readers bind token numbers as float64. Outside this range not
+// every integer is representable, so require an exact-filter reader.
+func needsExactNumbers(values []any) bool {
+	outside := func(n int64) bool { return n > 1<<53 || n < -(1<<53) }
+	for _, value := range values {
+		switch v := value.(type) {
+		case int64:
+			if outside(v) {
+				return true
+			}
+		case []int64:
+			if slices.ContainsFunc(v, outside) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// QualifyForPagination also reports whether a previous server would lose
+// criteria by overwriting aliases or rounding large integers during decoding.
+func (f *Filter) QualifyForPagination(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) (bool, error) {
+	protected := false
 	// Qualify the full wire criteria once, then derive the SQL and Kubernetes
 	// comparisons from them. Two aliases can map to the same column.
 	normalize := f.original != nil
@@ -343,12 +405,14 @@ func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsens
 		for _, key := range slices.Sorted(maps.Keys(values)) {
 			column, ok := keyMap[key]
 			if !ok {
-				return util.NewInvalidInputError("no support for filtering on unrecognized field %q", key)
+				return false, util.NewInvalidInputError("no support for filtering on unrecognized field %q", key)
 			}
+			protected = protected || needsExactNumbers(values[key])
 			name := prefix + column
 			if previous, ok := qualified[name]; ok {
 				qualified[name] = append(previous, values[key]...)
 				normalize = true
+				protected = true
 			} else {
 				qualified[name] = values[key]
 			}
@@ -356,9 +420,9 @@ func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsens
 		*field = qualified
 	}
 	if normalize {
-		return f.normalizeComparisons()
+		return protected, f.normalizeComparisons()
 	}
-	return nil
+	return protected, nil
 }
 
 // SetCaseInsensitiveFields rebuilds derived comparison metadata from the server's

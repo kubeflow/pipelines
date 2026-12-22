@@ -1403,3 +1403,47 @@ func TestRejectStructuredCursorForScalarSort(t *testing.T) {
 		require.Error(t, opts.ValidateOrdering(&model.Artifact{}))
 	}
 }
+
+func TestCombinedAliasTokenRestartBoundary(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for _, second := range []string{"a", "b"} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "id", Value: &api.Predicate_StringValue{StringValue: "a"}},
+			{Operation: api.Predicate_NOT_EQUALS, Key: "artifact_id", Value: &api.Predicate_StringValue{StringValue: second}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		// Previous readers return restart-required for any envelope outside kfp1 and kfp2.
+		require.Equal(t, "kfp3:", orderingTokenEnvelopePattern.FindString(encoded))
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
+		again, err := next.NextPageToken(row)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(again, "kfp3:"))
+	}
+}
+
+func TestIntegerCriteriaRoundTrip(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for _, n := range []int64{10, 9007199254740993} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "created_at", Value: &api.Predicate_IntValue{IntValue: 5}},
+			{Operation: api.Predicate_IN, Key: "last_update", Value: &api.Predicate_LongValues_{LongValues: &api.Predicate_LongValues{Values: []int64{n}}}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		require.Equal(t, n > 1<<53, strings.HasPrefix(encoded, "kfp3:"))
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
+	}
+}

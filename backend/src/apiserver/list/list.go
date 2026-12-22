@@ -18,6 +18,7 @@
 package list
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -37,6 +38,7 @@ import (
 const (
 	nullOrderingVersion        uint = 1 // 2.18 NULL-last ordering
 	storedValueOrderingVersion uint = 2 // requires raw database cursor values
+	exactFilterVersion         uint = 3 // older readers overwrite aliases or round int64 filters
 )
 
 func orderingTokenPrefix(version uint) string { return fmt.Sprintf("kfp%d:", version) }
@@ -50,7 +52,7 @@ var orderingTokenEnvelopePattern = regexp.MustCompile(`^kfp[0-9]+:`)
 // page of results), with the two values pointing to the first record in the
 // next set of results.
 type token struct {
-	// OrderingVersion identifies NULL-last cursor semantics; it is not an authorization claim.
+	// OrderingVersion identifies cursor and filter semantics; it is not an authorization claim.
 	OrderingVersion uint `json:",omitempty"`
 	// SortByFieldName is the user-facing field name used for pagination state
 	// and GetFieldValue lookups. SQL identifiers are validated separately.
@@ -136,7 +138,7 @@ func (t *token) unmarshal(pageToken string) error {
 	}
 	envelope := orderingTokenEnvelopePattern.FindString(pageToken)
 	if envelope != "" {
-		if envelope != orderingTokenPrefix(nullOrderingVersion) && envelope != orderingTokenPrefix(storedValueOrderingVersion) {
+		if envelope != orderingTokenPrefix(nullOrderingVersion) && envelope != orderingTokenPrefix(storedValueOrderingVersion) && envelope != orderingTokenPrefix(exactFilterVersion) {
 			return util.NewPaginationRestartRequiredError()
 		}
 		pageToken = strings.TrimPrefix(pageToken, envelope)
@@ -235,12 +237,29 @@ func EmptyOptions() *Options {
 	}
 }
 
-// Matches returns trues if the sorting and filtering criteria in o matches that
+// Matches returns true if the sorting and filtering criteria in o matches that
 // of the one supplied in opts.
 func (o *Options) Matches(opts *Options) bool {
 	return o.SortByFieldName == opts.SortByFieldName && o.SortByFieldPrefix == opts.SortByFieldPrefix &&
 		o.IsDesc == opts.IsDesc &&
-		reflect.DeepEqual(o.Filter, opts.Filter)
+		sameFilter(o.Filter, opts.Filter)
+}
+
+// Integer width and concrete slice types are absent from the JSON token.
+// Compare the wire criteria if the request uses different Go representations.
+func sameFilter(a, b *filter.Filter) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	left, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	right, err := json.Marshal(b)
+	return err == nil && bytes.Equal(left, right)
 }
 
 // NewOptionsFromToken creates a new Options struct from the passed in token
@@ -266,7 +285,10 @@ func NewOptionsFromToken(nextPageToken string, pageSize int) (*Options, error) {
 // An ordinary cursor value cannot prove that the remaining result set contains no NULLs.
 func (o *Options) ValidateOrdering(listable Listable) error {
 	required := o.minimumOrderingVersion(listable)
-	if o.OrderingVersion > storedValueOrderingVersion || o.OrderingVersion < required {
+	if o.OrderingVersion == exactFilterVersion && !o.orderingVersionRequired {
+		return util.NewPaginationRestartRequiredError()
+	}
+	if o.OrderingVersion > exactFilterVersion || o.OrderingVersion < required {
 		return util.NewPaginationRestartRequiredError()
 	}
 	switch o.SortByFieldValue.(type) {
@@ -281,7 +303,7 @@ func (o *Options) ValidateOrdering(listable Listable) error {
 			return err
 		}
 	}
-	o.orderingVersionRequired = required > 0
+	o.orderingVersionRequired = required > 0 || o.OrderingVersion == exactFilterVersion
 	return nil
 }
 
@@ -397,13 +419,17 @@ func NewOptions(listable Listable, pageSize int, sortBy string, filter *filter.F
 
 	// Filtering.
 	if filter != nil {
-		if err := filter.ReplaceKeys(listable.APIToModelFieldMap(), listable.GetModelName(), listable.CaseInsensitiveFields()); err != nil {
+		protected, err := filter.QualifyForPagination(listable.APIToModelFieldMap(), listable.GetModelName(), listable.CaseInsensitiveFields())
+		if err != nil {
 			return nil, err
+		}
+		if protected {
+			token.OrderingVersion = exactFilterVersion
 		}
 		token.Filter = filter
 	}
 	opts := &Options{PageSize: pageSize, token: token}
-	required := opts.minimumOrderingVersion(listable)
+	required := max(token.OrderingVersion, opts.minimumOrderingVersion(listable))
 	opts.orderingVersionRequired = required > 0
 	opts.OrderingVersion = max(nullOrderingVersion, required)
 	return opts, nil
