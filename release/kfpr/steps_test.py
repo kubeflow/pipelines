@@ -546,7 +546,20 @@ class ReleaseLayoutTest(QualifiedPublicationTest):
                 self.runner.run.reset_mock()
                 with self.assertRaisesRegex(RuntimeError, 'packaging layout'):
                     handler(self.context)
-                self.runner.run.assert_not_called()
+                if handler is steps.step_create_sdk_release:
+                    self.runner.run.assert_called_once_with(
+                        [
+                            'gh',
+                            'release',
+                            'view',
+                            self.context.metadata.sdk_tag,
+                            '--repo',
+                            steps.REPO,
+                        ],
+                        check=False,
+                    )
+                else:
+                    self.runner.run.assert_not_called()
 
     def test_resume_runs_the_matching_sdk_release_flow(self) -> None:
         """Use current handlers for legacy and unified release checkpoints."""
