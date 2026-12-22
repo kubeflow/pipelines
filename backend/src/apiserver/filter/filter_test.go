@@ -16,6 +16,7 @@ package filter
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	v2beta1crd "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -712,6 +714,51 @@ func TestUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestLargeFilterRoundTrip(t *testing.T) {
+	// Keep distinct IN values on both the first and subsequent pages.
+	values := make([]string, 6000)
+	for i := range values {
+		values[i] = strconv.Itoa(i)
+	}
+	input := &apiv2.Filter{Predicates: []*apiv2.Predicate{{
+		Key: "name", Operation: apiv2.Predicate_IN,
+		Value: &apiv2.Predicate_StringValues_{StringValues: &apiv2.Predicate_StringValues{Values: values}},
+	}}}
+	f, err := New(input)
+	require.NoError(t, err)
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	for _, match := range []*Filter{f, &next} {
+		_, args, err := match.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, len(values))
+		require.Equal(t, "5999", args[len(args)-1])
+	}
+}
+
+func TestRepeatedFilterComparisons(t *testing.T) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i % 3)},
+		})
+	}
+	f, err := New(input)
+	require.NoError(t, err)
+	// A page token from an older server may still contain all the repetitions.
+	var next Filter
+	require.NoError(t, json.Unmarshal([]byte(`{"NEQ":{"name":[`+strings.Repeat(`"0","1","2",`, 1999)+`"0","1","2"]}}`), &next))
+	for _, match := range []*Filter{f, &next} {
+		_, args, err := match.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, 3)
+		require.Equal(t, []any{"0", "1", "2"}, args)
+	}
+}
+
 func TestINFilterPageTokenRoundTrip(t *testing.T) {
 	// Simulate what happens when a Filter with IN string values is serialized
 	// into a page token and then deserialized back. json.Unmarshal decodes
@@ -1373,5 +1420,48 @@ func TestSetCaseInsensitiveFields_ClearsStaleMetadata(t *testing.T) {
 			assert.Equal(t, []interface{}{"ExactID"}, args)
 			assert.Empty(t, f.caseInsensitiveKeys)
 		})
+	}
+}
+
+func TestDistinctFilterComparisons(t *testing.T) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i)},
+		})
+	}
+	f, err := New(input)
+	require.NoError(t, err)
+	calls := 0
+	_, args, err := f.AddToSelect(squirrel.Select("UUID"), func(key string) string {
+		calls++
+		return testQuote(key)
+	}).ToSql()
+	require.NoError(t, err)
+	require.Len(t, args, len(input.Predicates))
+	for i, arg := range args {
+		require.Equal(t, strconv.Itoa(i), arg)
+	}
+	require.Equal(t, 1, calls)
+}
+
+func BenchmarkRepeatedFilterComparisons(b *testing.B) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i % 3)},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		f, err := New(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, _, err := f.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

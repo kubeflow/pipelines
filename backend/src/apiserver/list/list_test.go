@@ -1326,3 +1326,44 @@ func TestNextPageToken_TagFilters(t *testing.T) {
 		assert.Empty(t, got.TagFilters)
 	}
 }
+
+func TestPageTokenFilterValues(t *testing.T) {
+	tags := map[string]string{}
+	for i := range model.MaxTagsPerEntity + 1 {
+		tags[fmt.Sprintf("key%d", i)] = "value"
+	}
+	encoded, err := json.Marshal(tags)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		criteria string
+		valid    bool
+	}{
+		{"qualified column", `"Filter":{"NEQ":{"pipelines.Name":["a","b"]}}`, true},
+		{"unqualified column", `"Filter":{"EQ":{"Name":["a"]}}`, true},
+		{"multiple qualifiers", `"Filter":{"NEQ":{"extra.pipelines.Name":["a"]}}`, true},
+		{"empty qualifier", `"Filter":{"EQ":{".Name":["a"]}}`, false},
+		{"empty column", `"Filter":{"EQ":{"pipelines.":["a"]}}`, false},
+		{"many values", `"Filter":{"NEQ":{"pipelines.Name":[` + strings.Repeat("0,", 6000) + `0]}}`, true},
+		{"array cursor", `"SortByFieldValue":[` + strings.Repeat("0,", 5000) + `0]`, false},
+		{"object cursor", `"KeyFieldValue":{"nested":true}`, false},
+		{"tag key", `"TagFilters":{"env":"test"}`, true},
+		{"long tag key", fmt.Sprintf(`"TagFilters":{%q:"test"}`, strings.Repeat("x", model.MaxTagKeyLength+1)), true},
+		{"many tags", `"TagFilters":` + string(encoded), true},
+		{"empty list", `"Filter":{"IN":{"Name":[null]}}`, true},
+		{"missing list", `"Filter":{"IN":{"Name":["a"]}}`, false},
+		{"object comparison", `"Filter":{"NEQ":{"Name":[{}]}}`, false},
+		{"mixed nested list", `"Filter":{"IN":{"ID":[[1,{}]]}}`, false},
+		{"nested value", `"Filter":{"IN":{"pipelines.Name":[[["x"]]]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"KeyFieldName":"ID","SortByFieldName":"Name",` + tc.criteria + `}`
+			_, err := NewOptionsFromToken(base64.StdEncoding.EncodeToString([]byte(raw)), 10)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}

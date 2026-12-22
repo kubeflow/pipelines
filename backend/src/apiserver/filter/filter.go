@@ -135,6 +135,11 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 	f.substring = ffm.SUBSTRING
 	f.caseInsensitiveKeys = ffm.CaseInsensitiveKeys
 
+	// Serialized filters come from client-supplied page tokens.
+	if err := f.normalizeComparisons(); err != nil {
+		return err
+	}
+
 	// json.Unmarshal decodes JSON arrays into []interface{}.
 	// These codes normalize them back to []string when possible,
 	// so that AddToSelect always sees []string and applies LOWER() correctly.
@@ -142,15 +147,23 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		for i, v := range vs {
 			iface, ok := v.([]interface{})
 			if !ok {
-				continue
+				if v == nil {
+					// An empty repeated field may be encoded as null.
+					f.in[k][i] = []string{}
+					continue
+				}
+				return util.NewInvalidInputError("IN requires a list of scalar values")
 			}
 			strs := make([]string, len(iface))
 			allStrings := true
 			for j, elem := range iface {
 				s, isStr := elem.(string)
 				if !isStr {
+					if !isScalar(elem) {
+						return util.NewInvalidInputError("filter lists must contain only scalar values")
+					}
 					allStrings = false
-					break
+					continue
 				}
 				strs[j] = s
 			}
@@ -219,7 +232,46 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 	if err := f.parsePredicates(predicates); err != nil {
 		return nil, err
 	}
+	if err := f.normalizeComparisons(); err != nil {
+		return nil, err
+	}
 	return f, nil
+}
+
+// Repeating an AND predicate adds no information. Remove exact duplicates
+// before generating SQL or applying a filter to each Kubernetes object.
+// Preserve order and let the database decide collation and numeric equality.
+func (f *Filter) normalizeComparisons() error {
+	for _, m := range []map[string][]any{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.substring} {
+		for key, values := range m {
+			if len(values) == 1 && isScalar(values[0]) {
+				continue
+			}
+			seen := make(map[any]struct{})
+			unique := values[:0]
+			for _, value := range values {
+				// Tokens can carry JSON types that never occur in the API.
+				if !isScalar(value) {
+					return util.NewInvalidInputError("filter comparisons require scalar values")
+				}
+				if _, found := seen[value]; !found {
+					seen[value] = struct{}{}
+					unique = append(unique, value)
+				}
+			}
+			clear(values[len(unique):])
+			m[key] = unique
+		}
+	}
+	return nil
+}
+
+func isScalar(value any) bool {
+	switch value.(type) {
+	case nil, string, bool, float64, int32, int64:
+		return true
+	}
+	return false
 }
 
 // ValidateKeys checks all filter keys using the provided validator function.
@@ -227,7 +279,10 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 	for _, m := range []map[string][]interface{}{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.in, f.substring} {
 		for k := range m {
-			for _, segment := range strings.Split(k, ".") {
+			for segment := range strings.SplitSeq(k, ".") {
+				if segment == "" {
+					return util.NewInvalidInputError("filter keys must have nonempty identifiers")
+				}
 				if err := validator(segment); err != nil {
 					return fmt.Errorf("invalid filter key %q: %w", k, err)
 				}
@@ -441,56 +496,61 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 	var andExprs []squirrel.Sqlizer
 
 	for k, vs := range f.eq {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			if s, ok := v.(string); ok && f.isCaseInsensitive(k) {
-				col := QualifyIdentifier(quote, k)
 				andExprs = append(andExprs, squirrel.Expr(
 					fmt.Sprintf("LOWER(%s) = LOWER(?)", col), s,
 				))
 			} else {
-				andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.Eq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.neq {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			if s, ok := v.(string); ok && f.isCaseInsensitive(k) {
-				col := QualifyIdentifier(quote, k)
 				andExprs = append(andExprs, squirrel.Expr(
 					fmt.Sprintf("LOWER(%s) <> LOWER(?)", col), s,
 				))
 			} else {
-				andExprs = append(andExprs, squirrel.NotEq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.NotEq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.gt {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.Gt{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.Gt{col: v})
 		}
 	}
 
 	for k, vs := range f.gte {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.GtOrEq{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.GtOrEq{col: v})
 		}
 	}
 
 	for k, vs := range f.lt {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.Lt{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.Lt{col: v})
 		}
 	}
 
 	for k, vs := range f.lte {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.LtOrEq{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.LtOrEq{col: v})
 		}
 	}
 
 	for k, vs := range f.in {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			switch ss := v.(type) {
 			case []string:
@@ -502,7 +562,6 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 					continue
 				}
 				if f.isCaseInsensitive(k) {
-					col := QualifyIdentifier(quote, k)
 					placeholders := make([]string, len(ss))
 					args := make([]interface{}, len(ss))
 					for i, s := range ss {
@@ -514,19 +573,19 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 						args...,
 					))
 				} else {
-					andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): ss})
+					andExprs = append(andExprs, squirrel.Eq{col: ss})
 				}
 			default:
 				// squirrel.Eq renders an empty slice as a match-nothing
 				// predicate ("(1=0)"), so empty int lists are handled here.
-				andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.Eq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.substring {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			col := QualifyIdentifier(quote, k)
 			andExprs = append(andExprs, squirrel.Expr(
 				fmt.Sprintf("LOWER(%s) LIKE LOWER(?)", col),
 				fmt.Sprintf("%%%s%%", v),
