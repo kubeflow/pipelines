@@ -7,6 +7,34 @@ customizations are available for more advanced usage.
 When deploying Kubeflow Pipelines servers, you can pass various environment variables
 to customize the behavior of servers.
 
+## Browser request origin protection
+
+The UI server rejects state-changing browser requests from another origin, including
+another port or subdomain. The check runs before UI handlers and API proxies and
+requires no token or request-body changes. Normal same-origin UI use and SDK clients
+using cookie or bearer authentication continue to work. Native API clients that do
+not send `Origin`, `Referer`, or `Sec-Fetch-Site` headers remain supported, including
+multipart pipeline uploads. Custom browser integrations must use the same origin;
+adding an Authorization header does not exempt a browser request.
+
+By default the expected origin uses the request Host and direct HTTP/TLS connection.
+For custom reverse proxies, set `UI_PUBLIC_ORIGIN` to the exact externally visible
+origin, for example `https://pipelines.example.com` (no path, query, or fragment).
+This also supports proxies that rewrite Host. Invalid configuration fails startup.
+
+Alternatively, a proxy that preserves Host and **overwrites** `X-Forwarded-Proto`
+with the external `http` or `https` scheme can set `UI_TRUST_PROXY_PROTO=true`.
+Only enable this behind a trusted gateway that sanitizes that header; otherwise use
+`UI_PUBLIC_ORIGIN`. The shipped multi-user overlay enables this for the Istio
+gateway. Forwarded host headers are never used. An explicit public origin takes
+precedence over proxy headers. This setting does not enable Express's general proxy
+trust behavior.
+
+Custom deployments exposing a cookie-authenticated API server directly must apply
+equivalent origin protection at that ingress: the UI guard only covers requests
+that pass through the UI server. Safe `GET`, `HEAD`, and `OPTIONS` requests are
+unchanged. A rejected mutation returns HTTP 403 with a same-origin guidance message.
+
 ## Run retention and index preparation
 
 Retention is disabled unless `RUNS_RETENTION_TIME` (archive) or
