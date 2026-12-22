@@ -25,6 +25,7 @@ import {
   buildArtifactUri,
   LauncherArtifactSource,
 } from './artifact-sources.js';
+import { resolveS3ProviderInfo } from './provider-policy.js';
 
 const LAUNCHER_CONFIG_MAP = 'kfp-launcher';
 const DEFAULT_PIPELINE_ROOT = 'minio://mlpipeline/v2/artifacts';
@@ -171,6 +172,7 @@ interface ProviderConfig {
   default?: ProviderEntry;
   overrides?: ProviderEntry[];
   Overrides?: ProviderEntry[];
+  allowUnmanagedProviderQueries?: boolean;
 }
 
 interface LauncherProviders {
@@ -263,13 +265,38 @@ export async function getLauncherProviderInfo(
   const effectiveQuery = underPipelineRoot
     ? getUriQuery(defaultPipelineRoot)
     : storageCoordinates.artifactUriQuery;
+  if (provider === 's3' || provider === 'minio') {
+    const queryProviderInfo = effectiveQuery
+      ? buildQuerySessionInfo(provider, effectiveQuery)
+      : null;
+    const decision = resolveS3ProviderInfo(
+      // @ts-ignore - The launcher and policy engines share the same ConfigMap shape.
+      providers,
+      provider,
+      storageCoordinates.bucket,
+      storageCoordinates.key,
+      // @ts-ignore
+      queryProviderInfo,
+      underPipelineRoot,
+    );
+    if (!decision.allowed) {
+      throw new LauncherConfigValidationError(decision.rejectionReason!);
+    }
+
+    if (!hasAuthoritativeProviderSettings(config)) {
+      if (decision.effectiveProviderInfo) {
+        return JSON.stringify(decision.effectiveProviderInfo);
+      }
+      return config
+        ? JSON.stringify({ Provider: provider, Params: { fromEnv: 'true' } })
+        : undefined;
+    }
+  }
+
   // GCS provider credential policy is authoritative whenever it exists. Unlike the S3 runtime,
   // the GCS runtime does not let an artifact URI query replace configured namespace credentials.
-  const gcsProviderIsAuthoritative =
-    provider === 'gs' &&
-    !!config &&
-    (config.default != null || config.Overrides != null || config.overrides != null);
-  if (effectiveQuery && !gcsProviderIsAuthoritative) {
+  const gcsProviderIsAuthoritative = provider === 'gs' && hasAuthoritativeProviderSettings(config);
+  if (effectiveQuery && !gcsProviderIsAuthoritative && provider === 'gs') {
     return JSON.stringify(buildQuerySessionInfo(provider, effectiveQuery));
   }
   if (!config) {
@@ -369,9 +396,23 @@ function parseLauncherProviders(parsed: Record<string, unknown>): LauncherProvid
   return providers;
 }
 
+function hasAuthoritativeProviderSettings(config: ProviderConfig | undefined): boolean {
+  return (
+    !!config && (config.default != null || config.Overrides != null || config.overrides != null)
+  );
+}
+
 function parseProviderConfig(config: Record<string, unknown>, path: string): ProviderConfig {
-  const normalized = normalizeRecognizedKeys(config, ['default', 'overrides'], path);
+  const normalized = normalizeRecognizedKeys(
+    config,
+    ['default', 'overrides', 'allowUnmanagedProviderQueries'],
+    path,
+  );
+  validateOptionalProviderField(normalized, 'allowUnmanagedProviderQueries', 'boolean', path);
   const result: ProviderConfig = {};
+  if (normalized.allowUnmanagedProviderQueries !== undefined) {
+    result.allowUnmanagedProviderQueries = normalized.allowUnmanagedProviderQueries as boolean;
+  }
   if (normalized.default !== undefined && normalized.default !== null) {
     if (!isRecord(normalized.default)) {
       throwInvalidProviderShape(`${path}.default`, 'a YAML object');
