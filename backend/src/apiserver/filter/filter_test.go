@@ -1465,3 +1465,27 @@ func BenchmarkRepeatedFilterComparisons(b *testing.B) {
 		}
 	}
 }
+
+func TestRepeatedFilterTokenPreservesLegacyCriteria(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "name", value: "a"},
+		{operation: "NOT_EQUALS", key: "name", value: "b"},
+		{operation: "NOT_EQUALS", key: "name", value: "a"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.ReplaceKeys(map[string]string{"name": "Name"}, "pipelines", map[string]struct{}{"name": {}}))
+	for range 2 {
+		data, err := json.Marshal(f)
+		require.NoError(t, err)
+		var legacy filterForMarshaling
+		require.NoError(t, json.Unmarshal(data, &legacy))
+		require.Equal(t, []any{"a", "b", "a"}, legacy.NEQ["pipelines.Name"])
+		var next Filter
+		require.NoError(t, json.Unmarshal(data, &next))
+		require.Equal(t, f, &next)
+		_, args, err := next.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, 2)
+		f = &next
+	}
+}

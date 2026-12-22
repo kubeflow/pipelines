@@ -19,7 +19,9 @@ package filter
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/squirrel"
@@ -41,6 +43,10 @@ type Predicate struct {
 // Filter represents a filter that can be applied when querying an arbitrary API
 // resource.
 type Filter struct {
+	// Previous servers compare token predicates with the original request by
+	// structural equality. Keep their wire representation only when it differs.
+	original *Filter
+
 	eq  map[string][]interface{}
 	neq map[string][]interface{}
 	gt  map[string][]interface{}
@@ -104,6 +110,9 @@ type filterForMarshaling struct {
 
 // MarshalJSON implements JSON Marshaler for Filter.
 func (f *Filter) MarshalJSON() ([]byte, error) {
+	if f.original != nil {
+		return f.original.MarshalJSON()
+	}
 	return json.Marshal(&filterForMarshaling{
 		EQ:                  f.eq,
 		NEQ:                 f.neq,
@@ -125,6 +134,7 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
+	f.original = nil
 	f.eq = ffm.EQ
 	f.neq = ffm.NEQ
 	f.gt = ffm.GT
@@ -248,19 +258,35 @@ func (f *Filter) normalizeComparisons() error {
 				continue
 			}
 			seen := make(map[any]struct{})
-			unique := values[:0]
-			for _, value := range values {
+			var unique []any
+			for i, value := range values {
 				// Tokens can carry JSON types that never occur in the API.
 				if !isScalar(value) {
 					return util.NewInvalidInputError("filter comparisons require scalar values")
 				}
-				if _, found := seen[value]; !found {
-					seen[value] = struct{}{}
+				if _, found := seen[value]; found {
+					if unique == nil {
+						unique = slices.Clone(values[:i])
+					}
+					continue
+				}
+				seen[value] = struct{}{}
+				if unique != nil {
 					unique = append(unique, value)
 				}
 			}
-			clear(values[len(unique):])
-			m[key] = unique
+			if unique != nil {
+				if f.original == nil {
+					f.original = &Filter{
+						eq: maps.Clone(f.eq), neq: maps.Clone(f.neq),
+						gt: maps.Clone(f.gt), gte: maps.Clone(f.gte),
+						lt: maps.Clone(f.lt), lte: maps.Clone(f.lte),
+						substring: maps.Clone(f.substring), in: maps.Clone(f.in),
+						caseInsensitiveKeys: f.caseInsensitiveKeys,
+					}
+				}
+				m[key] = unique
+			}
 		}
 	}
 	return nil
@@ -297,6 +323,11 @@ func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 // field names (e.g. "name", "display_name") that should use case-insensitive
 // comparison; it may be nil when no fields need this treatment.
 func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) error {
+	if f.original != nil {
+		if err := f.original.ReplaceKeys(keyMap, prefix, caseInsensitiveAPIFields); err != nil {
+			return err
+		}
+	}
 	f.SetCaseInsensitiveFields(keyMap, prefix, caseInsensitiveAPIFields)
 	if prefix != "" {
 		prefix = prefix + "."
@@ -346,6 +377,9 @@ func (f *Filter) SetCaseInsensitiveFields(keyMap map[string]string, prefix strin
 				f.caseInsensitiveKeys[prefix+colName] = struct{}{}
 			}
 		}
+	}
+	if f.original != nil {
+		f.original.caseInsensitiveKeys = f.caseInsensitiveKeys
 	}
 }
 

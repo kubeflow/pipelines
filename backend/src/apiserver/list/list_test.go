@@ -1225,9 +1225,12 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 				}
 				require.NotNil(t, value, "%s.GetFieldValue(%q) returns nil, so sorting by %q cannot build a page token", modelName, modelField, apiField)
 
-				// Include JSON fields. The server can issue object and array
-				// values for artifact metadata, producers and task details.
 				opts, err := NewOptions(listable, 1, apiField, nil)
+				switch value.(type) {
+				case model.JSONData, model.JSONSlice:
+					require.ErrorContains(t, err, "cannot sort by JSON")
+					return
+				}
 				require.NoError(t, err)
 				pageToken, err := opts.NextPageToken(listable)
 				require.NoError(t, err)
@@ -1361,5 +1364,42 @@ func TestPageTokenFilterValues(t *testing.T) {
 				require.Error(t, err)
 			}
 		})
+	}
+}
+
+func TestRejectJSONSortBeforePagination(t *testing.T) {
+	for _, tc := range []struct {
+		row        Listable
+		api, field string
+	}{
+		{&model.Artifact{}, "metadata", "Metadata"},
+		{&model.ArtifactTask{}, "producer", "Producer"},
+		{&model.Task{}, "inputs", "InputParameters"},
+		{&model.Task{}, "pods", "pods"},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			_, err := NewOptions(tc.row, 1, tc.api+" desc", nil)
+			require.ErrorContains(t, err, "cannot sort by JSON")
+			// Older servers could issue a token even if the lookahead value was NULL.
+			old := &token{
+				KeyFieldName: "UUID", KeyFieldValue: "next",
+				SortByFieldName: tc.field, SortBySQLColumn: tc.field,
+				SortByFieldIsNull: true, OrderingVersion: storedValueOrderingVersion,
+			}
+			raw, err := old.marshal()
+			require.NoError(t, err)
+			opts, err := NewOptionsFromToken(raw, 1)
+			require.NoError(t, err)
+			require.ErrorContains(t, opts.ValidateOrdering(tc.row), "cannot sort by JSON")
+		})
+	}
+}
+
+func TestRejectStructuredCursorForScalarSort(t *testing.T) {
+	for _, value := range []any{[]any{"value"}, map[string]any{"key": "value"}} {
+		opts, err := NewOptions(&model.Artifact{}, 1, "", nil)
+		require.NoError(t, err)
+		opts.SortByFieldValue = value
+		require.Error(t, opts.ValidateOrdering(&model.Artifact{}))
 	}
 }

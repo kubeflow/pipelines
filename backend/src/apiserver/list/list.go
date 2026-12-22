@@ -269,6 +269,18 @@ func (o *Options) ValidateOrdering(listable Listable) error {
 	if o.OrderingVersion > storedValueOrderingVersion || o.OrderingVersion < required {
 		return util.NewPaginationRestartRequiredError()
 	}
+	switch o.SortByFieldValue.(type) {
+	case map[string]any, []any:
+		return util.NewInvalidInputError("cannot sort by JSON cursor")
+	}
+	if err := validateSortField(listable, o.SortByFieldName); err != nil {
+		return err
+	}
+	if o.SortBySQLColumn != o.SortByFieldName {
+		if err := validateSortField(listable, o.SortBySQLColumn); err != nil {
+			return err
+		}
+	}
 	o.orderingVersionRequired = required > 0
 	return nil
 }
@@ -311,6 +323,23 @@ func (o *Options) minimumOrderingVersion(listable Listable) uint {
 	return 0
 }
 
+// JSON columns do not have a portable scalar comparison for the keyset
+// predicate. Reject them before the first query and on legacy continuations.
+func validateSortField(listable Listable, field string) error {
+	switch listable.GetFieldValue(field).(type) {
+	case model.JSONData, model.JSONSlice:
+		return util.NewInvalidInputError("cannot sort by JSON field %q", field)
+	}
+	// Task pods are JSON too, but have no GetFieldValue accessor.
+	switch listable.(type) {
+	case *model.Task, model.Task:
+		if field == "pods" {
+			return util.NewInvalidInputError("cannot sort by JSON field %q", field)
+		}
+	}
+	return nil
+}
+
 // NewOptions creates a new Options struct for the given listable. It uses
 // sorting and filtering criteria parsed from sortBy and filterProto
 // respectively.
@@ -343,6 +372,9 @@ func NewOptions(listable Listable, pageSize int, sortBy string, filter *filter.F
 		} else {
 			return nil, util.NewInvalidInputError("Invalid sorting field: %q on listable type %s", queryList[0], reflect.ValueOf(listable).Elem().Type().Name())
 		}
+	}
+	if err := validateSortField(listable, token.SortByFieldName); err != nil {
+		return nil, err
 	}
 	token.SortByFieldPrefix = listable.GetSortByFieldPrefix(token.SortByFieldName)
 	token.KeyFieldPrefix = listable.GetKeyFieldPrefix()
