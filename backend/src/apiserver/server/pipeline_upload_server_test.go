@@ -96,28 +96,38 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						endpoint = "/apis/" + apiVersion + "/pipelines/upload_version?name=test-version&pipelineid=" + DefaultFakeUUID
 						handler = server.UploadPipelineVersion
 					}
-					request := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(buffer.Bytes()))
+					body := bytes.NewReader(buffer.Bytes())
+					request := httptest.NewRequest(http.MethodPost, endpoint, body)
 					request.Header.Set("Content-Type", writer.FormDataContentType())
 					request.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 					response := httptest.NewRecorder()
 					handler(response, request)
 					if tc.multiUser && !tc.allowed {
 						assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+						// A denied caller is rejected before the request body is read.
+						assert.Equal(t, buffer.Len(), body.Len())
 						var responseError struct {
 							ErrorMessage string `json:"error_message"`
 						}
 						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &responseError))
 						assert.Contains(t, responseError.ErrorMessage, "permission to create pipelines.pipelines.kubeflow.org")
-						if tc.namespace == "" || tc.namespace == model.NoNamespace {
+						switch {
+						case versionUpload:
+							assert.Contains(t, responseError.ErrorMessage, "parent pipeline's namespace")
+							assert.NotContains(t, responseError.ErrorMessage, "tenant-ns")
+							assert.NotContains(t, responseError.ErrorMessage, "kfp-system-test")
+						case tc.namespace == "" || tc.namespace == model.NoNamespace:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "kfp-system-test"`)
 							assert.Contains(t, responseError.ErrorMessage, "specify your user namespace")
-						} else {
+						default:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "tenant-ns"`)
 							assert.Contains(t, responseError.ErrorMessage, "For a new pipeline, check the upload namespace")
 							assert.Contains(t, responseError.ErrorMessage, "Ask your administrator for permission in the applicable namespace")
 							assert.NotContains(t, responseError.ErrorMessage, "Check the upload namespace or")
 						}
-						assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						if !versionUpload {
+							assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						}
 						assert.NotContains(t, response.Body.String(), "tenant@example.com")
 						assert.NotContains(t, response.Body.String(), "ResourceAttributes")
 					} else {
@@ -143,7 +153,12 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						expectedNamespace = "kfp-system-test"
 					}
 					require.Len(t, review.requests, 1)
+					var expectedName string
+					if versionUpload {
+						expectedName = "existing-pipeline"
+					}
 					assert.Equal(t, authorizationv1.ResourceAttributes{
+						Name:      expectedName,
 						Namespace: expectedNamespace, Verb: common.RbacResourceVerbCreate,
 						Group: common.RbacPipelinesGroup, Version: common.RbacPipelinesVersion,
 						Resource: common.RbacResourceTypePipelines,
@@ -1162,7 +1177,7 @@ func TestCanUploadVersionedPipeline_PropagatesRequestContext(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/apis/v2beta1/pipelines/upload?namespace=tenant-ns", nil).WithContext(ctx)
 	req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 
-	err := server.canUploadVersionedPipeline(req, "", &authorizationv1.ResourceAttributes{
+	err := server.canUploadVersionedPipeline(req, &authorizationv1.ResourceAttributes{
 		Namespace: "tenant-ns",
 		Verb:      common.RbacResourceVerbCreate,
 	})

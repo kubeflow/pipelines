@@ -24,10 +24,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"golang.org/x/net/idna"
 )
 
 // Default allowed domains for pipeline URLs
@@ -136,7 +138,7 @@ func ValidatePipelineURL(urlStr string) error {
 
 	parsed, err := url.ParseRequestURI(urlStr)
 	if err != nil {
-		return util.NewInvalidInputError("invalid URL: %v", err)
+		return util.NewInvalidInputError("invalid URL: specify a valid pipeline URL")
 	}
 
 	// Validate scheme
@@ -156,8 +158,22 @@ func ValidatePipelineURL(urlStr string) error {
 		)
 	}
 
-	// Validate domain against allowlist
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	// Check the same hostname that net/http dials. The transport converts
+	// non-ASCII names using IDNA before it connects.
+	host := parsed.Hostname()
+	if strings.Contains(host, "%") {
+		return util.NewInvalidInputError("Pipeline URL host must not contain an IPv6 zone")
+	}
+	for _, c := range host {
+		if c > unicode.MaxASCII {
+			host, err = idna.Lookup.ToASCII(host)
+			if err != nil {
+				return util.NewInvalidInputError("Invalid pipeline URL host")
+			}
+			break
+		}
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if !isDomainAllowed(host) {
 		return util.NewInvalidInputError("URL domain %q not in allowlist", host)
 	}
