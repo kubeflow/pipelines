@@ -91,20 +91,96 @@ def _secure_credentials_directory(
                         yield None
                         return
                 raise _unsafe_cache('directory is not owned by this user')
-            if stat.S_IMODE(info.st_mode) != 0o700:
-                os.fchmod(fd, 0o700)
+            # The directory also stores context and registry settings. Preserve
+            # existing traversal permissions but reject untrusted writers.
+            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise _unsafe_cache('directory is writable by other users')
             yield fd
         finally:
             os.close(fd)
     else:
-        info = os.lstat(directory)
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or getattr(info, 'st_file_attributes', 0)
-            & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        ):
-            raise _unsafe_cache('directory is a link or not a directory')
+        with _windows_cache_directory(directory) as verified:
+            yield verified
+
+
+def _verify_windows_cache(handle: int, *, directory: bool) -> None:
+    """Check the opened object, including its owner and effective allow
+    entries."""
+    import win32api
+    import win32con
+    import win32file
+    import win32security as security
+
+    attributes = win32file.GetFileInformationByHandle(handle)[0]
+    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise _unsafe_cache('must not be a symbolic link')
+    token = security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+    )
+    try:
+        user = security.GetTokenInformation(token, security.TokenUser)[0]
+    finally:
+        token.Close()
+    descriptor = security.GetSecurityInfo(
+        handle,
+        security.SE_FILE_OBJECT,
+        security.OWNER_SECURITY_INFORMATION
+        | security.DACL_SECURITY_INFORMATION,
+    )
+    if descriptor.GetSecurityDescriptorOwner() != user:
+        raise _unsafe_cache('is not owned by this user')
+    acl = descriptor.GetSecurityDescriptorDacl()
+    if acl is None:
+        raise _unsafe_cache('has unrestricted access')
+    trusted = (
+        user,
+        *(
+            security.ConvertStringSidToSid(sid)
+            for sid in (
+                'S-1-3-4',  # OWNER RIGHTS
+                'S-1-5-18',  # SYSTEM
+                'S-1-5-32-544',  # Administrators
+            )
+        ),
+    )
+    read_and_traverse = (
+        0x1200A9 | win32con.GENERIC_READ | win32con.GENERIC_EXECUTE
+    )
+    for index in range(acl.GetAceCount()):
+        header, mask, *rest = acl.GetAce(index)
+        kind, flags = header
+        if flags & 0x08 or kind == security.ACCESS_DENIED_ACE_TYPE:
+            continue  # INHERIT_ONLY or a denial, neither grants access here.
+        if kind == security.ACCESS_ALLOWED_ACE_TYPE:
+            if rest[-1] in trusted:
+                continue
+            # The directory can contain unrelated shared settings. Permit
+            # listing/traversal but never modifications by other principals.
+            if directory and not mask & ~read_and_traverse:
+                continue
+
+        raise _unsafe_cache('grants access to another principal')
+
+
+@contextmanager
+def _windows_cache_directory(directory: str) -> Generator[str, None, None]:
+    import _winapi
+
+    # Do not share delete access while using paths under this directory.
+    handle = _winapi.CreateFile(
+        directory,
+        _winapi.GENERIC_READ,
+        3,
+        0,
+        _winapi.OPEN_EXISTING,
+        0x02200000,  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        0,
+    )
+    try:
+        _verify_windows_cache(handle, directory=True)
         yield directory
+    finally:
+        _winapi.CloseHandle(handle)
 
 
 def _create_windows_cache(path: str) -> int:
@@ -114,48 +190,31 @@ def _create_windows_cache(path: str) -> int:
     owner full access and protect the DACL from inherited directory
     permissions.
     """
-    import ctypes
     import msvcrt
-    from ctypes import wintypes
 
-    class SecurityAttributes(ctypes.Structure):
-        _fields_ = [
-            ('length', wintypes.DWORD),
-            ('descriptor', wintypes.LPVOID),
-            ('inherit', wintypes.BOOL),
-        ]
+    import pywintypes
+    import win32con
+    import win32file
+    import win32security
 
-    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    descriptor = wintypes.LPVOID()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        'D:P(A;;FA;;;OW)', 1, ctypes.byref(descriptor), None
-    ):
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        attributes = SecurityAttributes(
-            ctypes.sizeof(SecurityAttributes), descriptor, False
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = (
+        win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            'D:P(A;;FA;;;OW)', 1
         )
-        create = kernel.CreateFileW
-        create.restype = wintypes.HANDLE
-        handle = create(
-            path,
-            0x40000000,  # GENERIC_WRITE
-            0,
-            ctypes.byref(attributes),
-            1,  # CREATE_NEW
-            0x80,  # FILE_ATTRIBUTE_NORMAL
-            None,
-        )
-        if handle == wintypes.HANDLE(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-    finally:
-        kernel.LocalFree(descriptor)
-    try:
-        return msvcrt.open_osfhandle(handle, os.O_WRONLY)
-    except OSError:
-        kernel.CloseHandle(wintypes.HANDLE(handle))
-        raise
+    )
+    handle = win32file.CreateFile(
+        path,
+        win32con.GENERIC_WRITE,
+        0,
+        attributes,
+        win32con.CREATE_NEW,
+        win32con.FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    fd = msvcrt.open_osfhandle(int(handle), os.O_WRONLY)
+    handle.Detach()
+    return fd
 
 
 def _open_windows_cache(path: str) -> int:
@@ -216,6 +275,10 @@ def _open_existing_cache(
             & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
             raise _unsafe_cache('must not be a symbolic link')
+        else:
+            import msvcrt
+
+            _verify_windows_cache(msvcrt.get_osfhandle(fd), directory=False)
         yield fd
     finally:
         os.close(fd)
