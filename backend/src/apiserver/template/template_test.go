@@ -91,6 +91,21 @@ func TestNewTemplateJSONDocuments(t *testing.T) {
 	require.ErrorContains(t, err, "KFP only supports schema version 2.1.0")
 }
 
+func TestNewTemplateJSONPipelineWithYAMLPlatform(t *testing.T) {
+	const pipeline = `{"pipelineInfo":{"name":"inline","description":"first` + "\u0085" + `second"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
+	const platform = "platforms:\n  kubernetes: {}\n"
+	for _, sep := range []string{"\n---\n", "\r\n---\r\n"} {
+		tmpl, err := NewV2SpecTemplate([]byte(pipeline+sep+platform), TemplateOptions{})
+		require.NoError(t, err)
+		require.NotNil(t, tmpl.PlatformSpec())
+		assert.Equal(t, "first\u0085second", tmpl.PipelineSpec().GetPipelineInfo().GetDescription())
+	}
+	_, err := New([]byte(pipeline+"\n---\nplatforms: ["), TemplateOptions{})
+	require.Error(t, err)
+	_, err = New([]byte(pipeline+"\n---\n"+platform+"---\n"+platform), TemplateOptions{})
+	require.ErrorContains(t, err, "multiple platform specs")
+}
+
 func TestNewTemplateDocumentOrder(t *testing.T) {
 	docs := strings.Split(loadYaml(t, "testdata/pipeline_with_volume.yaml"), "\n---\n")
 	pipeline, platform := docs[0], docs[1]

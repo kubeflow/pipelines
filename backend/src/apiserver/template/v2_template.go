@@ -203,13 +203,24 @@ func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
 // The upload factory starts with an unknown format so it can give legacy
 // Argo users migration guidance. Both entry points decode the stream once.
 func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (*V2Spec, error) {
-	if spec, platform := parseJSONManifest(template); spec != nil {
+	v2Spec := &V2Spec{templateOptions: opts}
+	if spec, rest := readJSONPipeline(template); spec != nil {
 		if err := validatePipelineSpec(spec); err != nil {
 			return nil, err
 		}
-		return &V2Spec{spec: spec, platformSpec: platform, templateOptions: opts}, nil
+		v2Spec.spec = spec
+		if len(rest) == 0 || bytes.Equal(bytes.TrimSpace(rest), []byte("null")) {
+			return v2Spec, nil
+		}
+		if config, ok := kubernetesPlatformSpecFromJSON(rest); ok {
+			v2Spec.platformSpec = config
+			return v2Spec, nil
+		}
+		// The remaining documents may be YAML. Validate them as a stream
+		// without passing the decoded JSON pipeline through YAML line folding.
+		format = V2
+		template = rest
 	}
-	v2Spec := &V2Spec{templateOptions: opts}
 	decoder := goyaml.NewDecoder(bytes.NewReader(template))
 	for {
 		var value map[string]interface{}
@@ -264,22 +275,17 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 	return v2Spec, nil
 }
 
-// Inline manifests contain one JSON object and an optional platform document.
-// Decode them directly so YAML line folding cannot change JSON string values.
-// Leave other document types, ordering and errors to the YAML stream decoder.
-func parseJSONManifest(data []byte) (*pipelinespec.PipelineSpec, *pipelinespec.PlatformSpec) {
+// The inline writer emits compact JSON with an optional platform document.
+// Keep the normal YAML reader for other formats and document orders.
+func readJSONPipeline(data []byte) (*pipelinespec.PipelineSpec, []byte) {
 	if len(data) == 0 || data[0] != '{' {
 		return nil, nil
 	}
-	pipeline, platform, hasPlatform := bytes.Cut(data, []byte("\n---\n"))
-	spec := pipelineSpecFromJSON(pipeline)
-	if spec == nil || !hasPlatform || bytes.Equal(bytes.TrimSpace(platform), []byte("null")) {
-		return spec, nil
+	pipeline, rest, ok := bytes.Cut(data, []byte("\n---\n"))
+	if !ok {
+		pipeline, rest, _ = bytes.Cut(data, []byte("\r\n---\r\n"))
 	}
-	if config, ok := kubernetesPlatformSpecFromJSON(platform); ok {
-		return spec, config
-	}
-	return nil, nil
+	return pipelineSpecFromJSON(pipeline), rest
 }
 
 func validatePipelineSpec(spec *pipelinespec.PipelineSpec) error {
