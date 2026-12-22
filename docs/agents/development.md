@@ -3,15 +3,21 @@
 ## Python setup
 
 Use Python 3.11.5 or newer for the uv workspace. The published SDK continues
-to support Python 3.11. Documentation builds require Python 3.13 or newer
-for Sphinx 9.2. Install the documentation tools with
-`uv sync --python 3.13 --frozen --extra docs`.
+to support Python 3.11.
 See the [migration guidance](../python-sdk.md#python-version-support).
 The uv workspace creates `.venv`:
 
 ```bash
 uv sync --frozen --extra dev
 make -C sdk generate-python
+```
+
+For documentation builds, use Python 3.13 or newer for Sphinx 9.2. Replace
+the sync command above with the following command on each sync to keep
+both the development and documentation tools installed:
+
+```bash
+uv sync --python 3.13 --frozen --extra dev --extra docs
 ```
 
 The only distributable workspace member is `sdk/python` (`kfp`); regenerate
