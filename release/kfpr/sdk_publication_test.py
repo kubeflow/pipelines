@@ -163,11 +163,12 @@ class SDKPublicationTest(unittest.TestCase):
         self.assertIn('Arbitrary equality', output.getvalue())
 
     def test_sdk_notes_update_targets_only_reviewed_release(self) -> None:
-        original = '[42,"now","reviewed"]'
-        for snapshot in (
-            original,
-            '[43,"now","reviewed"]',
-            '[42,"now","edited"]',
+        original = '["sdk-2.17.3",true,"now","reviewed"]'
+        for release_id, snapshot in (
+            ('42', original),
+            ('43', original),
+            ('42', '["sdk-2.17.3",true,"now","edited"]'),
+            ('42', '["sdk-2.17.3",false,"now","reviewed"]'),
         ):
             with (
                 self.subTest(snapshot=snapshot),
@@ -185,8 +186,13 @@ class SDKPublicationTest(unittest.TestCase):
                 self.runner.run.reset_mock()
                 self.runner.run.side_effect = None
                 self.runner.run.return_value.returncode = 0
-                self.runner.capture.side_effect = [original, snapshot]
-                if snapshot == original:
+                self.runner.capture.side_effect = [
+                    '42',
+                    original,
+                    release_id,
+                    snapshot,
+                ]
+                if snapshot == original and release_id == '42':
                     steps.step_create_sdk_release(self.context)
                     self.runner.run.assert_called_with(
                         [
@@ -210,6 +216,10 @@ class SDKPublicationTest(unittest.TestCase):
         self.runner.run.side_effect = None
         self.runner.run.return_value.returncode = 0
         self.metadata.return_value = ('kubeflow', ['kfp<2.17'])
+        self.runner.capture.side_effect = [
+            '42',
+            '["sdk-2.17.3",true,"now","notes"]',
+        ]
         with (
             mock.patch.object(steps, 'prompt_choice', return_value='u'),
             mock.patch.object(steps, '_require_release_notes_review') as review,
@@ -217,6 +227,12 @@ class SDKPublicationTest(unittest.TestCase):
         ):
             steps.step_create_sdk_release(self.context)
         self.metadata.assert_not_called()
+        lookup, snapshot = self.runner.capture.call_args_list
+        self.assertEqual(
+            lookup.args[0][:4], ['gh', 'release', 'view', 'sdk-2.17.3']
+        )
+        self.assertIn('databaseId', lookup.args[0])
+        self.assertEqual(snapshot.args[0][2], f'repos/{steps.REPO}/releases/42')
         review.assert_called_once_with(
             self.context, 'sdk', reuse_published=True
         )
@@ -273,6 +289,10 @@ class SDKPublicationTest(unittest.TestCase):
             self.runner.run.side_effect = None
             self.runner.run.reset_mock()
             self.runner.run.return_value.returncode = 0
+            self.runner.capture.side_effect = [
+                '42',
+                '["sdk-2.17.3",false,"now","notes"]',
+            ]
             with (
                 mock.patch.object(steps, 'prompt_choice', return_value='r'),
                 self.assertRaises(SystemExit),

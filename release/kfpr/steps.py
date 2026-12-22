@@ -1763,17 +1763,41 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
     )
 
 
-def _sdk_release_snapshot(context: ReleaseContext) -> str:
-    """Bind the review to a release ID and its current notes."""
-    return context.runner.capture(
+def _sdk_release_snapshot(context: ReleaseContext) -> tuple[int, str]:
+    """Snapshot draft or published releases by ID."""
+    tag = context.metadata.sdk_tag
+    # The REST tag endpoint omits drafts. Resolve the ID again after review
+    # so a replacement under the same tag cannot inherit the decision.
+    release_id = int(
+        context.runner.capture(
+            [
+                'gh',
+                'release',
+                'view',
+                tag,
+                '--repo',
+                REPO,
+                '--json',
+                'databaseId',
+                '--jq',
+                '.databaseId',
+            ]
+        )
+    )
+    if release_id <= 0:
+        raise ValueError('Invalid SDK release ID')
+    snapshot = context.runner.capture(
         [
             'gh',
             'api',
-            f'repos/{REPO}/releases/tags/{context.metadata.sdk_tag}',
+            f'repos/{REPO}/releases/{release_id}',
             '--jq',
-            '[.id, .updated_at, .body]',
+            '[.tag_name, .draft, .updated_at, .body]',
         ]
     )
+    if json.loads(snapshot)[0] != tag:
+        raise ValueError('SDK release changed during lookup; restart the step.')
+    return release_id, snapshot
 
 
 def step_create_sdk_release(context: ReleaseContext) -> None:
@@ -1825,9 +1849,7 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
             raise ValueError(
                 'SDK release changed during review; restart the step.'
             )
-        release_id = json.loads(snapshot)[0]
-        if type(release_id) is not int or release_id <= 0:
-            raise ValueError('Invalid SDK release ID')
+        release_id, _ = snapshot
         # Update the reviewed record in place. A concurrent replacement has a
         # different ID, and an interrupted request leaves the page available.
         context.runner.run(
