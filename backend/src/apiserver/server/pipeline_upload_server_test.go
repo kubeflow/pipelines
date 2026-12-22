@@ -196,21 +196,26 @@ func TestRejectedUploadHTTPBody(t *testing.T) {
 		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
 		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
 	} {
+		form := writer.FormDataContentType()
+		length := int64(buffer.Len())
 		for _, tc := range []struct {
-			name      string
-			major     int
-			length    int64
-			remaining int
+			name        string
+			major       int
+			length      int64
+			contentType string
+			remaining   int
 		}{
-			{"HTTP1 fixed length", 1, int64(buffer.Len()), 0},
-			{"HTTP1 stream", 1, -1, buffer.Len()},
-			{"HTTP2", 2, int64(buffer.Len()), buffer.Len()},
+			{"HTTP1 fixed length", 1, length, form, 0},
+			{"HTTP1 stream", 1, -1, form, buffer.Len()},
+			{"HTTP2", 2, length, form, buffer.Len()},
+			{"not a form", 1, length, "text/plain", buffer.Len()},
+			{"missing boundary", 1, length, "multipart/form-data", buffer.Len()},
 		} {
 			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
 				body := bytes.NewReader(buffer.Bytes())
 				req := httptest.NewRequest(http.MethodPost, route.path, body)
 				req.ProtoMajor, req.ContentLength = tc.major, tc.length
-				req.Header.Set("Content-Type", writer.FormDataContentType())
+				req.Header.Set("Content-Type", tc.contentType)
 				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 				w := httptest.NewRecorder()
 				route.handler(w, req)

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -344,9 +345,15 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 // fixed-length bodies without parsing or spooling the form. Never prompt a
 // client waiting for 100 Continue to start sending, or wait on an open stream.
 func discardRejectedUpload(r *http.Request) {
-	if r.ProtoMajor == 1 && r.ContentLength > 0 && r.Header.Get("Expect") == "" {
-		_, _ = io.Copy(io.Discard, r.Body)
+	if r.ProtoMajor != 1 || r.ContentLength <= 0 || r.Header.Get("Expect") != "" {
+		return
 	}
+	// FormFile rejects these requests from the headers alone.
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		return
+	}
+	_, _ = io.Copy(io.Discard, r.Body)
 }
 
 func readPipelineUpload(r *http.Request) (string, []byte, error) {
