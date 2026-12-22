@@ -1417,20 +1417,23 @@ func TestCombinedAliasTokenRestartBoundary(t *testing.T) {
 		encoded, err := first.NextPageToken(row)
 		require.NoError(t, err)
 		// Previous readers return restart-required for any envelope outside kfp1 and kfp2.
-		require.Equal(t, "kfp3:", orderingTokenEnvelopePattern.FindString(encoded))
+		require.Equal(t, second != "a", strings.HasPrefix(encoded, "kfp3:"))
 		next, err := NewOptionsFromToken(encoded, 1)
 		require.NoError(t, err)
 		require.NoError(t, next.ValidateOrdering(row))
 		require.True(t, next.Matches(first))
 		again, err := next.NextPageToken(row)
 		require.NoError(t, err)
-		require.True(t, strings.HasPrefix(again, "kfp3:"))
+		require.Equal(t, second != "a", strings.HasPrefix(again, "kfp3:"))
 	}
 }
 
 func TestIntegerCriteriaRoundTrip(t *testing.T) {
 	row := &model.Artifact{UUID: "next"}
-	for _, n := range []int64{10, 9007199254740993} {
+	for n, protected := range map[int64]bool{
+		10: false, 9007199254740993: true, 9007199254740994: false,
+		-9007199254740994: false, 1 << 60: true, math.MaxInt64: true, math.MinInt64: true,
+	} {
 		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
 			{Operation: api.Predicate_NOT_EQUALS, Key: "created_at", Value: &api.Predicate_IntValue{IntValue: 5}},
 			{Operation: api.Predicate_IN, Key: "last_update", Value: &api.Predicate_LongValues_{LongValues: &api.Predicate_LongValues{Values: []int64{n}}}},
@@ -1440,7 +1443,7 @@ func TestIntegerCriteriaRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		encoded, err := first.NextPageToken(row)
 		require.NoError(t, err)
-		require.Equal(t, n > 1<<53, strings.HasPrefix(encoded, "kfp3:"))
+		require.Equal(t, protected, strings.HasPrefix(encoded, "kfp3:"), "value %d", n)
 		next, err := NewOptionsFromToken(encoded, 1)
 		require.NoError(t, err)
 		require.NoError(t, next.ValidateOrdering(row))

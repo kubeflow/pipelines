@@ -23,6 +23,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/squirrel"
@@ -362,18 +363,30 @@ func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsens
 	return err
 }
 
-// Older readers bind token numbers as float64. Outside this range not
-// every integer is representable, so require an exact-filter reader.
+// An older reader must both bind the exact number and write it unchanged
+// into another page token. For example, 1<<60 is exactly representable but
+// encoding/json emits 1152921504606847000 after conversion to float64.
+func needsExactInteger(n int64) bool {
+	if n >= -(1<<53) && n <= 1<<53 {
+		return false
+	}
+	f := float64(n)
+	if f >= 1<<63 || int64(f) != n {
+		return true
+	}
+	encoded, err := json.Marshal(f)
+	return err != nil || string(encoded) != strconv.FormatInt(n, 10)
+}
+
 func needsExactNumbers(values []any) bool {
-	outside := func(n int64) bool { return n > 1<<53 || n < -(1<<53) }
 	for _, value := range values {
 		switch v := value.(type) {
 		case int64:
-			if outside(v) {
+			if needsExactInteger(v) {
 				return true
 			}
 		case []int64:
-			if slices.ContainsFunc(v, outside) {
+			if slices.ContainsFunc(v, needsExactInteger) {
 				return true
 			}
 		}
@@ -410,6 +423,11 @@ func (f *Filter) QualifyForPagination(keyMap map[string]string, prefix string, c
 			protected = protected || needsExactNumbers(values[key])
 			name := prefix + column
 			if previous, ok := qualified[name]; ok {
+				// When both aliases supply identical criteria, the previous
+				// reader keeps one of the lists, regardless of iteration order.
+				if reflect.DeepEqual(previous, values[key]) {
+					continue
+				}
 				qualified[name] = append(previous, values[key]...)
 				normalize = true
 				protected = true
