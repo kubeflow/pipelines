@@ -23,32 +23,59 @@ SCRIPT = Path(__file__).with_name('deploy-kfp.sh')
 
 
 class DeployKfpOrderTest(unittest.TestCase):
-    def test_lite_release_waits_for_application_before_dev(self) -> None:
+    def run_lite(self, tags: str = '') -> str:
         script = SCRIPT.resolve().parents[3] / 'test/deploy-pipeline-lite.sh'
         result = subprocess.run(
             [
                 'bash',
                 '-c',
-                """
-                git() { if [[ $1 == tag ]]; then printf '%s\\n' 2.18.3 sdk-2.18.3 ui-evidence; fi; }
+                r"""
+                git() { if [[ $1 == tag ]]; then printf '%s\n' $TAGS; fi; }
                 which() { command -v "$1"; }
                 kustomize() { :; }
-                kubectl() { echo "${PWD##*/} $*"; }
+                kubectl() { if [[ $1 != get ]]; then echo "${PWD##*/} $*"; fi; }
                 source "$1"
                 """,
                 'bash',
                 str(script),
             ],
-            env={'DIR': str(script.parents[1]), 'KFP_DEPLOY_RELEASE': 'true'},
+            env={
+                'DIR': str(script.parents[1]),
+                'KFP_DEPLOY_RELEASE': 'true' if tags else '',
+                'TAGS': tags,
+            },
             capture_output=True,
             text=True,
-            check=True,
         )
-        self.assertIn('Deploying KFP release 2.18.3', result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout
         self.assertLess(
-            result.stdout.index('crd/applications.app.k8s.io'),
-            result.stdout.index('dev apply -f -'),
+            output.index('cluster-scoped-resources apply -f -'),
+            output.index('crd/workflows.argoproj.io'),
         )
+        self.assertLess(
+            output.index('crd/workflows.argoproj.io'),
+            output.index('dev apply -f -'),
+        )
+        return output
+
+    def test_lite_working_tree_skips_application_wait(self) -> None:
+        output = self.run_lite()
+        self.assertIn('Deploying KFP in working directory', output)
+        self.assertNotIn('crd/applications.app.k8s.io', output)
+
+    def test_lite_release_waits_for_application_before_dev(self) -> None:
+        output = self.run_lite('2.18.3 3.0.0-rc.1 sdk-2.18.3 ui-evidence')
+        self.assertIn('Deploying KFP release 2.18.3', output)
+        self.assertLess(
+            output.index('crd/applications.app.k8s.io'),
+            output.index('dev apply -f -'),
+        )
+
+    def test_lite_3x_release_skips_application_wait(self) -> None:
+        output = self.run_lite('2.18.3 3.0.0 3.0.0-rc.1 sdk-3.0.0 ui-evidence')
+        self.assertIn('Deploying KFP release 3.0.0\n', output)
+        self.assertNotIn('crd/applications.app.k8s.io', output)
 
     def test_istio_upgrade_waits_for_replacement_pods(self):
         with tempfile.TemporaryDirectory() as directory:

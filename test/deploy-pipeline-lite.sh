@@ -23,8 +23,8 @@ set -ex
 
 GCR_IMAGE_TAG=${GCR_IMAGE_TAG:-latest}
 
-KFP_MANIFEST_DIR="${DIR}/manifests"
-pushd ${KFP_MANIFEST_DIR}
+KFP_MANIFEST_DIR="${DIR}/manifests/kustomize"
+pushd "${KFP_MANIFEST_DIR}"
 
 if ! which kustomize; then
   # Download kustomize cli tool
@@ -42,14 +42,13 @@ fi
 
 if [ -z "$KFP_DEPLOY_RELEASE" ]; then
   echo "Deploying KFP in working directory..."
-  KFP_MANIFEST_DIR=${DIR}/manifests
 
-  pushd ${KFP_MANIFEST_DIR}/cluster-scoped-resources
+  pushd "${KFP_MANIFEST_DIR}/cluster-scoped-resources"
   kustomize build | kubectl apply -f -
   kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
   popd
 
-  pushd ${KFP_MANIFEST_DIR}/dev
+  pushd "${KFP_MANIFEST_DIR}/env/dev"
   # This is the recommended approach to do this.
   # reference: https://github.com/kubernetes-sigs/kustomize/blob/master/docs/eschewedFeatures.md#build-time-side-effects-from-cli-args-or-env-variables
   kustomize edit set image gcr.io/ml-pipeline/api-server=${GCR_IMAGE_BASE_DIR}/api-server:${GCR_IMAGE_TAG}
@@ -69,9 +68,8 @@ else
 
   # temporarily checkout last release tag
   git checkout "$KFP_LATEST_RELEASE"
-  KFP_MANIFEST_DIR="${DIR}/manifests/kustomize"
 
-  pushd ${KFP_MANIFEST_DIR}/cluster-scoped-resources
+  pushd "${KFP_MANIFEST_DIR}/cluster-scoped-resources"
   kustomize build | kubectl apply -f -
 
   kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
