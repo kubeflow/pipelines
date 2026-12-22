@@ -29,10 +29,119 @@ from kfp.client import auth
 
 
 class TestAuth(parameterized.TestCase):
+    @parameterized.named_parameters(('read', False), ('write', True))
+    def test_windows_cache_rejects_reparse_point(self, write: bool) -> None:
+        # Simulate a link introduced after the path check. The Windows open
+        # must address the reparse point itself, never its target.
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            winapi = MagicMock()
+            crt = MagicMock()
+            crt.open_osfhandle.side_effect = lambda *_: os.open(
+                cache, os.O_RDONLY
+            )
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.dict('sys.modules', {'_winapi': winapi, 'msvcrt': crt}),
+                patch.object(
+                    auth, '_secure_credentials_directory'
+                ) as directory,
+                patch.object(os.path, 'islink', return_value=False),
+                patch.object(
+                    os,
+                    'lstat',
+                    return_value=SimpleNamespace(
+                        st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                    ),
+                ),
+            ):
+                directory.return_value.__enter__.return_value = home
+                with self.assertRaisesRegex(PermissionError, 'symbolic link'):
+                    if write:
+                        auth._write_local_credentials({'new': True})
+                    else:
+                        auth._read_local_credentials()
+                self.assertTrue(
+                    winapi.CreateFile.call_args.args[5] & 0x00200000
+                )
+            self.assertEqual(cache.read_text(), '{}')
+
+    def test_private_cache_needs_no_chmod(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            cache.chmod(0o600)
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.object(os, 'fchmod', side_effect=PermissionError),
+            ):
+                self.assertEqual(auth._read_local_credentials(), {})
+
+    def test_fifo_cache_is_rejected_without_waiting(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('requires a FIFO')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            os.mkfifo(cache)
+            real_open = os.open
+
+            def checked_open(path: str, flags: int, **kwargs: int) -> int:
+                if path == cache.name:
+                    self.assertTrue(flags & os.O_NONBLOCK)
+                return real_open(path, flags, **kwargs)
+
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.object(os, 'open', side_effect=checked_open),
+                self.assertRaisesRegex(PermissionError, 'regular file'),
+            ):
+                auth._read_local_credentials()
+
+    def test_failed_cache_write_preserves_previous_contents(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaises(TypeError):
+                    auth._write_local_credentials({'bad': object()})
+                self.assertEqual(cache.read_text(), '{}')
+                with (
+                    patch.object(os, 'replace', side_effect=OSError),
+                    self.assertRaises(OSError),
+                ):
+                    auth._write_local_credentials({'valid': True})
+                self.assertEqual(cache.read_text(), '{}')
+                self.assertEqual(list(Path(home).iterdir()), [cache])
+                auth._write_local_credentials({'valid': True})
+                self.assertEqual(
+                    auth._read_local_credentials(), {'valid': True}
+                )
+
+    def test_missing_cache_allows_service_account(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX ownership checks are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.object(os, 'geteuid', return_value=os.geteuid() + 1),
+                patch.object(os, 'fchmod') as chmod,
+                patch.object(auth, 'get_auth_token_from_sa', return_value='id'),
+            ):
+                self.assertEqual(
+                    auth.get_auth_token('audience', None, None), ('id', False)
+                )
+                chmod.assert_not_called()
+
     @parameterized.named_parameters(
         ('new_cache', False), ('existing_cache', True)
     )
-    def test_iap_credential_cache_is_private_before_token_reuse(self, existing):
+    def test_iap_credential_cache_is_private_before_token_reuse(
+        self, existing: bool
+    ) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX permissions are required')
         with tempfile.TemporaryDirectory() as home:
@@ -86,7 +195,7 @@ class TestAuth(parameterized.TestCase):
                 'oauth-client', 'client-secret', 'refresh-token', 'audience'
             )
 
-    def test_iap_credential_cache_rejects_symlink(self):
+    def test_iap_credential_cache_rejects_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             directory = Path(home) / '.config' / 'kfp'
             directory.mkdir(parents=True)
@@ -99,7 +208,7 @@ class TestAuth(parameterized.TestCase):
                     auth.get_auth_token('audience', None, None)
             self.assertEqual(target.read_text(), '{}')
 
-    def test_iap_credential_cache_rejects_symlinked_directory(self):
+    def test_iap_credential_cache_rejects_symlinked_directory(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX permissions are required')
         with tempfile.TemporaryDirectory() as home:
@@ -115,7 +224,10 @@ class TestAuth(parameterized.TestCase):
                     auth.get_auth_token('audience', None, None)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
 
-    def test_iap_credential_cache_is_bound_to_verified_directory(self):
+    @parameterized.named_parameters(('read', False), ('write', True))
+    def test_iap_credential_cache_is_bound_to_verified_directory(
+        self, write: bool
+    ) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX directory descriptors are required')
         with tempfile.TemporaryDirectory() as home:
@@ -150,7 +262,7 @@ class TestAuth(parameterized.TestCase):
             real_islink = os.path.islink
             swapped = False
 
-            def swap_before_cache_open(path):
+            def swap_before_cache_open(path: str) -> bool:
                 nonlocal swapped
                 if path == str(cache) and not swapped:
                     swapped = True
@@ -169,11 +281,18 @@ class TestAuth(parameterized.TestCase):
                     side_effect=lambda *args: args[2],
                 ),
             ):
-                token, reused = auth.get_auth_token(
-                    'audience', 'oauth-client', 'client-secret'
-                )
+                if write:
+                    auth._write_local_credentials({'new': True})
+                    self.assertEqual(
+                        json.loads((config / 'moved' / cache.name).read_text()),
+                        {'new': True},
+                    )
+                else:
+                    token, reused = auth.get_auth_token(
+                        'audience', 'oauth-client', 'client-secret'
+                    )
+                    self.assertEqual((token, reused), ('original-token', True))
             self.assertTrue(swapped)
-            self.assertEqual((token, reused), ('original-token', True))
             self.assertEqual(
                 json.loads((attacker / 'credentials.json').read_text())[
                     'audience'
@@ -182,18 +301,21 @@ class TestAuth(parameterized.TestCase):
             )
 
     @parameterized.named_parameters(('read', False), ('write', True))
-    def test_iap_credential_cache_rejects_foreign_owner(self, write):
+    def test_iap_credential_cache_rejects_foreign_owner(
+        self, write: bool
+    ) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX ownership checks are required')
         with tempfile.TemporaryDirectory() as home:
             directory = Path(home) / '.config' / 'kfp'
             directory.mkdir(parents=True)
+            directory.chmod(0o755)
             cache = directory / 'credentials.json'
             cache.write_text('{}')
             cache.chmod(0o644)
             real_fstat = os.fstat
 
-            def foreign_file(fd):
+            def foreign_file(fd: int) -> os.stat_result | SimpleNamespace:
                 info = real_fstat(fd)
                 if stat.S_ISREG(info.st_mode):
                     return SimpleNamespace(
@@ -219,7 +341,7 @@ class TestAuth(parameterized.TestCase):
             self.assertEqual(chmod.call_count, 1)  # The directory only.
             read_cache.assert_not_called()
 
-    def test_iap_credential_cache_rejects_foreign_directory_owner(self):
+    def test_iap_credential_cache_rejects_foreign_directory_owner(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX ownership checks are required')
         with tempfile.TemporaryDirectory() as home:

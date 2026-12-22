@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import json
 import logging
 import os
+import secrets
 import stat
 import wsgiref.simple_server
 import wsgiref.util
@@ -45,6 +47,13 @@ OAUTH_TOKEN_URI = 'https://www.googleapis.com/oauth2/v4/token'
 LOCAL_KFP_CREDENTIAL = os.path.expanduser('~/.config/kfp/credentials.json')
 
 
+def _unsafe_cache(reason: str) -> PermissionError:
+    return PermissionError(
+        f'KFP credential cache {reason}. Move or remove the unsafe cache '
+        'and authenticate again using a cache you own.'
+    )
+
+
 @contextmanager
 def _secure_credentials_directory(
     create: bool,
@@ -57,84 +66,149 @@ def _secure_credentials_directory(
         return
 
     if os.name == 'posix':
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+        except OSError as exc:
+            if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise _unsafe_cache(
+                    'directory is a symbolic link or not a directory'
+                ) from exc
+            raise
         try:
             info = os.fstat(fd)
-            if not stat.S_ISDIR(info.st_mode):
-                raise PermissionError(
-                    f'KFP credential directory is not a directory: {directory}'
-                )
             if info.st_uid != os.geteuid():
-                raise PermissionError(
-                    f'KFP credential directory is not owned by this user: {directory}'
-                )
-            os.fchmod(fd, 0o700)
+                if not create:
+                    # An empty shared directory should not disable service-account auth.
+                    try:
+                        os.stat(
+                            os.path.basename(LOCAL_KFP_CREDENTIAL),
+                            dir_fd=fd,
+                            follow_symlinks=False,
+                        )
+                    except FileNotFoundError:
+                        yield None
+                        return
+                raise _unsafe_cache('directory is not owned by this user')
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
             yield fd
         finally:
             os.close(fd)
     else:
-        if not stat.S_ISDIR(os.lstat(directory).st_mode):
-            raise PermissionError(
-                f'KFP credential directory is not a directory: {directory}'
-            )
+        info = os.lstat(directory)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or getattr(info, 'st_file_attributes', 0)
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise _unsafe_cache('directory is a link or not a directory')
         yield directory
 
 
-def _secure_credentials_file(fd: int) -> None:
-    info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode):
-        raise PermissionError('KFP credential cache is not a regular file')
-    if os.name == 'posix':
-        if info.st_uid != os.geteuid():
-            raise PermissionError(
-                'KFP credential cache is not owned by this user'
+def _open_windows_cache(path: str) -> int:
+    # O_NOFOLLOW is unavailable on Windows. Open the reparse point itself
+    # so replacing the file with a link cannot redirect the read.
+    import _winapi
+    import msvcrt
+
+    handle = _winapi.CreateFile(
+        path,
+        _winapi.GENERIC_READ,
+        1 | 2 | 4,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        0,
+        _winapi.OPEN_EXISTING,
+        0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+        0,
+    )
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+@contextmanager
+def _open_existing_cache(
+    directory: Union[int, str],
+) -> Generator[Optional[int], None, None]:
+    if os.path.islink(LOCAL_KFP_CREDENTIAL):
+        raise _unsafe_cache('must not be a symbolic link')
+    try:
+        if isinstance(directory, int):
+            fd = os.open(
+                os.path.basename(LOCAL_KFP_CREDENTIAL),
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
             )
-        os.fchmod(fd, 0o600)
+        else:
+            fd = _open_windows_cache(LOCAL_KFP_CREDENTIAL)
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _unsafe_cache('must not be a symbolic link') from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _unsafe_cache('is not a regular file')
+        if isinstance(directory, int):
+            if info.st_uid != os.geteuid():
+                raise _unsafe_cache('is not owned by this user')
+            if stat.S_IMODE(info.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+        elif (
+            os.lstat(LOCAL_KFP_CREDENTIAL).st_file_attributes
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise _unsafe_cache('must not be a symbolic link')
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _read_local_credentials() -> Dict[str, Any]:
     with _secure_credentials_directory(create=False) as directory:
         if directory is None:
             return {}
-        if os.path.islink(LOCAL_KFP_CREDENTIAL):
-            raise PermissionError(
-                'KFP credential cache must not be a symbolic link'
-            )
-        try:
-            if isinstance(directory, int):
-                fd = os.open(
-                    os.path.basename(LOCAL_KFP_CREDENTIAL),
-                    os.O_RDONLY | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
-            else:
-                fd = os.open(LOCAL_KFP_CREDENTIAL, os.O_RDONLY)
-        except FileNotFoundError:
-            return {}
-        with os.fdopen(fd, 'r') as file:
-            _secure_credentials_file(file.fileno())
-            return json.load(file)
+        with _open_existing_cache(directory) as fd:
+            if fd is None:
+                return {}
+            with os.fdopen(fd, 'r', closefd=False) as file:
+                return json.load(file)
 
 
 def _write_local_credentials(credentials: Dict[str, Any]) -> None:
+    payload = json.dumps(credentials)
     with _secure_credentials_directory(create=True) as directory:
-        if os.path.islink(LOCAL_KFP_CREDENTIAL):
-            raise PermissionError(
-                'KFP credential cache must not be a symbolic link'
-            )
-        if isinstance(directory, int):
-            fd = os.open(
-                os.path.basename(LOCAL_KFP_CREDENTIAL),
-                os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=directory,
-            )
-        else:
-            fd = os.open(LOCAL_KFP_CREDENTIAL, os.O_WRONLY | os.O_CREAT, 0o600)
-        with os.fdopen(fd, 'w') as file:
-            _secure_credentials_file(file.fileno())
-            file.truncate(0)
-            json.dump(credentials, file)
+        assert directory is not None
+        # Validate existing entries before replacement, then close the old
+        # handle so Windows can rename over it.
+        with _open_existing_cache(directory):
+            pass
+        dir_fd = directory if isinstance(directory, int) else None
+        target = (
+            os.path.basename(LOCAL_KFP_CREDENTIAL)
+            if dir_fd is not None
+            else LOCAL_KFP_CREDENTIAL
+        )
+        temporary = f'{target}.{secrets.token_hex(16)}.tmp'
+        fd = os.open(
+            temporary,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(fd, 'w') as file:
+                file.write(payload)
+            os.replace(temporary, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            os.unlink(temporary, dir_fd=dir_fd)
+            raise
 
 
 def get_gcp_access_token() -> Optional[str]:
