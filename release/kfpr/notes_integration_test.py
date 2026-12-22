@@ -22,6 +22,7 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
         for name, value in (
             ('qualification.require_qualification', None),
             ('_check_sdk_compatibility', None),
+            ('_sdk_release_snapshot', '[42,"now","notes"]'),
             ('rtd.publish_backend_docs', None),
             ('_ensure_release_tag', None),
             ('_should_set_backend_latest', True),

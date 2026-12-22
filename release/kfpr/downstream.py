@@ -51,6 +51,8 @@ def _constraint(requirements: list[str]) -> SpecifierSet:
                 continue
         if requirement.url:
             raise _MetadataError('Direct URL dependency')
+        if any(spec.operator == '===' for spec in requirement.specifier):
+            raise _MetadataError('Arbitrary equality in KFP requirement')
         constraints.append(requirement.specifier)
     if not constraints:
         raise _MetadataError('No KFP requirement')

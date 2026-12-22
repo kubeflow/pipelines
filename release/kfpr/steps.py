@@ -1763,6 +1763,19 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
     )
 
 
+def _sdk_release_snapshot(context: ReleaseContext) -> str:
+    """Bind the review to a release ID and its current notes."""
+    return context.runner.capture(
+        [
+            'gh',
+            'api',
+            f'repos/{REPO}/releases/tags/{context.metadata.sdk_tag}',
+            '--jq',
+            '[.id, .updated_at, .body]',
+        ]
+    )
+
+
 def step_create_sdk_release(context: ReleaseContext) -> None:
     """Create the SDK GitHub release after packages are published."""
     _require_sdk_qualification(context)
@@ -1781,9 +1794,11 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
     existing_release = context.runner.run(
         ['gh', 'release', 'view', metadata.sdk_tag, '--repo', REPO], check=False
     )
+    snapshot = None
     if existing_release.returncode == 0:
+        snapshot = _sdk_release_snapshot(context)
         choice = prompt_choice(
-            f'SDK GitHub release {metadata.sdk_tag} already exists. Use it or recreate it?',
+            f'SDK GitHub release {metadata.sdk_tag} already exists. Use it or replace its notes?',
             ['u', 'r'],
             default='u',
         )
@@ -1804,18 +1819,30 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
     )
     _verify_release_target(context, metadata.sdk_tag, selected)
     _require_release_notes_review(context, 'sdk', display=False)
-    if existing_release.returncode == 0:
+    qualification.require_qualification(context)
+    if snapshot is not None:
+        if _sdk_release_snapshot(context) != snapshot:
+            raise ValueError(
+                'SDK release changed during review; restart the step.'
+            )
+        release_id = json.loads(snapshot)[0]
+        if type(release_id) is not int or release_id <= 0:
+            raise ValueError('Invalid SDK release ID')
+        # Update the reviewed record in place. A concurrent replacement has a
+        # different ID, and an interrupted request leaves the page available.
         context.runner.run(
             [
                 'gh',
-                'release',
-                'delete',
-                metadata.sdk_tag,
-                '--repo',
-                REPO,
-                '--yes',
+                'api',
+                '--method',
+                'PATCH',
+                f'repos/{REPO}/releases/{release_id}',
+                '--field',
+                f'body=@{notes_path}',
+                '--silent',
             ]
         )
+        return
     create_command = [
         'gh',
         'release',

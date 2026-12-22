@@ -142,7 +142,9 @@ class QualificationTest(unittest.TestCase):
             self.evidence(context)
             now = datetime.now(timezone.utc)
 
-            def acknowledge(*args, **kwargs):
+            def acknowledge(
+                context: ReleaseContext, *, publishing: bool
+            ) -> None:
                 clock.now.return_value = now + timedelta(hours=25)
 
             with (
@@ -157,6 +159,45 @@ class QualificationTest(unittest.TestCase):
                 ):
                     steps.step_create_sdk_tag(context)
             tag.assert_not_called()
+
+    def test_qualification_expires_during_release_notes_review(self) -> None:
+        from kfpr import steps
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch('kfpr.steps.validate_release_pr', return_value=SHA),
+            patch('kfpr.steps._ensure_release_tag'),
+            patch('kfpr.steps._check_sdk_compatibility'),
+            patch('kfpr.steps._sdk_release_is_consolidated'),
+            patch('kfpr.steps._notes_range'),
+            patch('kfpr.steps._verify_release_target'),
+            patch('kfpr.steps._release_notes_preview'),
+            patch('kfpr.steps._require_release_notes_review') as review,
+            patch.object(q, 'datetime', wraps=datetime) as clock,
+        ):
+            context = self.context(Path(tmp))
+            self.evidence(context)
+            context.runner.run = Mock(
+                return_value=subprocess.CompletedProcess([], 1)
+            )
+            now = datetime.now(timezone.utc)
+            clock.now.return_value = now
+            review.side_effect = lambda *a, **kw: setattr(
+                clock.now, 'return_value', now + timedelta(hours=25)
+            )
+            with self.assertRaisesRegex(ValueError, 'Qualification expired'):
+                steps.step_create_sdk_release(context)
+            context.runner.run.assert_called_once_with(
+                [
+                    'gh',
+                    'release',
+                    'view',
+                    context.metadata.sdk_tag,
+                    '--repo',
+                    steps.REPO,
+                ],
+                check=False,
+            )
 
     def test_standalone_publication_requires_included_product(self):
         from typer.testing import CliRunner

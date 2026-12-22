@@ -155,6 +155,57 @@ class SDKPublicationTest(unittest.TestCase):
             ],
         )
 
+    def test_arbitrary_equality_operand_is_not_printed(self) -> None:
+        self.metadata.return_value = ('kubeflow', ['kfp===opaque-value'])
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as output:
+            downstream.check_sdk(self.context, publishing=False)
+        self.assertNotIn('opaque-value', output.getvalue())
+        self.assertIn('Arbitrary equality', output.getvalue())
+
+    def test_sdk_notes_update_targets_only_reviewed_release(self) -> None:
+        original = '[42,"now","reviewed"]'
+        for snapshot in (
+            original,
+            '[43,"now","reviewed"]',
+            '[42,"now","edited"]',
+        ):
+            with (
+                self.subTest(snapshot=snapshot),
+                mock.patch.object(steps, 'prompt_choice', return_value='r'),
+                mock.patch.object(steps, '_sdk_release_is_consolidated'),
+                mock.patch.object(steps, '_notes_range'),
+                mock.patch.object(steps, '_verify_release_target'),
+                mock.patch.object(
+                    steps,
+                    '_release_notes_preview',
+                    return_value=Path('notes.md'),
+                ),
+                mock.patch.object(steps, '_require_release_notes_review'),
+            ):
+                self.runner.run.reset_mock()
+                self.runner.run.side_effect = None
+                self.runner.run.return_value.returncode = 0
+                self.runner.capture.side_effect = [original, snapshot]
+                if snapshot == original:
+                    steps.step_create_sdk_release(self.context)
+                    self.runner.run.assert_called_with(
+                        [
+                            'gh',
+                            'api',
+                            '--method',
+                            'PATCH',
+                            f'repos/{steps.REPO}/releases/42',
+                            '--field',
+                            'body=@notes.md',
+                            '--silent',
+                        ]
+                    )
+                    self.assertEqual(self.runner.run.call_count, 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'release changed'):
+                        steps.step_create_sdk_release(self.context)
+                    self.assertEqual(self.runner.run.call_count, 1)
+
     def test_reuse_reviews_notes_without_publication_warning(self) -> None:
         self.runner.run.side_effect = None
         self.runner.run.return_value.returncode = 0
