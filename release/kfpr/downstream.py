@@ -17,11 +17,15 @@ PYPI = 'https://pypi.org/pypi/kubeflow/json'
 MAIN = 'https://raw.githubusercontent.com/kubeflow/sdk/main/pyproject.toml'
 
 
+class _MetadataError(ValueError):
+    """A local explanation safe to display without echoing remote data."""
+
+
 def _requirements(url: str) -> tuple[str, list[str]]:
     with urllib.request.urlopen(url, timeout=10) as response:
         data = response.read(2_000_001)
         if len(data) > 2_000_000:
-            raise ValueError('Unexpectedly large downstream metadata')
+            raise _MetadataError('Unexpectedly large downstream metadata')
     if url == PYPI:
         info = json.loads(data)['info']
         version = Version(info['version'])
@@ -33,7 +37,7 @@ def _requirements(url: str) -> tuple[str, list[str]]:
 
 def _constraint(requirements: list[str]) -> SpecifierSet:
     if not isinstance(requirements, list):
-        raise ValueError('Missing dependencies')
+        raise _MetadataError('Missing dependencies')
     constraints = []
     for entry in requirements:
         requirement = Requirement(entry)
@@ -42,14 +46,14 @@ def _constraint(requirements: list[str]) -> SpecifierSet:
         if requirement.marker:
             # Do not infer compatibility for all platforms from this host.
             if not re.fullmatch(r'extra == "[^"]+"', str(requirement.marker)):
-                raise ValueError('Conditional KFP requirement')
+                raise _MetadataError('Conditional KFP requirement')
             if not requirement.marker.evaluate({'extra': 'pipelines'}):
                 continue
         if requirement.url:
-            raise ValueError('Direct URL dependency')
+            raise _MetadataError('Direct URL dependency')
         constraints.append(requirement.specifier)
     if not constraints:
-        raise ValueError('No KFP requirement')
+        raise _MetadataError('No KFP requirement')
     combined = SpecifierSet()
     for spec in constraints:
         combined &= spec
@@ -78,7 +82,12 @@ def check_sdk(context: ReleaseContext, *, publishing: bool) -> None:
             TypeError,
             KeyError,
         ) as error:
-            warnings.append(f'Cannot verify {url} ({type(error).__name__})')
+            reason = (
+                str(error)
+                if isinstance(error, _MetadataError)
+                else type(error).__name__
+            )
+            warnings.append(f'Cannot verify {url} ({reason})')
             continue
         if not allowed:
             warnings.append(

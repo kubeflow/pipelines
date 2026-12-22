@@ -189,6 +189,16 @@ class SDKPublicationTest(unittest.TestCase):
         self.assertEqual(self.metadata.call_count, 6)
         self.assertEqual(self.context.state.answers, {'release_sha': SHA})
 
+    def test_unverifiable_metadata_explains_constraint_failure(self):
+        self.metadata.side_effect = [
+            ('PyPI', []),
+            ('main', ['kfp; python_version > "3.11"']),
+        ]
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as output:
+            downstream.check_sdk(self.context, publishing=False)
+        self.assertIn('No KFP requirement', output.getvalue())
+        self.assertIn('Conditional KFP requirement', output.getvalue())
+
     def test_unavailable_metadata_requires_acknowledgment(self):
         self.metadata.side_effect = [TimeoutError(), ('main', ['kfp>=2.17'])]
         with (
