@@ -605,6 +605,18 @@ def _build_component_spec_from_component_spec_structure(
                     input_name
                 ].description = input_spec.description
             if input_spec.literals:
+                for value in input_spec.literals:
+                    if (
+                        isinstance(value, int)
+                        and not isinstance(value, bool)
+                        and int(float(value)) != value
+                    ):
+                        raise ValueError(
+                            f'Literal value {value!r} for input '
+                            f'{input_name!r} cannot be represented exactly '
+                            'in the pipeline spec. Integer Literal values '
+                            'must be between -2**53 and 2**53.'
+                        )
                 component_spec.input_definitions.parameters[
                     input_name
                 ].literals.extend(
@@ -1708,8 +1720,8 @@ def modify_pipeline_spec_with_override(
             param_spec = pipeline_spec.root.input_definitions.parameters[
                 input_name
             ]
-            if param_spec.literals:
-                allowed = []
+            if param_spec.literals and input_value is not None:
+                allowed: List[Union[str, int, float]] = []
                 for lit_val in param_spec.literals:
                     kind = lit_val.WhichOneof('kind')
                     if kind == 'string_value':

@@ -80,7 +80,11 @@ class InputSpec:
             if type_ is None:
                 raise ValueError(f'Unknown type {type_string} found in IR.')
             default_value = ir_component_inputs_dict.get('defaultValue')
-            if isinstance(default_value, dict):
+            if (
+                isinstance(default_value, dict)
+                and type_string != 'STRUCT'
+                and len(default_value) == 1
+            ):
                 for k in (
                     'stringValue',
                     'numberValue',
@@ -102,7 +106,11 @@ class InputSpec:
             raw_literals = ir_component_inputs_dict.get('literals')
             if raw_literals:
                 literals = [
-                    (v.get('stringValue') or v.get('numberValue'))
+                    (
+                        v['stringValue']
+                        if 'stringValue' in v
+                        else v.get('numberValue')
+                    )
                     if isinstance(v, dict)
                     else v
                     for v in raw_literals

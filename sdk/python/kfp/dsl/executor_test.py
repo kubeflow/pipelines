@@ -583,6 +583,8 @@ class ExecutorTest(parameterized.TestCase):
     @parameterized.named_parameters(
         ('float', float),
         ('optional_float', Optional[float]),
+        ('float_literal', Literal[1.0, 2.0]),
+        ('optional_float_literal', Optional[Literal[1.0, 2.0]]),
     )
     def test_whole_number_float_input_is_passed_as_float(self, annotation):
         # The backend writes the executor input with Go's protojson, which

@@ -9967,6 +9967,18 @@ class TestLiteralCompilerOverrideValidation(unittest.TestCase):
                     pipeline_parameters={'level': 4},
                 )
 
+    def test_none_override_for_optional_literal_is_allowed(self):
+        @dsl.component
+        def pick(choice: Optional[Literal['a', 'b']] = None) -> str:
+            return str(choice)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiler.Compiler().compile(
+                pipeline_func=pick,
+                package_path=os.path.join(tmpdir, 'pipeline.yaml'),
+                pipeline_parameters={'choice': None},
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

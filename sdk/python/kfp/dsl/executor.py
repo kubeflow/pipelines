@@ -495,6 +495,10 @@ class Executor:
                     stripped_v = (
                         type_annotations.maybe_strip_optional_from_annotation(v)
                     )
+                    literal_values = type_utils.get_literal_values(stripped_v)
+                    if literal_values:
+                        # Literal values share one scalar type.
+                        stripped_v = type(literal_values[0])
                     if type_utils.is_pydantic_basemodel_subclass(stripped_v):
                         type_utils.validate_pydantic_basemodel_version(
                             stripped_v

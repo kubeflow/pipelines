@@ -156,6 +156,30 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             list(param_spec.literals),
         )
 
+    def test_integer_literal_beyond_double_precision_raises(self):
+        with self.assertRaisesRegex(
+            ValueError, 'cannot be represented exactly'
+        ):
+
+            @dsl.component
+            def pick(choice: Literal[9007199254740993]) -> int:
+                return choice
+
+            pick.pipeline_spec
+
+    def test_integer_literal_at_double_precision_limit_is_kept(self):
+        @dsl.component
+        def pick(choice: Literal[9007199254740992]) -> int:
+            return choice
+
+        param_spec = pick.pipeline_spec.components[
+            'comp-pick'
+        ].input_definitions.parameters['choice']
+        self.assertEqual(
+            [9007199254740992],
+            [int(v.number_value) for v in param_spec.literals],
+        )
+
     def test_non_literal_parameter_has_empty_literals_field(self):
 
         @dsl.component

@@ -931,6 +931,34 @@ class TestInputSpecLiteralsDeserialization(unittest.TestCase):
         self.assertTrue(input_spec.optional)
         self.assertEqual([1.5, 2.5], input_spec.literals)
 
+    def test_from_ir_component_inputs_dict_reads_empty_string_literal(self):
+        ir_dict = {
+            'parameterType': 'STRING',
+            'defaultValue': {'stringValue': ''},
+            'isOptional': True,
+            'literals': [{'stringValue': ''}, {'stringValue': 'a'}],
+        }
+
+        input_spec = structures.InputSpec.from_ir_component_inputs_dict(ir_dict)
+
+        self.assertEqual('', input_spec.default)
+        self.assertEqual(['', 'a'], input_spec.literals)
+
+    def test_from_ir_component_inputs_dict_keeps_struct_default(self):
+        for default in (
+            {'stringValue': 'keep', 'other': 1},
+            {'stringValue': 'keep'},
+        ):
+            with self.subTest(default=default):
+                input_spec = structures.InputSpec.from_ir_component_inputs_dict(
+                    {
+                        'parameterType': 'STRUCT',
+                        'defaultValue': default,
+                        'isOptional': True,
+                    }
+                )
+                self.assertEqual(default, input_spec.default)
+
     def test_from_ir_component_inputs_dict_no_literals_field(self):
         """InputSpec.from_ir_component_inputs_dict should handle missing
         literals field gracefully."""
