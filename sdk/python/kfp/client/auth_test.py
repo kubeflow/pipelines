@@ -255,6 +255,35 @@ class TestAuth(parameterized.TestCase):
                     auth._read_local_credentials(), {'valid': True}
                 )
 
+    def test_absent_cache_skips_windows_directory_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.object(os, 'name', 'nt'),
+                patch.object(
+                    auth,
+                    '_windows_cache_directory',
+                    side_effect=PermissionError,
+                ) as check,
+            ):
+                self.assertEqual(auth._read_local_credentials(), {})
+                check.assert_not_called()
+                cache.write_text('{}')
+                with self.assertRaises(PermissionError):
+                    auth._read_local_credentials()
+
+    def test_missing_entry_in_group_writable_directory(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.parent.chmod(0o770)
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                self.assertEqual(auth._read_local_credentials(), {})
+                with self.assertRaises(PermissionError):
+                    auth._write_local_credentials({})
+
     def test_missing_cache_allows_service_account(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX ownership checks are required')
