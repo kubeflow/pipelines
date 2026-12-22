@@ -4,12 +4,10 @@
 package resource
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 
 	kubernetesmodel "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
@@ -109,6 +107,9 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 	var pipelines []model.Pipeline
 	var versions []model.PipelineVersion
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, transferOperationError(err, "Cannot export the namespace")
+		}
 		rows, _, next, err := r.pipelineStore.ListPipelines(filter, opts)
 		if err != nil {
 			return nil, nil, err
@@ -143,6 +144,9 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 				return nil, nil, err
 			}
 			for {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, transferOperationError(err, "Cannot export the namespace")
+				}
 				vrows, _, vn, err := r.pipelineStore.ListPipelineVersions(p.UUID, vo)
 				if err != nil {
 					return nil, nil, err
@@ -196,27 +200,18 @@ func (r *ResourceManager) ImportTransfer(ctx context.Context, namespace string, 
 	if namespace == "" && common.IsMultiUserMode() {
 		return empty, util.NewInvalidInputError("A namespace is required")
 	}
-	if len(archive) > transfer.MaxArchiveBytes {
-		return empty, util.NewInvalidInputError("Archive exceeds 256 MiB")
+	b, err := history.DecodeNamespace(archive)
+	if err != nil {
+		return empty, err
 	}
-	var b history.NamespaceBundle
-	decoder := json.NewDecoder(bytes.NewReader(archive))
-	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&b); err != nil {
-		return empty, util.NewInvalidInputErrorWithDetails(err, "Invalid transfer archive")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return empty, util.NewInvalidInputError("Archive must contain exactly one JSON object")
-	}
-	if err := history.ValidateNamespace(&b, namespace, transferRuntimeNamespace(namespace)); err != nil {
+	if err := history.ValidateNamespace(b, namespace, transferRuntimeNamespace(namespace)); err != nil {
 		return empty, util.NewInvalidInputError("Invalid transfer archive: %v", err)
 	}
 	db, err := r.transferDB()
 	if err != nil {
 		return empty, err
 	}
-	plan, err := history.PrepareTransfer(ctx, db, &b, opts)
+	plan, err := history.PrepareTransfer(ctx, db, b, opts)
 	if err != nil {
 		return empty, transferOperationError(err, "Cannot prepare the transfer")
 	}
@@ -404,6 +399,8 @@ func (r *ResourceManager) transferScheduleWorkflow(ctx context.Context, plan *hi
 	}
 	validationJob.PipelineId = ""
 	validationJob.PipelineVersionId = ""
+	// Without IDs, the name would also trigger a destination catalog lookup.
+	validationJob.PipelineName = ""
 	prepared, err := r.prepareJobWorkflow(ctx, &validationJob)
 	if err != nil {
 		return nil, err

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -446,6 +447,12 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 		j := &b.Schedules[i]
 		j.ExperimentId = mapped("experiment", j.ExperimentId)
 		spec(&j.PipelineSpec)
+		// Legacy resource names can reference source IDs that cannot be used
+		// to resolve a schedule on the destination. Keep plain display names.
+		names := common.ParseResourceIdsFromFullName(j.PipelineName)
+		if names[common.PipelineIDResourceNameKey] != "" || names[common.PipelineVersionIDResourceNameKey] != "" {
+			j.PipelineName = ""
+		}
 	}
 	for i := range b.Entries {
 		e := &b.Entries[i]

@@ -1,0 +1,166 @@
+// Copyright 2026 The Kubeflow Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+
+	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+)
+
+type transferRowLimit struct {
+	remaining int
+	name      string
+}
+
+type namespaceDecoder struct {
+	*json.Decoder
+	objects, runs, rows transferRowLimit
+}
+
+// DecodeNamespace reads a namespace archive one row at a time. Shared limits
+// apply before allocating rows, including rows in subsequent history entries.
+func DecodeNamespace(archive []byte) (*NamespaceBundle, error) {
+	if len(archive) > transfer.MaxArchiveBytes {
+		return nil, util.NewInvalidInputError("Archive exceeds 256 MiB. Narrow the completion time window")
+	}
+	d := &namespaceDecoder{
+		Decoder: json.NewDecoder(bytes.NewReader(archive)),
+		objects: transferRowLimit{MaxTransferObjects, "catalog and schedule objects"},
+		runs:    transferRowLimit{MaxTransferRuns, "completed runs"},
+		rows:    transferRowLimit{MaxTransferRows, "history rows"},
+	}
+	d.UseNumber()
+	d.DisallowUnknownFields()
+	b := &NamespaceBundle{}
+	err := decodeTransferObject(d.Decoder, func(name string) error {
+		switch strings.ToLower(name) {
+		case "format":
+			return d.Decode(&b.Format)
+		case "source":
+			return d.Decode(&b.Source)
+		case "schema":
+			return d.Decode(&b.Schema)
+		case "namespace":
+			return d.Decode(&b.Namespace)
+		case "runtime_namespace":
+			return d.Decode(&b.RuntimeNamespace)
+		case "experiments":
+			return decodeTransferRows(d, &d.objects, &b.Experiments)
+		case "pipelines":
+			return decodeTransferRows(d, &d.objects, &b.Pipelines)
+		case "versions":
+			return decodeTransferRows(d, &d.objects, &b.Versions)
+		case "schedules":
+			return decodeTransferRows(d, &d.objects, &b.Schedules)
+		case "pipelinetags":
+			return d.Decode(&b.PipelineTags)
+		case "versiontags":
+			return d.Decode(&b.VersionTags)
+		case "entries":
+			d.rows.remaining = MaxTransferRows
+			return decodeTransferRows(d, &d.runs, &b.Entries)
+		default:
+			return errors.New("unknown namespace archive field")
+		}
+	})
+	if err != nil {
+		var limit *util.UserError
+		if errors.As(err, &limit) {
+			return nil, limit
+		}
+		return nil, util.NewInvalidInputErrorWithDetails(err, "Invalid transfer archive")
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, util.NewInvalidInputError("Archive must contain exactly one JSON object")
+	}
+	return b, nil
+}
+
+func decodeTransferObject(d *json.Decoder, field func(string) error) error {
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') {
+		return errors.New("expected an archive object")
+	}
+	for d.More() {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return errors.New("expected an archive field name")
+		}
+		if err := field(key); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token()
+	return err
+}
+
+func decodeTransferRows[T any](d *namespaceDecoder, limit *transferRowLimit, out *[]T) error {
+	// A repeated JSON array field replaces the previous slice. Count only
+	// rows in the resulting bundle, as ValidateNamespace does.
+	limit.remaining += len(*out)
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if token == nil {
+		*out = nil
+		return nil
+	}
+	if token != json.Delim('[') {
+		return errors.New("expected an archive array")
+	}
+	var empty T
+	rows := []T{}
+	for d.More() {
+		if limit.remaining == 0 {
+			return util.NewInvalidInputError("Archive exceeds the limit for %s. Reduce the archive size", limit.name)
+		}
+		limit.remaining--
+		rows = append(rows, empty)
+		if err := d.decodeRow(&rows[len(rows)-1]); err != nil {
+			return err
+		}
+	}
+	*out = rows
+	_, err = d.Token()
+	return err
+}
+
+// Decode model rows normally, including JSON numbers and unknown-field checks.
+// Only the entry's four history collections share the history row count.
+func (d *namespaceDecoder) decodeRow(dst any) error {
+	entry, ok := dst.(*Entry)
+	if !ok {
+		return d.Decode(dst)
+	}
+	return decodeTransferObject(d.Decoder, func(name string) error {
+		switch strings.ToLower(name) {
+		case "run":
+			return d.Decode(&entry.Run)
+		case "tasks":
+			return decodeTransferRows(d, &d.rows, &entry.Tasks)
+		case "artifacts":
+			return decodeTransferRows(d, &d.rows, &entry.Artifacts)
+		case "links":
+			return decodeTransferRows(d, &d.rows, &entry.Links)
+		case "metrics":
+			return decodeTransferRows(d, &d.rows, &entry.Metrics)
+		default:
+			return errors.New("unknown history entry field")
+		}
+	})
+}
