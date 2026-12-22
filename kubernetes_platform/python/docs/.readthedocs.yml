@@ -7,7 +7,7 @@ build:
   apt_packages:
     - protobuf-compiler
   tools:
-    python: "3.12"
+    python: "3.13"
     uv: "latest"
   commands:
     - uv sync --frozen --extra docs

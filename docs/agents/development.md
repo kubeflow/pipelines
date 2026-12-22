@@ -2,8 +2,10 @@
 
 ## Python setup
 
-Use Python 3.11.5 or newer for the uv workspace so the docs tools can use
-Soup Sieve 4. The published SDK continues to support Python 3.11.
+Use Python 3.11.5 or newer for the uv workspace. The published SDK continues
+to support Python 3.11. Documentation builds require Python 3.13 or newer
+for Sphinx 9.2. Install the documentation tools with
+`uv sync --python 3.13 --frozen --extra docs`.
 See the [migration guidance](../python-sdk.md#python-version-support).
 The uv workspace creates `.venv`:
 
