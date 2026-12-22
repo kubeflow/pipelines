@@ -62,20 +62,27 @@ if [ -z "$KFP_DEPLOY_RELEASE" ]; then
   kustomize build | kubectl apply -f -
   popd
 else
-  # exclude SDK release tags
-  KFP_LATEST_RELEASE=$(git tag --sort=v:refname | grep -v "sdk-" | tail -1)
+  # Exclude SDK, prerelease and unrelated tags.
+  KFP_LATEST_RELEASE=$(git tag --sort=v:refname | grep -E '^[0-9]+[.][0-9]+[.][0-9]+$' | tail -1)
+  : "${KFP_LATEST_RELEASE:?No stable backend release tag found}"
   echo "Deploying KFP release $KFP_LATEST_RELEASE"
 
   # temporarily checkout last release tag
-  git checkout $KFP_LATEST_RELEASE
+  git checkout "$KFP_LATEST_RELEASE"
+  KFP_MANIFEST_DIR="${DIR}/manifests/kustomize"
 
   pushd ${KFP_MANIFEST_DIR}/cluster-scoped-resources
   kustomize build | kubectl apply -f -
 
   kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
+  case "$KFP_LATEST_RELEASE" in
+    2.*)
+      kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+      ;;
+  esac
   popd
 
-  pushd ${KFP_MANIFEST_DIR}/dev
+  pushd "${KFP_MANIFEST_DIR}/env/dev"
   kustomize build | kubectl apply -f -
   popd
 

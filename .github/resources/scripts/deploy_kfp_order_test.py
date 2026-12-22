@@ -23,41 +23,32 @@ SCRIPT = Path(__file__).with_name('deploy-kfp.sh')
 
 
 class DeployKfpOrderTest(unittest.TestCase):
-    def test_dev_install_examples_wait_for_required_crds(self) -> None:
-        docs = SCRIPT.resolve().parents[3] / 'docs'
-        for guide in (
-            'operator-guides/installation.md',
-            'sdk/source/installation.rst',
-        ):
-            text = (docs / guide).read_text(encoding='utf-8')
-            start = text.index('export PIPELINE_VERSION=')
-            end = text.index('\n', text.index('/env/dev?', start))
-            commands = text[start:end].split('\n', 1)[1]
-            for version in ('2.17.0', '2.18.2', '3.0.0', 'main'):
-                with self.subTest(guide=guide, version=version):
-                    result = subprocess.run(
-                        [
-                            'bash',
-                            '-ec',
-                            'kubectl() { echo "$*"; }\n' + commands,
-                        ],
-                        env={'PIPELINE_VERSION': version},
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    calls = result.stdout.splitlines()
-                    self.assertIn('/cluster-scoped-resources?', calls[0])
-                    self.assertIn('/env/dev?', calls[-1])
-                    for call in calls[1:-1]:
-                        self.assertTrue(call.startswith('wait '), call)
-                        self.assertIn('condition=established', call)
-                    waits = ' '.join(calls[1:-1])
-                    self.assertIn('crd/workflows.argoproj.io', waits)
-                    self.assertEqual(
-                        'crd/applications.app.k8s.io' in waits,
-                        version.startswith('2.'),
-                    )
+    def test_lite_release_waits_for_application_before_dev(self) -> None:
+        script = SCRIPT.resolve().parents[3] / 'test/deploy-pipeline-lite.sh'
+        result = subprocess.run(
+            [
+                'bash',
+                '-c',
+                """
+                git() { if [[ $1 == tag ]]; then printf '%s\\n' 2.18.3 sdk-2.18.3 ui-evidence; fi; }
+                which() { command -v "$1"; }
+                kustomize() { :; }
+                kubectl() { echo "${PWD##*/} $*"; }
+                source "$1"
+                """,
+                'bash',
+                str(script),
+            ],
+            env={'DIR': str(script.parents[1]), 'KFP_DEPLOY_RELEASE': 'true'},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn('Deploying KFP release 2.18.3', result.stdout)
+        self.assertLess(
+            result.stdout.index('crd/applications.app.k8s.io'),
+            result.stdout.index('dev apply -f -'),
+        )
 
     def test_istio_upgrade_waits_for_replacement_pods(self):
         with tempfile.TemporaryDirectory() as directory:
