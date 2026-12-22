@@ -233,6 +233,44 @@ func TestTransferInlineOnlyScheduleRetainsExecutableWorkflow(t *testing.T) {
 	require.NoError(t, r.ChangeJobMode(context.Background(), job.UUID, true))
 }
 
+func TestTransferInlineScheduleReconcilesAfterImport(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	previousMode, previousNamespace := viper.Get("MULTIUSER"), viper.Get("POD_NAMESPACE")
+	viper.Set("MULTIUSER", false)
+	viper.Set("POD_NAMESPACE", "team")
+	t.Cleanup(func() {
+		viper.Set("MULTIUSER", previousMode)
+		viper.Set("POD_NAMESPACE", previousNamespace)
+	})
+	var b history.NamespaceBundle
+	require.NoError(t, json.Unmarshal(transferTestArchive(t), &b))
+	// A deleted catalog version leaves an inline manifest and a display name.
+	job := &b.Schedules[0]
+	job.PipelineId, job.PipelineVersionId, job.PipelineName = "", "", "v1"
+	job.PipelineSpecManifest = model.LargeText(v2SpecHelloWorld)
+	archive, err := json.Marshal(b)
+	require.NoError(t, err)
+	r, cs := transferTestManager(t)
+	ctx := context.Background()
+	_, err = r.ImportTransfer(ctx, "team", archive, transfer.ImportOptions{})
+	require.NoError(t, err)
+
+	// A restart must rebuild the imported schedule without a catalog lookup.
+	cs.ClearActions()
+	require.NoError(t, r.ReconcileSwfCrs(ctx))
+	require.NotEmpty(t, cs.Actions(), "reconciliation must visit the imported schedule")
+	db, err := r.transferDB()
+	require.NoError(t, err)
+	var saved model.Job
+	require.NoError(t, db.Take(&saved).Error)
+	require.Equal(t, "nightly", saved.DisplayName)
+	swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, saved.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.False(t, swf.Spec.Enabled)
+	require.NotNil(t, swf.Spec.Workflow)
+	require.NotNil(t, swf.Spec.Workflow.Spec)
+}
+
 func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
 	old := viper.Get("MULTIUSER")
