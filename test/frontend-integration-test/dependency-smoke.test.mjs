@@ -286,7 +286,7 @@ test("experiment list readiness uses a unique selector with multiple rows", asyn
 });
 
 // GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 require patched major releases.
-test("the integration lockfile uses patched glob, minimatch and css-what", async () => {
+test("the integration lockfile uses patched glob, minimatch, css-what and parse5", async () => {
   const lock = JSON.parse(
     await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
   );
@@ -294,6 +294,7 @@ test("the integration lockfile uses patched glob, minimatch and css-what", async
     "css-what": [8, 1, 0],
     glob: [14, 0, 2],
     minimatch: [11, 0, 1],
+    parse5: [8, 1, 1],
   })) {
     const packages = Object.entries(lock.packages).filter(([entry]) =>
       entry.endsWith(`/${name}`),
@@ -322,4 +323,16 @@ test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML"
   assert.equal($("[data-wdio-shadow-id]").length, 1);
   $("section > span:not(:first-child)[hidden]").remove();
   assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
+});
+
+test("Cheerio streams and serializes HTML with the CommonJS parser adapter", async () => {
+  const { stringStream } = createRequire(import.meta.url)("cheerio");
+  const $ = await new Promise((resolve, reject) => {
+    const stream = stringStream({}, (error, document) =>
+      error ? reject(error) : resolve(document),
+    );
+    stream.write("<section>one &amp;");
+    stream.end(" two</section>");
+  });
+  assert.equal($("section").html(), "one &amp; two");
 });
