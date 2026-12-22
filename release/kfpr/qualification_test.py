@@ -130,6 +130,51 @@ class QualificationTest(unittest.TestCase):
         ).hexdigest()
         return path
 
+    def test_standalone_publication_requires_included_product(self):
+        from typer.testing import CliRunner
+
+        from kfpr.cli import app
+
+        for step, product in (
+            ('create-sdk-tag', 'SDK'),
+            ('publish-sdks', 'SDK'),
+            ('create-sdk-release', 'SDK'),
+            ('publish-images', 'backend'),
+            ('create-backend-release', 'backend'),
+        ):
+            with (
+                self.subTest(step=step),
+                TemporaryDirectory() as tmp,
+                patch('kfpr.steps.validate_release_pr', return_value=SHA),
+                patch('kfpr.steps._should_set_backend_latest'),
+                patch('kfpr.steps._check_sdk_compatibility'),
+                patch(
+                    'kfpr.steps._ensure_release_tag', side_effect=AssertionError
+                ) as tag,
+            ):
+                context = self.context(
+                    Path(tmp),
+                    backend=product == 'SDK',
+                    sdk=product == 'backend',
+                )
+                self.evidence(context)
+                context.state.answers.update(
+                    release_type='patch',
+                    version='2.17.3',
+                    fork_remote=context.fork_remote,
+                    include_backend=context.include_backend,
+                    include_sdk=context.include_sdk,
+                )
+                context.state.save()
+                result = CliRunner().invoke(
+                    app, ['run', step, '--state-file', str(context.state.path)]
+                )
+                tag.assert_not_called()
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn(
+                    f'Release scope excludes {product}', str(result.exception)
+                )
+
     def test_publication_rejects_absent_modified_stale_or_wrong_scope_evidence(
         self,
     ):

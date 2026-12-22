@@ -903,15 +903,23 @@ def _should_set_backend_latest(context: ReleaseContext) -> bool:
     return target_version >= latest
 
 
+def _prepare_backend_publication(context: ReleaseContext) -> bool:
+    """Check backend scope, tag the release and return its latest status."""
+    if not context.include_backend:
+        raise ValueError('Release scope excludes backend publication')
+    qualification.require_qualification(context)
+    set_latest = _should_set_backend_latest(context)
+    _ensure_release_tag(context, context.metadata.tag)
+    return set_latest
+
+
 def step_publish_images(context: ReleaseContext) -> None:
     """Trigger and watch image publication workflow.
 
     Args:
       context: Release context with runner and metadata.
     """
-    qualification.require_qualification(context)
-    set_latest = _should_set_backend_latest(context)
-    _ensure_release_tag(context, context.metadata.tag)
+    set_latest = _prepare_backend_publication(context)
     context.runner.run(
         image_workflow_command(
             context.metadata,
@@ -1436,6 +1444,8 @@ def _update_sdk_version_files(
 
 def _prepare_sdk_publication(context: ReleaseContext) -> None:
     # All three steps can run directly or resume from a checkpoint.
+    if not context.include_sdk:
+        raise ValueError('Release scope excludes SDK publication')
     qualification.require_qualification(context)
     _check_sdk_compatibility(context, publishing=True)
     _ensure_release_tag(context, context.metadata.sdk_tag)
@@ -2098,9 +2108,7 @@ the architecture of their execution nodes. See the [supported-platforms policy](
 
 def step_create_backend_release(context: ReleaseContext) -> None:
     """Review Markdown notes and create the backend GitHub release."""
-    qualification.require_qualification(context)
-    set_latest = _should_set_backend_latest(context)
-    _ensure_release_tag(context, context.metadata.tag)
+    set_latest = _prepare_backend_publication(context)
     metadata = context.metadata
     checklist = manual_checklist('create-backend-release', metadata)
     if checklist:
