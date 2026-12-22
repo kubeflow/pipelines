@@ -266,7 +266,10 @@ func (m *MockAPI) UpdateTask(_ context.Context, req *apiv2.UpdateTaskRequest) (*
 	if _, exists := m.tasks[req.TaskId]; !exists {
 		return nil, fmt.Errorf("task not found: %s", req.TaskId)
 	}
-	task := mergeMockTaskUpdate(m.tasks[req.TaskId], req.Task)
+	task, err := mergeMockTaskUpdate(m.tasks[req.TaskId], req.Task)
+	if err != nil {
+		return nil, err
+	}
 	task.TaskId = req.TaskId
 	m.tasks[req.TaskId] = task
 	return m.hydrateTask(task), nil
@@ -281,7 +284,10 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 		if _, exists := m.tasks[taskID]; !exists {
 			return nil, fmt.Errorf("task not found: %s", taskID)
 		}
-		task := mergeMockTaskUpdate(m.tasks[taskID], patch)
+		task, err := mergeMockTaskUpdate(m.tasks[taskID], patch)
+		if err != nil {
+			return nil, err
+		}
 		task.TaskId = taskID
 		m.tasks[taskID] = task
 		response.Tasks[taskID] = m.hydrateTask(task)
@@ -292,14 +298,17 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 
 // A task update patches only supplied fields. An I/O wrapper without
 // parameters does not change stored parameters. Artifacts are linked separately.
-func mergeMockTaskUpdate(existing, update *apiv2.PipelineTask) *apiv2.PipelineTask {
+func mergeMockTaskUpdate(existing, update *apiv2.PipelineTask) (*apiv2.PipelineTask, error) {
 	task := proto.CloneOf(taskForWrite(existing))
 	patch := proto.CloneOf(taskForWrite(update))
-	if len(patch.GetInputs().GetParameters()) == 0 {
-		patch.Inputs = nil
+	var err error
+	patch.Inputs, err = mergeMockParameters(task.Inputs, patch.Inputs)
+	if err != nil {
+		return nil, err
 	}
-	if len(patch.GetOutputs().GetParameters()) == 0 {
-		patch.Outputs = nil
+	patch.Outputs, err = mergeMockParameters(task.Outputs, patch.Outputs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Replace each supplied field. proto.Merge would append pods and
@@ -312,7 +321,30 @@ func mergeMockTaskUpdate(existing, update *apiv2.PipelineTask) *apiv2.PipelineTa
 	if patch.LifecycleMessage != nil && patch.GetLifecycleMessage() == "" {
 		task.LifecycleMessage, task.LifecycleCategory = nil, nil
 	}
-	return task
+	return task, nil
+}
+
+// Both messages are private clones. Replace existing keys in place so task
+// reads remain deterministic, and append only newly supplied keys.
+func mergeMockParameters(stored, patch *apiv2.PipelineTask_InputOutputs) (*apiv2.PipelineTask_InputOutputs, error) {
+	if len(patch.GetParameters()) == 0 {
+		return nil, nil
+	}
+	positions := make(map[string]int)
+	merged := &apiv2.PipelineTask_InputOutputs{}
+	for _, p := range append(stored.GetParameters(), patch.Parameters...) {
+		key, err := util.TaskParameterMergeKey(p)
+		if err != nil {
+			return nil, err
+		}
+		if i, ok := positions[key]; ok {
+			merged.Parameters[i] = p
+		} else {
+			positions[key] = len(merged.Parameters)
+			merged.Parameters = append(merged.Parameters, p)
+		}
+	}
+	return merged, nil
 }
 
 func (m *MockAPI) GetTask(_ context.Context, req *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {

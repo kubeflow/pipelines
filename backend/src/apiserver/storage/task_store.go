@@ -37,8 +37,6 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -1816,36 +1814,16 @@ func mergeParameters(old, new model.JSONSlice) (model.JSONSlice, error) {
 	if err != nil {
 		return nil, err
 	}
-	makeKey := func(p *apiv2.PipelineTask_InputOutputs_IOParameter) (string, error) {
-		key := fmt.Sprintf("%v-%s", p.Type, p.ParameterKey)
-		if p.Producer != nil {
-			key = fmt.Sprintf("%s-%s", key, p.Producer.TaskName)
-			if p.Producer.Iteration != nil {
-				key = fmt.Sprintf("%s-%d", key, *p.Producer.Iteration)
-			}
-		}
-		// Include the value hash only for collected/iterator cases that lack
-		// iteration identity. Ordinary parameters use type+key+producer(+iteration)
-		// so a later update with a different value replaces the earlier entry.
-		if parameterMergeKeyNeedsValueHash(p) {
-			valueHash, err := hashProtoValue(p.GetValue())
-			if err != nil {
-				return "", err
-			}
-			key = fmt.Sprintf("%s-%s", key, valueHash)
-		}
-		return key, nil
-	}
 	mergedParams := map[string]*apiv2.PipelineTask_InputOutputs_IOParameter{}
 	for _, p := range oldParams {
-		key, err := makeKey(p)
+		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
 		mergedParams[key] = p
 	}
 	for _, p := range newParams {
-		key, err := makeKey(p)
+		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
@@ -1860,25 +1838,6 @@ func mergeParameters(old, new model.JSONSlice) (model.JSONSlice, error) {
 		return nil, err
 	}
 	return parameters, nil
-}
-
-// parameterMergeKeyNeedsValueHash reports whether a parameter's merge identity
-// must include the value hash. Collected/iterator payloads sometimes propagate
-// without an iteration index; hashing the value keeps those entries distinct.
-// Ordinary parameters intentionally omit the value so later updates replace earlier ones.
-func parameterMergeKeyNeedsValueHash(p *apiv2.PipelineTask_InputOutputs_IOParameter) bool {
-	if p == nil {
-		return false
-	}
-	switch p.Type {
-	case apiv2.IOType_COLLECTED_INPUTS,
-		apiv2.IOType_ITERATOR_INPUT,
-		apiv2.IOType_ITERATOR_INPUT_RAW,
-		apiv2.IOType_ITERATOR_OUTPUT:
-		return p.Producer == nil || p.Producer.Iteration == nil
-	default:
-		return false
-	}
 }
 
 func (s *TaskStore) GetChildTasks(taskID string) ([]*model.Task, error) {
@@ -2049,16 +2008,6 @@ func (s *TaskStore) GetTaskCountsForRuns(runIDs []string) (map[string]int, error
 		return nil, util.NewInternalServerError(err, "Failed to iterate grouped task counts: %v", err.Error())
 	}
 	return countsByRunID, nil
-}
-
-func hashProtoValue(v *structpb.Value) (string, error) {
-	// Deterministic binary marshal
-	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // getLastTaskState retrieves the state from the last entry in task state history.
