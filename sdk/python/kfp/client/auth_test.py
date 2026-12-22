@@ -67,6 +67,71 @@ class TestAuth(parameterized.TestCase):
                 )
             self.assertEqual(cache.read_text(), '{}')
 
+    def test_replacement_ignores_restrictive_umask(self) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            cache.chmod(0o600)
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                old_umask = os.umask(0o777)
+                try:
+                    auth._write_local_credentials({'valid': True})
+                finally:
+                    os.umask(old_umask)
+                self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+                self.assertEqual(
+                    auth._read_local_credentials(), {'valid': True}
+                )
+
+    def test_windows_cache_creation_uses_private_descriptor(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.object(
+                auth,
+                'LOCAL_KFP_CREDENTIAL',
+                os.path.join(home, 'credentials.json'),
+            ),
+            patch.object(auth, '_secure_credentials_directory') as directory,
+            patch.object(auth, '_open_existing_cache'),
+            patch.object(
+                auth, '_create_windows_cache', side_effect=PermissionError
+            ) as create,
+            patch.object(os, 'replace') as replace,
+        ):
+            directory.return_value.__enter__.return_value = home
+            with self.assertRaises(PermissionError):
+                auth._write_local_credentials({'new': True})
+            create.assert_called_once()
+            replace.assert_not_called()
+
+    def test_windows_cache_does_not_inherit_directory_acl(self) -> None:
+        if os.name != 'nt':
+            self.skipTest('requires Windows ACLs')
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{}')
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                auth._write_local_credentials({'new': True})
+                self.assertEqual(auth._read_local_credentials(), {'new': True})
+            result = subprocess.run(
+                [
+                    'powershell.exe',
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-Command',
+                    '(Get-Acl -LiteralPath $env:KFP_TEST_CACHE).Sddl',
+                ],
+                env={**os.environ, 'KFP_TEST_CACHE': str(cache)},
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn('D:P(A;;FA;;;OW)', result.stdout)
+
     def test_private_cache_needs_no_chmod(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX permissions are required')
