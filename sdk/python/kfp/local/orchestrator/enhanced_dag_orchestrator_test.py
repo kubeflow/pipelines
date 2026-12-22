@@ -13,6 +13,7 @@
 # limitations under the License.
 """Security and compatibility tests for local condition evaluation."""
 
+import decimal
 import os
 import tempfile
 import unittest
@@ -240,6 +241,17 @@ class ConditionEvaluatorTest(unittest.TestCase):
                 self.assertEqual(
                     enhanced_dag_orchestrator._cel_string(value), expected
                 )
+
+    def test_cel_string_ignores_callers_decimal_precision(self):
+        with decimal.localcontext() as ctx:
+            ctx.prec = 6
+            self.assertEqual(
+                enhanced_dag_orchestrator._cel_string(0.9876543), '0.9876543'
+            )
+            self.assertEqual(
+                enhanced_dag_orchestrator._cel_string(1 / 3),
+                '0.3333333333333333',
+            )
 
     def test_large_numeric_conversion_fails_closed(self):
         self.store.put_task_output('number', 'Output', 10**400)

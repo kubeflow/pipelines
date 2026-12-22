@@ -57,8 +57,12 @@ def _cel_string(value: Any) -> str:
         return '-0' if math.copysign(1.0, value) < 0 else '0'
     # CEL uses Go's strconv.FormatFloat(value, 'g', -1, 64): the shortest
     # digits that round-trip, in exponent form below 1e-4 or from 1e6 up.
+    # repr() has at most 17 significant digits. Pass the context so normalize()
+    # does not round to the caller's decimal precision.
     sign, digit_tuple, exponent = (
-        decimal.Decimal(repr(value)).normalize().as_tuple()
+        decimal.Decimal(repr(value))
+        .normalize(decimal.Context(prec=17))
+        .as_tuple()
     )
     digits = ''.join(map(str, digit_tuple))
     exp = len(digits) - 1 + exponent
