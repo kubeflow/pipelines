@@ -2643,7 +2643,6 @@ func TestArtifactServer_ListArtifactTasks_RejectsEmptyNamespaceArtifactInMultiUs
 
 	// Multi-user mode must fail closed for both authenticated and unauthenticated requests.
 	viper.Set(common.MultiUserMode, "true")
-	atsWrapper.listCalls = 0
 	for _, tc := range []struct {
 		name       string
 		ctx        context.Context
@@ -2651,9 +2650,11 @@ func TestArtifactServer_ListArtifactTasks_RejectsEmptyNamespaceArtifactInMultiUs
 	}{
 		{"empty namespace unauthenticated", context.Background(), emptyNsArtifact.UUID},
 		{"empty namespace authenticated", ctxWithUser(), emptyNsArtifact.UUID},
+		{"dash namespace unauthenticated", context.Background(), dashNsArtifact.UUID},
 		{"dash namespace authenticated", ctxWithUser(), dashNsArtifact.UUID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			atsWrapper.listCalls = 0
 			resp, err := s.ListArtifactTasks(tc.ctx, &apiv2.ListArtifactTasksRequest{
 				ArtifactIds: []string{tc.artifactID},
 			})

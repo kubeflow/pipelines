@@ -773,11 +773,14 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 	authorizedRunIDs := make(map[string]struct{})
 	authorizedNamespaces := make(map[string]struct{})
 
-	authorizeRunID := func(runID string) error {
+	authorizeRunID := func(taskID, runID string) error {
 		if !common.IsMultiUserMode() {
 			return nil
 		}
 		if runID == "" {
+			if taskID != "" {
+				return util.NewInvalidInputError("task %v has an empty run ID in multi-user mode", taskID)
+			}
 			return util.NewInvalidInputError("a task cannot have an empty run ID in multi-user mode")
 		}
 		if _, ok := authorizedRunIDs[runID]; ok {
@@ -816,7 +819,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 
 	// Check authorization for run IDs (direct access)
 	for _, runID := range runIDs {
-		if err := authorizeRunID(runID); err != nil {
+		if err := authorizeRunID("", runID); err != nil {
 			return err
 		}
 	}
@@ -835,7 +838,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 			if !ok {
 				return util.Wrap(util.NewResourceNotFoundError("task", taskID), "Failed to get task for authorization")
 			}
-			if err := authorizeRunID(task.RunUUID); err != nil {
+			if err := authorizeRunID(taskID, task.RunUUID); err != nil {
 				return err
 			}
 		}
