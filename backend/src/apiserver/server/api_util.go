@@ -15,6 +15,12 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
@@ -24,42 +30,71 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Converts pipeline spec in the form of structpb.Struct to a yaml string.
-// Handles three possible cases:
-// 1) pipeline spec passed directly
-// 2) pipeline spec along with platform specific configs, each as a sub struct
-// 3) pipeline spec as a sub struct, with platform specific field empty
-// Note: this method does not verify the validity of pipeline spec.
-func pipelineSpecStructToYamlString(s *structpb.Struct) (string, error) {
-	var bytes []byte
-	var err error
-	if spec, ok := s.GetFields()["pipeline_spec"]; ok {
-		bytes, err = yaml.Marshal(spec)
-		if err != nil {
-			return "", util.Wrap(err, "Failed to convert pipeline protobuf struct to a yaml string")
-		}
-		if platforms, ok := s.GetFields()["platform_spec"]; ok {
-			bytesPlatforms, err := yaml.Marshal(platforms)
-			if err != nil {
-				return "", util.Wrap(err, "Failed to convert platforms protobuf struct to a yaml string")
+// Write Struct values directly into the JSON encoder. Calling MarshalJSON
+// on the entire protobuf builds a second document that json.Marshal then
+// scans and compacts. Keep maps and lists as their original Go containers.
+var inlineValues = jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, v *structpb.Value) error {
+	switch x := v.GetKind().(type) {
+	case *structpb.Value_StructValue:
+		// JSON skips custom marshalers for nil pointers. Protobuf requires
+		// an explicit NullValue for a null in either container.
+		fields := x.StructValue.GetFields()
+		for _, field := range fields {
+			if field == nil {
+				return errors.New("nil field in pipeline spec")
 			}
-			bytes = append(bytes, []byte("\n---\n")...)
-			bytes = append(bytes, bytesPlatforms...)
 		}
-	} else {
-		bytes, err = yaml.Marshal(s)
-		if err != nil {
-			return "", util.Wrap(err, "Failed to convert pipeline spec protobuf struct to a yaml string")
+		return jsonv2.MarshalEncode(enc, fields)
+	case *structpb.Value_ListValue:
+		values := x.ListValue.GetValues()
+		if slices.Contains(values, nil) {
+			return errors.New("nil list element in pipeline spec")
 		}
+		return jsonv2.MarshalEncode(enc, values)
+	case *structpb.Value_StringValue:
+		return enc.WriteToken(jsontext.String(x.StringValue))
+	case *structpb.Value_BoolValue:
+		return enc.WriteToken(jsontext.Bool(x.BoolValue))
+	case *structpb.Value_NullValue:
+		return enc.WriteToken(jsontext.Null)
+	case *structpb.Value_NumberValue:
+		// Like protobuf JSON, reject NaN and infinities.
+		return jsonv2.MarshalEncode(enc, x.NumberValue)
+	default:
+		return errors.New("unset protobuf value in pipeline spec")
 	}
-	return string(bytes), nil
+})
+
+func marshalInlineDocument(v *structpb.Value) ([]byte, error) {
+	return jsonv2.Marshal(v, jsonv2.WithMarshalers(inlineValues), jsonv2.Deterministic(true),
+		jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
 }
 
-// Converts pipeline spec in yaml string into structpb.Struct (v2).
-// The string may contain multiple yaml documents, where there has to be one doc for pipeline spec,
-// and there may be a second doc for platform specific spec.
-// If platform spec is empty, then return pipeline spec directly. Else, return a struct with
-// pipeline spec and platform spec as subfields.
+// Inline specs can be bare or wrapped with an optional platform spec.
+// Compact JSON is valid YAML, so each document can stay in JSON without
+// rendering block YAML just to parse it again.
+func pipelineSpecStructToManifest(s *structpb.Struct) (string, error) {
+	pipeline, wrapped := s.GetFields()["pipeline_spec"]
+	if !wrapped && s != nil {
+		pipeline = structpb.NewStructValue(s)
+	}
+	manifest, err := marshalInlineDocument(pipeline)
+	if err != nil {
+		return "", util.Wrap(err, "Failed to encode pipeline spec as JSON")
+	}
+	if platform, ok := s.GetFields()["platform_spec"]; wrapped && ok {
+		data, err := marshalInlineDocument(platform)
+		if err != nil {
+			return "", util.Wrap(err, "Failed to encode platform spec as JSON")
+		}
+		manifest = append(manifest, "\n---\n"...)
+		manifest = append(manifest, data...)
+	}
+	return string(manifest), nil
+}
+
+// YamlStringToPipelineSpecStruct reads compact JSON and existing YAML
+// manifests, wrapping the pipeline only when a platform document is present.
 func YamlStringToPipelineSpecStruct(s string) (*structpb.Struct, error) {
 	if s == "" {
 		return nil, nil
@@ -69,31 +104,27 @@ func YamlStringToPipelineSpecStruct(s string) (*structpb.Struct, error) {
 	hasPipelineSpec := false
 	hasPlatformSpec := false
 
-	yamlStrings := strings.Split(s, "\n---\n")
-	for _, yamlString := range yamlStrings {
-		jsonBytes, err := yaml.YAMLToJSON([]byte(yamlString))
-		// Skip empty and null documents, as template.NewV2SpecTemplate does when it
-		// validates the manifest. Otherwise a manifest that passed validation, such
-		// as one built from a null platform_spec, cannot be read back.
-		if err == nil && string(jsonBytes) == "null" {
+	for document := range strings.SplitSeq(s, "\n---\n") {
+		jsonBytes := []byte(document)
+		if !json.Valid(jsonBytes) {
+			var err error
+			jsonBytes, err = yaml.YAMLToJSON(jsonBytes)
+			if err != nil {
+				return nil, util.Wrap(err, "Failed to convert pipelineSpec yaml string into a protobuf struct")
+			}
+		}
+		// Empty and null documents are also skipped at upload time.
+		if bytes.Equal(bytes.TrimSpace(jsonBytes), []byte("null")) {
 			continue
 		}
-		if template.IsPlatformSpecWithKubernetesConfig([]byte(yamlString)) {
+		if template.IsPlatformSpecWithKubernetesConfig(jsonBytes) {
 			hasPlatformSpec = true
-			if err != nil {
-				return nil, util.Wrap(err, "Failed to convert platformSpec yaml string into a protobuf struct")
-			}
-			err = protojson.Unmarshal(jsonBytes, &platformSpec)
-			if err != nil {
+			if err := protojson.Unmarshal(jsonBytes, &platformSpec); err != nil {
 				return nil, util.Wrap(err, "Failed to convert platformSpec yaml string into a protobuf struct")
 			}
 		} else {
 			hasPipelineSpec = true
-			if err != nil {
-				return nil, util.Wrap(err, "Failed to convert pipelineSpec yaml string into a protobuf struct")
-			}
-			err = protojson.Unmarshal(jsonBytes, &pipelineSpec)
-			if err != nil {
+			if err := protojson.Unmarshal(jsonBytes, &pipelineSpec); err != nil {
 				return nil, util.Wrap(err, "Failed to convert pipelineSpec yaml string into a protobuf struct")
 			}
 		}

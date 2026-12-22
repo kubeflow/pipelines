@@ -16,9 +16,7 @@ package template
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -45,89 +43,71 @@ import (
 )
 
 func TestParseSpecFormat(t *testing.T) {
-	tt := []struct {
-		template     string
-		templateType TemplateType
-		wantErr      bool
-	}{{
-		// standard match
-		template: `
-apiVersion: argoproj.io/v1alpha1
-kind: Workflow`,
-		templateType: Unknown,
-		wantErr:      true,
-	}, { // template contains content too
-		template:     awfTemplate,
-		templateType: Unknown,
-		wantErr:      true,
-	}, {
-		// version does not matter
-		template: `
-apiVersion: argoproj.io/v1alpha2
-kind: Workflow`,
-		templateType: Unknown,
-		wantErr:      true,
-	}, {
-		template:     "",
-		templateType: Unknown,
-	}, {
-		template:     "{}",
-		templateType: Unknown,
-	}, {
-		// group incorrect
-		template: `
-apiVersion: pipelines.kubeflow.org/v1alpha1
-kind: Workflow`,
-		templateType: Unknown,
-	}, {
-		// kind incorrect
-		template: `
-apiVersion: argoproj.io/v1alpha1
-kind: CronWorkflow`,
-		templateType: Unknown,
-	}, {
-		template:     `{"abc": "def", "b": {"key": 3}}`,
-		templateType: Unknown,
-	}, {
-		template:     loadYaml(t, "testdata/hello_world.yaml"),
-		templateType: V2,
-	}, {
-		// multi-document V2 pipeline (pipeline spec + platforms section)
-		template:     loadYaml(t, "testdata/pipeline_with_volume.yaml"),
-		templateType: V2,
-	}, {
-		// valid YAML scalar (not a mapping) — not a pipeline spec
-		template:     "not a valid spec",
-		templateType: Unknown,
-	}, {
-		// malformed YAML: unclosed single-quoted scalar
-		template:     "'",
-		templateType: Unknown,
-		wantErr:      true,
-	}, {
-		// malformed YAML: unclosed flow sequence
-		template:     "[",
-		templateType: Unknown,
-		wantErr:      true,
-	}, {
-		// malformed YAML: incomplete directive
-		template:     "%",
-		templateType: Unknown,
-		wantErr:      true,
-	}}
-
-	for _, test := range tt {
-		format, err := inferTemplateFormat([]byte(test.template))
-		if format != test.templateType {
-			t.Errorf("InferTemplateFormat(%s)=%q, expect %q", test.template, format, test.templateType)
+	for _, test := range []struct {
+		template string
+		wantErr  string
+	}{
+		{loadYaml(t, "testdata/hello_world.yaml"), ""},
+		{loadYaml(t, "testdata/pipeline_with_volume.yaml"), ""},
+		{"apiVersion: argoproj.io/v1alpha1\nkind: Workflow", "Argo Workflow pipelines are no longer supported"},
+		{awfTemplate, "Argo Workflow pipelines are no longer supported"},
+		{"apiVersion: argoproj.io/v1alpha2\nkind: Workflow", "Argo Workflow pipelines are no longer supported"},
+		{"apiVersion: pipelines.kubeflow.org/v1alpha1\nkind: Workflow", "unknown template format"},
+		{"apiVersion: argoproj.io/v1alpha1\nkind: CronWorkflow", "unknown template format"},
+		{"", "unknown template format"},
+		{"{}", "unknown template format"},
+		{`{"abc": "def", "b": {"key": 3}}`, "unknown template format"},
+		{"not a valid spec", "unknown template format"},
+		{"'", "failed to parse pipeline spec YAML"},
+		{"[", "failed to parse pipeline spec YAML"},
+		{"%", "failed to parse pipeline spec YAML"},
+	} {
+		tmpl, err := New([]byte(test.template), TemplateOptions{})
+		if test.wantErr != "" {
+			require.ErrorContains(t, err, test.wantErr, test.template)
+			continue
 		}
-		if test.wantErr {
-			require.Error(t, err)
-			assert.False(t, errors.Is(err, io.EOF))
-		} else {
-			require.NoError(t, err)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, V2, tmpl.GetTemplateType())
 	}
+}
+
+func TestNewTemplateJSONDocuments(t *testing.T) {
+	// A literal Unicode next-line character is data in JSON but a line break in YAML.
+	const pipeline = `{"pipelineInfo":{"name":"inline","description":"first` + "\u0085" + `second"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
+	const platform = `{"platforms":{"kubernetes":{}}}`
+	for _, suffix := range []string{"", "\n---\nnull", "\n---\n" + platform} {
+		spec, err := NewV2SpecTemplate([]byte(pipeline+suffix), TemplateOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "first\u0085second", spec.PipelineSpec().GetPipelineInfo().GetDescription())
+		assert.Equal(t, strings.HasSuffix(suffix, platform), spec.PlatformSpec() != nil)
+	}
+	_, err := New([]byte(pipeline+"\n---\n"+pipeline), TemplateOptions{})
+	require.ErrorContains(t, err, "multiple pipeline specs")
+	_, err = New([]byte(strings.Replace(pipeline, "2.1.0", "2.0.0", 1)), TemplateOptions{})
+	require.ErrorContains(t, err, "KFP only supports schema version 2.1.0")
+}
+
+func TestNewTemplateDocumentOrder(t *testing.T) {
+	docs := strings.Split(loadYaml(t, "testdata/pipeline_with_volume.yaml"), "\n---\n")
+	pipeline, platform := docs[0], docs[1]
+	reversed := platform + "\n---\n" + pipeline
+	tmpl, err := New([]byte(reversed), TemplateOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, tmpl.(*V2Spec).PlatformSpec())
+
+	_, err = New([]byte(reversed+"\n---\n"+pipeline), TemplateOptions{})
+	require.ErrorContains(t, err, "multiple pipeline specs provided")
+	_, err = New([]byte(reversed+"\n---\n"+platform), TemplateOptions{})
+	require.ErrorContains(t, err, "multiple platform specs provided")
+
+	// Platform mappings can use YAML keys that encoding/json cannot marshal directly.
+	mixed := "platforms: {kubernetes: {deploymentSpec: {executors: {echo: {true: x, 1: y}}}}}"
+	tmpl, err = New([]byte(pipeline+"\n---\n"+mixed), TemplateOptions{})
+	require.NoError(t, err)
+	spec := tmpl.(*V2Spec).PlatformSpec()
+	require.NotNil(t, spec)
+	assert.Equal(t, map[string]interface{}{"true": "x", "1": "y"}, spec.Platforms["kubernetes"].DeploymentSpec.Executors["echo"].AsMap())
 }
 
 func TestNewTemplateRejectsArgoWithMigrationGuidance(t *testing.T) {

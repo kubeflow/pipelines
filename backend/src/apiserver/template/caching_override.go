@@ -15,11 +15,13 @@
 package template
 
 import (
-	"errors"
+	"bytes"
+	"encoding/json"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"google.golang.org/protobuf/proto"
+	"sigs.k8s.io/yaml"
 )
 
 // withCachingOverride returns a copy of spec in which every task of every DAG
@@ -59,8 +61,8 @@ func withCachingOverride(spec *pipelinespec.PipelineSpec, enableCaching bool) *p
 //
 // Drivers read task specs from the manifest stored with the run, so the
 // override must be applied to that manifest, not only to the compiled
-// workflow. The result is encoded the same way as stored pipeline versions,
-// and any platform spec is kept.
+// workflow. Preserve compact JSON for inline specs and block YAML for
+// existing YAML versions, including their platform document.
 func ApplyCachingOverride(manifest []byte, enableCaching *bool) ([]byte, error) {
 	if enableCaching == nil {
 		return manifest, nil
@@ -70,9 +72,21 @@ func ApplyCachingOverride(manifest []byte, enableCaching *bool) ([]byte, error) 
 		return nil, util.Wrap(err, "Failed to apply enable_caching to the pipeline spec")
 	}
 	tmpl.spec = withCachingOverride(tmpl.spec, *enableCaching)
-	bytes := tmpl.Bytes()
-	if bytes == nil {
-		return nil, util.NewInternalServerError(errors.New("cannot encode the pipeline spec"), "Failed to apply enable_caching to the pipeline spec")
+	format := yaml.JSONToYAML
+	pipeline, platform, hasPlatform := bytes.Cut(manifest, []byte("\n---\n"))
+	if json.Valid(pipeline) && (!hasPlatform || json.Valid(platform)) {
+		format = compactJSON
 	}
-	return bytes, nil
+	rewritten, err := tmpl.encodeManifest(format)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to apply enable_caching to the pipeline spec")
+	}
+	return rewritten, nil
+}
+
+func compactJSON(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(data))
+	err := json.Compact(&buf, data)
+	return buf.Bytes(), err
 }
