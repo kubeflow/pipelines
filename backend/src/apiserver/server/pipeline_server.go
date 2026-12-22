@@ -30,6 +30,7 @@ import (
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -440,6 +441,10 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 	f := &apiv2.Filter{}
 	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
 		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+	}
+	// Check the predicate limit before removing tag predicates below, since they never reach filter.New.
+	if len(f.GetPredicates()) > filter.MaxPredicates {
+		return "", nil, util.NewInvalidInputError("filter must have at most %d predicates", filter.MaxPredicates)
 	}
 
 	var remainingPredicates []*apiv2.Predicate

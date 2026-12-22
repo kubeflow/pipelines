@@ -46,7 +46,7 @@ func (f *Filter) CheckLimits() error {
 	if f == nil {
 		return nil
 	}
-	if f.predicateCount() > MaxPredicates {
+	if f.PredicateCount() > MaxPredicates {
 		return util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
 	}
 	if f.listValueCount() > MaxInValues {
@@ -60,8 +60,11 @@ func (f *Filter) predicateMaps() []map[string][]interface{} {
 	return []map[string][]interface{}{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.in, f.substring}
 }
 
-// predicateCount returns the number of predicates; each value is one SQL term.
-func (f *Filter) predicateCount() int {
+// PredicateCount returns the number of predicates; each value is one SQL term.
+func (f *Filter) PredicateCount() int {
+	if f == nil {
+		return 0
+	}
 	n := 0
 	for _, m := range f.predicateMaps() {
 		for _, vs := range m {

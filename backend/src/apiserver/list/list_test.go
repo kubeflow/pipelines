@@ -1342,3 +1342,34 @@ func TestNewOptionsFromToken_FilterExceedsLimits(t *testing.T) {
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
 	assert.Contains(t, err.Error(), "predicates")
 }
+
+// Tag filters live outside Filter in a page token, so they must count toward MaxPredicates,
+// including when Filter is nil.
+func TestNewOptionsFromToken_TagFiltersExceedLimit(t *testing.T) {
+	makeToken := func(tags int, filterJSON string) string {
+		tagFilters := make(map[string]string, tags)
+		for i := 0; i < tags; i++ {
+			tagFilters[fmt.Sprintf("k%d", i)] = "v"
+		}
+		b, err := json.Marshal(tagFilters)
+		require.NoError(t, err)
+		raw := fmt.Sprintf(`{"KeyFieldName":"ID","SortByFieldName":"Name","Filter":%s,"TagFilters":%s,"TagFiltersRecorded":true}`,
+			filterJSON, b)
+		return base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+
+	_, err := NewOptionsFromToken(makeToken(filter.MaxPredicates, "null"), 10)
+	assert.NoError(t, err, "tag filters at the limit must be accepted")
+
+	for name, token := range map[string]string{
+		"tags only, nil filter": makeToken(filter.MaxPredicates+1, "null"),
+		"tags and filter":       makeToken(filter.MaxPredicates, `{"SUBSTRING":{"pipelines.Name":["v"]}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewOptionsFromToken(token, 10)
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "predicates")
+		})
+	}
+}

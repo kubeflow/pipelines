@@ -193,6 +193,10 @@ func (t *token) unmarshal(pageToken string) error {
 			return err
 		}
 	}
+	// Each tag filter adds a SQL subquery, so tags count toward the predicate limit.
+	if t.Filter.PredicateCount()+len(t.TagFilters) > filter.MaxPredicates {
+		return util.NewInvalidInputError("filter must have at most %d predicates", filter.MaxPredicates)
+	}
 
 	if envelope != "" && envelope != orderingTokenPrefix(t.OrderingVersion) {
 		return util.NewPaginationRestartRequiredError()
