@@ -323,39 +323,40 @@ func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 // field names (e.g. "name", "display_name") that should use case-insensitive
 // comparison; it may be nil when no fields need this treatment.
 func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) error {
-	if f.original != nil {
-		if err := f.original.ReplaceKeys(keyMap, prefix, caseInsensitiveAPIFields); err != nil {
-			return err
-		}
+	// Qualify the full wire criteria once, then derive the SQL and Kubernetes
+	// comparisons from them. Two aliases can map to the same column.
+	normalize := f.original != nil
+	if normalize {
+		*f = *f.original
 	}
 	f.SetCaseInsensitiveFields(keyMap, prefix, caseInsensitiveAPIFields)
 	if prefix != "" {
-		prefix = prefix + "."
+		prefix += "."
 	}
-
-	if err := replaceMapKeys(f.eq, keyMap, prefix); err != nil {
-		return err
+	for _, field := range []*map[string][]any{&f.eq, &f.neq, &f.gt, &f.gte, &f.lt, &f.lte, &f.in, &f.substring} {
+		values := *field
+		if len(values) == 0 {
+			continue
+		}
+		qualified := make(map[string][]any, len(values))
+		// Stable alias order keeps resubmitted criteria identical to the token.
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			column, ok := keyMap[key]
+			if !ok {
+				return util.NewInvalidInputError("no support for filtering on unrecognized field %q", key)
+			}
+			name := prefix + column
+			if previous, ok := qualified[name]; ok {
+				qualified[name] = append(previous, values[key]...)
+				normalize = true
+			} else {
+				qualified[name] = values[key]
+			}
+		}
+		*field = qualified
 	}
-	if err := replaceMapKeys(f.neq, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.gt, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.gte, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.lt, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.lte, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.in, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.substring, keyMap, prefix); err != nil {
-		return err
+	if normalize {
+		return f.normalizeComparisons()
 	}
 	return nil
 }
@@ -381,23 +382,6 @@ func (f *Filter) SetCaseInsensitiveFields(keyMap map[string]string, prefix strin
 	if f.original != nil {
 		f.original.caseInsensitiveKeys = f.caseInsensitiveKeys
 	}
-}
-
-// Replaces string keys in a map and adds a prefix.
-func replaceMapKeys(m map[string][]interface{}, keyMap map[string]string, prefix string) error {
-	keys := make([]string, 0)
-	for k := range m {
-		keys = append(keys, k)
-	}
-	for _, k := range keys {
-		newKey, ok := keyMap[k]
-		if !ok {
-			return util.NewInvalidInputError("no support for filtering on unrecognized field %q", k)
-		}
-		m[prefix+newKey] = m[k]
-		delete(m, k)
-	}
-	return nil
 }
 
 func (f *Filter) FilterK8sPipelines(pipeline v2beta1.Pipeline) (bool, error) {

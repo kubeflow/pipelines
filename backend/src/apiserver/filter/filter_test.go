@@ -1489,3 +1489,40 @@ func TestRepeatedFilterTokenPreservesLegacyCriteria(t *testing.T) {
 		f = &next
 	}
 }
+
+func TestArtifactAliasTokenMatchesFirstPage(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "id", value: "b"},
+		{operation: "NOT_EQUALS", key: "artifact_id", value: "a"},
+		{operation: "NOT_EQUALS", key: "id", value: "b"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.ReplaceKeys(map[string]string{"id": "UUID", "artifact_id": "UUID"}, "artifacts", nil))
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	for _, page := range []*Filter{f, &next} {
+		_, args, err := page.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Equal(t, []any{"a", "b"}, args)
+	}
+	require.Equal(t, f, &next)
+}
+
+func TestRepeatedIntegerTokenPreservesLegacyCriteria(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "count", value: int32(2)},
+		{operation: "NOT_EQUALS", key: "count", value: int32(1)},
+		{operation: "NOT_EQUALS", key: "count", value: int32(2)},
+	})
+	require.NoError(t, err)
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	require.Equal(t, []any{2.0, 1.0}, next.neq["count"])
+	restored, err := json.Marshal(&next)
+	require.NoError(t, err)
+	require.JSONEq(t, string(data), string(restored))
+}
