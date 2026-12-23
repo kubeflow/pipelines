@@ -651,6 +651,47 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         # ParallelFor detection should route to enhanced orchestrator
         # and execute tasks in parallel
 
+    def test_condition_on_parallel_for_loop_item(self):
+        # The condition must see the current loop item, both when the loop
+        # runs over a task output and when it checks a field of a dict item.
+        import tempfile
+
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def make_list() -> List[int]:
+            return [1, 2, 3]
+
+        @dsl.component
+        def mark(directory: str, name: str):
+            import os
+
+            open(os.path.join(directory, name), 'w').close()
+
+        @dsl.pipeline
+        def loop_over_output(directory: str):
+            with dsl.ParallelFor(items=make_list().output) as item:
+                with dsl.If(item == 2):
+                    mark(directory=directory, name='item-2')
+
+        @dsl.pipeline
+        def loop_over_dicts(directory: str):
+            with dsl.ParallelFor(items=[{'a': 1}, {'a': 2}]) as item:
+                with dsl.If(item.a == 2):
+                    mark(directory=directory, name='a-2')
+
+        for pipeline, expected in [
+            (loop_over_output, ['item-2']),
+            (loop_over_dicts, ['a-2']),
+        ]:
+            with self.subTest(pipeline=pipeline.name):
+                with tempfile.TemporaryDirectory() as directory:
+                    pipeline(directory=directory)
+                    self.assertEqual(sorted(os.listdir(directory)), expected)
+
     def test_parallel_for_uses_iterator_policy_parallelism_limit(self):
         local.init(
             local.SubprocessRunner(use_venv=False),

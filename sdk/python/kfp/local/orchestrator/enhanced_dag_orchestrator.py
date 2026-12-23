@@ -21,7 +21,7 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -56,7 +56,9 @@ class ConditionEvaluator:
 
     @staticmethod
     def _prepare_condition(
-        condition: str, io_store: io.IOStore
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Bind channel values and preserve compiler-emitted string data."""
         expression = []
@@ -75,7 +77,7 @@ class ConditionEvaluator:
                 else:
                     reference = direct.group(0)
                 value = ConditionEvaluator._resolve_pipeline_channel(
-                    reference, io_store
+                    reference, io_store, task_inputs
                 )
                 if value is None:
                     raise ValueError(f'Could not resolve channel: {reference}')
@@ -127,17 +129,35 @@ class ConditionEvaluator:
 
     @staticmethod
     def _resolve_pipeline_channel(
-        channel_ref: str, io_store: io.IOStore
+        channel_ref: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
     ) -> Any:
         """Resolve a pipeline channel reference to its actual value.
 
         Args:
             channel_ref: The pipeline channel reference string
             io_store: IOStore containing values
+            task_inputs: Inputs of the condition task. The compiler names
+                the condition's channels after these inputs.
 
         Returns:
             The resolved value
         """
+        # Resolve the condition task's own input like any other task input.
+        # The channel name alone can be misleading: a loop item over a task
+        # output is named "<task>-Output-loop-item", and a field of a dict
+        # loop item ("...-subvar-a") is only reachable through the input's
+        # expression selector.
+        if task_inputs is not None and channel_ref in task_inputs.parameters:
+            single_input = pipeline_spec_pb2.TaskInputsSpec()
+            single_input.parameters[channel_ref].CopyFrom(
+                task_inputs.parameters[channel_ref]
+            )
+            return OrchestratorUtils.make_task_arguments(
+                single_input, io_store
+            )[channel_ref]
+
         # Remove the pipelinechannel-- prefix
         actual_ref = channel_ref.replace('pipelinechannel--', '')
 
@@ -178,7 +198,11 @@ class ConditionEvaluator:
             return None
 
     @staticmethod
-    def evaluate_condition(condition: str, io_store: io.IOStore) -> bool:
+    def evaluate_condition(
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
+    ) -> bool:
         """Evaluate a condition without turning task outputs into Python
         code."""
         if not condition or not condition.strip():
@@ -186,7 +210,7 @@ class ConditionEvaluator:
 
         try:
             expression, values = ConditionEvaluator._prepare_condition(
-                condition, io_store
+                condition, io_store, task_inputs
             )
             tree = ast.parse(expression, mode='eval')
             return bool(ConditionEvaluator._evaluate_node(tree.body, values))
@@ -716,7 +740,7 @@ def run_enhanced_dag(
             elif kind == TaskKind.CONDITION:
                 condition_expr = task_spec.trigger_policy.condition
                 should_execute = condition_evaluator.evaluate_condition(
-                    condition_expr, io_store
+                    condition_expr, io_store, task_spec.inputs
                 )
 
                 if not should_execute:
