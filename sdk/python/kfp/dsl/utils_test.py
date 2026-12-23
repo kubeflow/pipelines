@@ -13,11 +13,81 @@
 # limitations under the License.
 """Tests for kfp.dsl.utils."""
 
+import importlib
+import sys
+import tempfile
+import types
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from absl.testing import parameterized
 
 from kfp.dsl import utils
+
+
+class LoadModuleTest(parameterized.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.directory = self.enter_context(tempfile.TemporaryDirectory())
+        self.name = 'kfp_load_module_test'
+        self.source = Path(self.directory, f'{self.name}.py')
+        self.enter_context(mock.patch.object(sys, 'path', sys.path.copy()))
+        self.enter_context(mock.patch.dict(sys.modules))
+        sys.modules.pop(self.name, None)
+
+    def test_failed_module_is_executed_again_on_import(self):
+        self.source.write_text("partial = True\nraise RuntimeError('boom')\n")
+        sys.path.append(self.directory)
+        original_path = sys.path.copy()
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertEqual(sys.path, original_path)
+        self.assertNotIn(self.name, sys.modules.keys())
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            importlib.import_module(self.name)
+
+    @parameterized.named_parameters(
+        ('_module', types.ModuleType('kfp_load_module_test')), ('_none', None)
+    )
+    def test_failure_restores_previous_entry(self, previous):
+        sys.modules[self.name] = previous
+        self.source.write_text("raise SystemExit('boom')\n")
+        original_path = sys.path.copy()
+
+        with self.assertRaisesRegex(SystemExit, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertIs(sys.modules[self.name], previous)
+        self.assertEqual(sys.path, original_path)
+
+    def test_failure_preserves_path_added_by_module(self):
+        self.source.write_text(
+            "import sys\nsys.path.insert(0, 'extra')\nraise RuntimeError('boom')\n"
+        )
+        original_path = sys.path.copy()
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertEqual(sys.path, ['extra', *original_path])
+
+    def test_success_keeps_module_cached_and_sibling_importable(self):
+        self.source.write_text(
+            'def read_value():\n'
+            '    import kfp_test_sibling\n'
+            '    return kfp_test_sibling.value\n'
+        )
+        Path(self.directory, 'kfp_test_sibling.py').write_text('value = 42\n')
+        sys.modules.pop('kfp_test_sibling', None)
+
+        module = utils.load_module(self.name, self.directory)
+
+        self.assertIs(sys.modules[self.name], module)
+        self.assertEqual(sys.path[0], self.directory)
+        self.assertEqual(module.read_value(), 42)
 
 
 class UtilsTest(parameterized.TestCase):

@@ -44,9 +44,24 @@ def load_module(module_name: str, module_directory: str) -> types.ModuleType:
         location=os.path.join(module_directory, f'{module_name}.py'),
     )
     module = importlib.util.module_from_spec(module_spec)
-    sys.modules[module_spec.name] = module
-    sys.path.insert(0, str(module_directory))
-    module_spec.loader.exec_module(module)
+    directory = str(module_directory)
+    missing = object()
+    previous = sys.modules.get(module_name, missing)
+    sys.modules[module_name] = module
+    sys.path.insert(0, directory)
+    try:
+        module_spec.loader.exec_module(module)
+    except BaseException:
+        if previous is missing:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = previous
+        # Module code may have prepended other paths during execution.
+        for index, entry in enumerate(sys.path):
+            if entry is directory:
+                del sys.path[index]
+                break
+        raise
     return module
 
 
