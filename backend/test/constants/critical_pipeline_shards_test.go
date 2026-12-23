@@ -39,8 +39,8 @@ func TestE2eCriticalShardForPipelineCoversCriticalPipelines(t *testing.T) {
 	if got := shardCounts[E2eCriticalShardA]; got != 17 {
 		t.Errorf("shard A contains %d critical pipelines, want 17", got)
 	}
-	if got := shardCounts[E2eCriticalShardB]; got != 17 {
-		t.Errorf("shard B contains %d critical pipelines, want 17", got)
+	if got := shardCounts[E2eCriticalShardB]; got != 18 {
+		t.Errorf("shard B contains %d critical pipelines, want 18", got)
 	}
 	if got := len(shardCounts); got != 2 {
 		t.Errorf("critical pipelines use %d shard labels, want 2: %v", got, shardCounts)

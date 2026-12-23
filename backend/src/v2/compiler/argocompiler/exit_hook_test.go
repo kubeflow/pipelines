@@ -820,8 +820,10 @@ func TestCompiledFixturesHaveNoUnreachableExitHooks(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
 	fixtures := []string{
 		"essential/exit_tasks_sharing_producer.yaml",
+		"critical/pipeline_with_ignore_upstream_failure_after_several_tasks.yaml",
 		"essential/multi_upstream_ignore_upstream_failure.yaml",
 		"failing/multi_upstream_ignore_upstream_failure_with_failing_producer.yaml",
+		"failing/pipeline_with_ignore_upstream_failure_after_failed_tasks.yaml",
 		"failing/pipeline_with_exit_handler.yaml",
 		"failing/pipeline_with_multiple_exit_handlers.yaml",
 		"pipeline_as_exit_task.yaml",
@@ -1137,4 +1139,67 @@ func TestChainedExitTasksKeepDependsResolvable(t *testing.T) {
 			"%q must run exactly once, invoked from %v", name, exitHookInvocations(wf)[name])
 	}
 	assert.Empty(t, unreachableTemplates(wf))
+}
+
+// exitTaskAfterSingleTaskIR is a pipeline whose print-uri task ignores the
+// failure of its one upstream task, upstream, of component comp-upstream.
+const exitTaskAfterSingleTaskIR = `
+components:
+  comp-upstream:
+    executorLabel: exec-upstream
+  comp-print-uri:
+    executorLabel: exec-print-uri
+deploymentSpec:
+  executors:
+    exec-upstream: %s
+    exec-print-uri:
+      container:
+        command:
+        - sh
+        - -c
+        - echo done
+        image: alpine
+pipelineInfo:
+  name: exit-task-after-single-task
+root:
+  dag:
+    tasks:
+      upstream:
+        componentRef:
+          name: comp-upstream
+        taskInfo:
+          name: upstream
+      print-uri:
+        componentRef:
+          name: comp-print-uri
+        dependentTasks:
+        - upstream
+        taskInfo:
+          name: print-uri
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+`
+
+// GH-16245. An upstream task that compiles to a single Argo task, an importer
+// or a Kubernetes-only task such as CreatePVC, carries the exit hook of a task
+// that ignores its failure, so that task runs after it.
+func TestExitHookAttachedToSingleArgoTaskUpstreams(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	for name, executor := range map[string]string{
+		"importer":   `{importer: {artifactUri: {constant: gs://bucket/dataset}, typeSchema: {schemaTitle: system.Dataset, schemaVersion: 0.0.1}}}`,
+		"create pvc": `{container: {image: argostub/createpvc}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			templates := compileIRString(t, fmt.Sprintf(exitTaskAfterSingleTaskIR, executor))
+			hooked := map[string]string{}
+			for _, task := range templates["root"].DAG.Tasks {
+				if hook, found := task.Hooks[wfapi.ExitLifecycleEvent]; found {
+					hooked[task.Name] = hook.Template
+				}
+			}
+			assert.Equal(t, map[string]string{"upstream": "exit-hook-root-print-uri"}, hooked)
+		})
+	}
 }
