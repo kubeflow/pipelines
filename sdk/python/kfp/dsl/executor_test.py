@@ -127,6 +127,34 @@ class ExecutorTest(parameterized.TestCase):
         ):
             test_executor.write_output_parameter_value('Output', {1})
 
+    @parameterized.parameters(
+        ([{1}], list),
+        ({'nested': {1}}, dict),
+    )
+    def test_nested_unsupported_value_leaves_metadata_file_unchanged(
+        self, return_value, return_type
+    ):
+        metadata_path = os.path.join(self._test_dir, 'output_metadata.json')
+        with open(metadata_path, 'w') as f:
+            f.write('{"existing": true}')
+
+        def test_func() -> return_type:
+            return return_value
+
+        test_executor = executor.Executor(
+            executor_input={
+                'inputs': {},
+                'outputs': {'outputFile': metadata_path},
+            },
+            function_to_execute=test_func,
+        )
+
+        with self.assertRaisesRegex(TypeError, 'set is not JSON serializable'):
+            test_executor.write_executor_output(test_func())
+
+        with open(metadata_path) as f:
+            self.assertEqual(f.read(), '{"existing": true}')
+
     def test_builtin_generic_list_parameter(self):
         if sys.version_info < (3, 9):
             self.skipTest('Built-in generics require Python >= 3.9')

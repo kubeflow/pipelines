@@ -258,6 +258,10 @@ class Executor:
                 f'{type(value)}: {value!r}. Return a str, int, float, bool, '
                 'list or dict.'
             )
+        if isinstance(value, (list, dict)):
+            # Fail on unserializable contents before write_executor_output()
+            # opens (and truncates) the metadata file.
+            json.dumps(value)
 
         if not self.excutor_output.get('parameterValues'):
             self.excutor_output['parameterValues'] = {}
