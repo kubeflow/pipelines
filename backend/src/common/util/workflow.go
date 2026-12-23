@@ -1124,6 +1124,7 @@ func (w *Workflow) NodeStatuses() map[string]NodeStatus {
 			Message:      node.Message,
 			BoundaryID:   node.BoundaryID,
 			TemplateName: node.TemplateName,
+			Hooked:       node.NodeFlag != nil && node.NodeFlag.Hooked,
 		}
 	}
 	return rev

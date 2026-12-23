@@ -1493,22 +1493,6 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if err := r.resetRetriedTaskState(run); err != nil {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error resetting task attempt state", runId)
 	}
-	// Renew the claim lease right before touching the workflow. A report that sees the claim age
-	// out accepts it as abandoned and records the old attempt's failure on the tasks the reset above
-	// touched; that is only correct if this worker never goes on to resubmit the workflow. The
-	// renewal and that acceptance are compare-and-sets on the same row, so exactly one of them
-	// commits: if the claim was already accepted, stop here and leave the workflow alone. A worker
-	// that stalls again for longer than the grace period after this point can still lose the claim,
-	// which is why the renewal sits as close to the workflow write as it can.
-	renewed, renewError := r.runStore.RenewRetryClaim(runId, claimGeneration)
-	if renewError != nil {
-		return util.NewInternalServerError(renewError, "Failed to retry run %s due to error renewing its retry claim", runId)
-	}
-	if !renewed {
-		return util.NewUnavailableServerError(
-			fmt.Errorf("retry claim generation %d of run %s is no longer held", claimGeneration, runId),
-			"Failed to retry run %s because its retry claim expired and was resolved by a workflow report - try again later", runId)
-	}
 	newExecSpec, err = r.updateOrCreateRetryWorkflow(ctx, namespace, runId, newExecSpec)
 	if err != nil {
 		// Workflow reconciliation failed. Kubernetes timeouts and 5xx responses
@@ -2511,7 +2495,6 @@ func (r *ResourceManager) reportWorkflowResource(
 	// This fence runs before the persisted-final-state deletion below so a
 	// stale snapshot can neither overwrite the row nor delete the live
 	// workflow that a retry has since resubmitted under the same name.
-	acceptedAbandonedClaim := false
 	if updateError == nil && run.RetryGeneration > 0 && execStatus.IsInFinalState() {
 		if reportedGeneration := reportedRetryGeneration(objMeta); reportedGeneration < run.RetryGeneration {
 			claimAge := r.time.Now().Unix() - run.RetryClaimedAtInSec
@@ -2546,7 +2529,6 @@ func (r *ResourceManager) reportWorkflowResource(
 			// last real state instead of staying PENDING forever.
 			glog.Warningf("Accepting terminal report with stale retry generation %d for run %s: claim (generation %d) is older than %v and provably not applied",
 				reportedGeneration, runId, run.RetryGeneration, retryClaimGracePeriod())
-			acceptedAbandonedClaim = true
 		}
 	}
 
@@ -2592,23 +2574,13 @@ func (r *ResourceManager) reportWorkflowResource(
 		run.FinishedAtInSec = execStatus.FinishedAt()
 		run.WorkflowRuntimeManifest = model.LargeText(execSpec.ToStringForStore())
 		var updated bool
-		switch {
-		case execStatus.IsInFinalState() && acceptedAbandonedClaim:
-			// Compare-and-set on the claim lease: a retry worker that renewed it after the age
-			// check above still holds the claim, and this report must not take it over.
-			updated, updateError = r.runStore.UpdateRunIfAbandonedClaimUnchanged(
-				run,
-				expectedWorkflowRuntimeManifest,
-				expectedPipelineRuntimeManifest,
-				run.RetryClaimedAtInSec,
-			)
-		case execStatus.IsInFinalState():
+		if execStatus.IsInFinalState() {
 			updated, updateError = r.runStore.UpdateRunIfRuntimeManifestsUnchanged(
 				run,
 				expectedWorkflowRuntimeManifest,
 				expectedPipelineRuntimeManifest,
 			)
-		default:
+		} else {
 			updated, updateError = r.runStore.UpdateRunFromWorkflow(
 				run,
 				expectedState,
@@ -2660,11 +2632,6 @@ func (r *ResourceManager) reportWorkflowResource(
 		// reach task failure reconciliation just the same, so this check is not limited to that
 		// case.
 		reportedGeneration := reportedRetryGeneration(objMeta)
-		// An abandoned claim never applied its retry, so this report is current evidence for the
-		// tasks the retry reset. Use the live generation so they are not skipped or fenced out.
-		if acceptedAbandonedClaim {
-			reportedGeneration = run.RetryGeneration
-		}
 		staleRetryGenerationReport := run.RetryGeneration > 0 && reportedGeneration < run.RetryGeneration
 		if err := r.persistTaskLifecycleMessages(run.Tasks, execSpec, staleRetryGenerationReport, reportedGeneration); err != nil {
 			return nil, util.Wrapf(err, "Failed to persist pod lifecycle messages for run %s", run.UUID)
@@ -4625,8 +4592,10 @@ const (
 // isExitHookBoundaryNode reports whether the node is the Retry wrapper of an exit handler's hook
 // DAG. The driver records the exit task's parent as the KFP task around the hook, but in the
 // workflow the exit task sits one Retry deeper, inside this wrapper, which has no task of its own.
+// The template name alone is not enough: an ordinary component named like "exit-hook-analysis"
+// produces the same name, so the engine's own hook flag must agree.
 func isExitHookBoundaryNode(node util.NodeStatus) bool {
-	return node.Type == "Retry" && strings.HasPrefix(node.TemplateName, compilerExitHookPrefix)
+	return node.Type == "Retry" && node.Hooked && strings.HasPrefix(node.TemplateName, compilerExitHookPrefix)
 }
 
 // isWorkflowEntrypointNode reports whether the node is the Retry wrapper the workflow's own root
@@ -4645,9 +4614,7 @@ func isCompilerWrapperNode(id string, g *nodeGraph, tasksByUUID map[string]*mode
 	}
 	// The inner compiler wrapper ("root") sits exactly two hops below the outermost
 	// parentless Retry. Structure alone is not enough: a real task nested one level
-	// inside a top-level task has the same hop count. The tiebreaker is the parentless
-	// ancestor's DisplayName: the compiler's outermost wrapper carries the run name,
-	// which never matches a task name, while a real top-level task does.
+	// inside a top-level task has the same hop count.
 	hop1, ok := g.parent(id)
 	if !ok {
 		return false
@@ -4659,8 +4626,14 @@ func isCompilerWrapperNode(id string, g *nodeGraph, tasksByUUID map[string]*mode
 	if _, hasHop3 := g.parent(hop2); hasHop3 {
 		return false
 	}
-	// hop2 is the parentless Retry at the absolute top. If its DisplayName matches
-	// any task in the run, it is a real task (not the compiler's wrapper).
+	// hop2 is the parentless Retry at the absolute top. The compiler's outermost wrapper runs the
+	// entrypoint template, which identifies it whatever the run is called: a task can share the
+	// run's name, so the name cannot tell the two apart.
+	if top := g.nodes[hop2]; top.TemplateName != "" {
+		return isWorkflowEntrypointNode(top)
+	}
+	// The engine recorded no template for it, so fall back on the name: the wrapper carries the run
+	// name, which a real top-level task would not share.
 	topName := g.nodes[hop2].DisplayName
 	for _, task := range tasksByUUID {
 		if task.Name == topName {

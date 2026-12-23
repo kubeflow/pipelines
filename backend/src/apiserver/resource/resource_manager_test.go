@@ -10201,8 +10201,8 @@ func exitHookNodes() map[string]util.NodeStatus {
 		"root0":     {ID: "root0", DisplayName: "root(0)", Type: "DAG", TemplateName: "root", State: "Running", Children: []string{"work", "hook"}, BoundaryID: "workflow0"},
 		"work":      {ID: "work", DisplayName: "work", Type: "Retry", State: "Succeeded", Children: []string{"work0"}, BoundaryID: "root0"},
 		"work0":     {ID: "work0", DisplayName: "work(0)", Type: "DAG", State: "Succeeded", BoundaryID: "root0"},
-		"hook":      {ID: "hook", DisplayName: "work.hooks.exit", Type: "Retry", TemplateName: hookTemplate, State: "Failed", Children: []string{"hook0"}, BoundaryID: "root0"},
-		"hook0":     {ID: "hook0", DisplayName: "work.hooks.exit(0)", Type: "DAG", TemplateName: hookTemplate, State: "Failed", Children: []string{"print-op"}, BoundaryID: "root0"},
+		"hook":      {ID: "hook", DisplayName: "work.hooks.exit", Type: "Retry", TemplateName: hookTemplate, Hooked: true, State: "Failed", Children: []string{"hook0"}, BoundaryID: "root0"},
+		"hook0":     {ID: "hook0", DisplayName: "work.hooks.exit(0)", Type: "DAG", TemplateName: hookTemplate, Hooked: true, State: "Failed", Children: []string{"print-op"}, BoundaryID: "root0"},
 		"print-op":  {ID: "print-op", DisplayName: "print-op", Type: "Retry", State: "Failed", Children: []string{"print-pod"}, BoundaryID: "hook0"},
 		"print-pod": {ID: "print-pod", DisplayName: "print-op(0)", Type: "Pod", State: "Failed", Message: "main: OOMKilled (exit code 137)", BoundaryID: "hook0"},
 	}
@@ -10240,6 +10240,57 @@ func TestFindScopedTaskNode_ExitHookDAGDoesNotCountAsNesting(t *testing.T) {
 	}
 	_, ok = findScopedTaskNode(tasks["print-op"], nodes, tasks)
 	assert.False(t, ok, "an unrecognized extra Retry ancestor is still extra nesting")
+}
+
+// An ordinary component can be named like the compiler's generated hook templates. Without the
+// engine's own hook flag the extra Retry is real nesting, not a transparent hook boundary, so a
+// top-level task must not be matched to the node of a task nested under it.
+func TestFindScopedTaskNode_OrdinaryComponentNamedLikeAnExitHookIsRealNesting(t *testing.T) {
+	nodes := exitHookNodes()
+	for _, key := range []string{"hook", "hook0"} {
+		node := nodes[key]
+		node.TemplateName = "exit-hook-analysis"
+		node.Hooked = false
+		nodes[key] = node
+	}
+	tasks := exitHookTasks(t)
+
+	_, ok := findScopedTaskNode(tasks["print-op"], nodes, tasks)
+	assert.False(t, ok, "a Retry that merely has a hook-like template name, and was not started as a hook, is real nesting")
+
+	// Control: the same names with the engine's hook flag set are the generated hook boundary.
+	for _, key := range []string{"hook", "hook0"} {
+		node := nodes[key]
+		node.Hooked = true
+		nodes[key] = node
+	}
+	id, ok := findScopedTaskNode(tasks["print-op"], nodes, tasks)
+	require.True(t, ok)
+	assert.Equal(t, "print-op", id)
+}
+
+// The compiler's inner "root" wrapper is identified by the entrypoint template of the outermost
+// Retry, not by that Retry's name. A task sharing the run's name must not stop the wrapper from
+// being recognized, or a user task named "root" that has no node of its own would be matched to the
+// wrapper and take its failure.
+func TestFindScopedTaskNode_RootWrapperIsRecognizedEvenWhenATaskSharesTheRunName(t *testing.T) {
+	nodes := map[string]util.NodeStatus{
+		"workflow":     {ID: "workflow", DisplayName: "my-pipeline-run", Type: "Retry", TemplateName: "entrypoint", State: "Failed", Children: []string{"workflow0"}},
+		"workflow0":    {ID: "workflow0", DisplayName: "my-pipeline-run(0)", Type: "DAG", TemplateName: "entrypoint", State: "Failed", Children: []string{"root"}},
+		"root":         {ID: "root", DisplayName: "root", Type: "Retry", State: "Failed", Children: []string{"root0"}, BoundaryID: "workflow0"},
+		"root0":        {ID: "root0", DisplayName: "root(0)", Type: "DAG", State: "Failed", Children: []string{"sibling", "omitted-root"}, BoundaryID: "workflow0"},
+		"sibling":      {ID: "sibling", DisplayName: "sibling", Type: "Retry", State: "Failed", Children: []string{"sibling-pod"}, BoundaryID: "root0", Message: "main: OOMKilled (exit code 137)"},
+		"sibling-pod":  {ID: "sibling-pod", DisplayName: "sibling(0)", Type: "Pod", State: "Failed", Message: "main: OOMKilled (exit code 137)", BoundaryID: "root0"},
+		"omitted-root": {ID: "omitted-root", DisplayName: "root", Type: "Skipped", State: "Omitted", BoundaryID: "root0"},
+	}
+	tasks := map[string]*model.Task{
+		"wf-root":   {UUID: "wf-root", Name: "wf-root"},
+		"same-name": scopedTask(t, "same-name", "my-pipeline-run", "wf-root"),
+		"user-root": scopedTask(t, "user-root", "root", "wf-root"),
+	}
+
+	_, ok := findScopedTaskNode(tasks["user-root"], nodes, tasks)
+	assert.False(t, ok, "a task with no node of its own must not take the compiler wrapper's failure, even when another task is named like the run")
 }
 
 // The parentless workflow Retry is the outer wrapper the run name labels, not a task. A task that
