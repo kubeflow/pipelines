@@ -122,6 +122,10 @@
 
 ## Bug fixes and other changes
 
+* Local caching includes `DockerRunner` environment overrides in the cache key,
+  so changing the effective task environment executes the component again.
+  Explicit custom cache keys retain their existing behavior.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
