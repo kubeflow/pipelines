@@ -135,8 +135,10 @@ func resolveParameterInput(
 	v, ioType, err := resolveInputParameter(opts, paramSpec, opts.ParentTask.GetInputs().GetParameters(), index)
 	if err != nil {
 		// A null optional input takes its default value if it has one, and is
-		// skipped otherwise.
-		if errors.Is(err, ErrResolvedParameterNull) && destination != nil && destination.IsOptional {
+		// skipped otherwise. A channel with no value inside the input's text
+		// is not a null input: the input has a value that cannot be built.
+		if errors.Is(err, ErrResolvedParameterNull) && !errors.Is(err, errNullPipelineChannelInText) &&
+			destination != nil && destination.IsOptional {
 			if destination.GetDefaultValue() == nil {
 				return nil, nil
 			}
@@ -288,6 +290,19 @@ func resolveParameterList(
 }
 
 // wholePipelineChannel reports whether s is exactly one pipeline channel placeholder, and returns its parameter name.
+// errNullPipelineChannelInText marks a pipeline channel with no value inside
+// text. Errors that carry it also match ErrResolvedParameterNull.
+var errNullPipelineChannelInText = errors.New("a pipeline channel with no value has no text to splice into a string")
+
+// isNullValue reports whether value is absent or a protobuf null.
+func isNullValue(value *structpb.Value) bool {
+	if value == nil {
+		return true
+	}
+	_, isNull := value.GetKind().(*structpb.Value_NullValue)
+	return isNull
+}
+
 func wholePipelineChannel(s string) (string, bool) {
 	isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(s)
 	if isMatch && isPipelineChannel && s == "{{$.inputs.parameters['"+paramName+"']}}" {
@@ -305,8 +320,14 @@ func resolvePipelineChannelsInValue(value *structpb.Value, resolveChannel func(p
 	case *structpb.Value_StringValue:
 		interpolated, err := common.ReplacePipelineChannels(kind.StringValue, func(paramName string) (string, error) {
 			resolved, err := resolveChannel(paramName)
+			if errors.Is(err, ErrResolvedParameterNull) {
+				return "", fmt.Errorf("%w: %w", errNullPipelineChannelInText, err)
+			}
 			if err != nil {
 				return "", err
+			}
+			if isNullValue(resolved) {
+				return "", fmt.Errorf("pipeline channel %s: %w: %w", paramName, errNullPipelineChannelInText, ErrResolvedParameterNull)
 			}
 			return util.PBValueToText(resolved)
 		})
@@ -347,7 +368,7 @@ func resolvePipelineChannelsInMember(member *structpb.Value, resolveChannel func
 		return resolvePipelineChannelsInValue(member, resolveChannel)
 	}
 	resolved, err := resolveChannel(paramName)
-	if errors.Is(err, ErrResolvedParameterNull) {
+	if errors.Is(err, ErrResolvedParameterNull) || (err == nil && isNullValue(resolved)) {
 		return structpb.NewNullValue(), nil
 	}
 	return resolved, err
