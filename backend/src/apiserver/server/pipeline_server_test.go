@@ -489,6 +489,24 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			wantErr:    true,
 			errMsg:     "only EQUALS operation is supported",
 		},
+		{
+			name:       "raw JSON tag predicate preserves plus sign",
+			filterSpec: `{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml+gpu"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "raw JSON tag predicate preserves literal percent",
+			filterSpec: `{"predicates":[{"key":"tags.note","operation":"EQUALS","string_value":"100%_done"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"note": "100%_done"},
+		},
+		{
+			name:       "raw JSON mixed tag and non-tag preserves special characters",
+			filterSpec: `{"predicates":[{"key":"display_name","operation":"EQUALS","stringValue":"model+v2"},{"key":"tags.note","operation":"EQUALS","string_value":"a%20b"}]}`,
+			wantFilter: "non-empty",
+			wantTags:   map[string]string{"note": "a%20b"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -506,6 +524,12 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			}
 			if tt.wantFilter != "" {
 				assert.NotEmpty(t, remainingFilter)
+			}
+			if tt.name == "raw JSON mixed tag and non-tag preserves special characters" {
+				parsed, parseErr := parseAPIFilter(remainingFilter)
+				require.NoError(t, parseErr)
+				require.Len(t, parsed.GetPredicates(), 1)
+				assert.Equal(t, "model+v2", parsed.GetPredicates()[0].GetStringValue())
 			}
 			// For the "no tag predicates" case, the original filter should be returned unchanged
 			if tt.wantTags == nil && tt.filterSpec != "" {

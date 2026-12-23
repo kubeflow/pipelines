@@ -184,6 +184,57 @@ func TestParseAPIFilter_DecodesEncodedString(t *testing.T) {
 	}
 }
 
+func TestParseAPIFilter_RawAndEncodedSpecialCharacters(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "raw JSON preserves plus sign",
+			in:   `{"predicates":[{"operation":"EQUALS","key":"display_name","stringValue":"model+v2"}]}`,
+			want: "model+v2",
+		},
+		{
+			name: "raw JSON preserves literal percent",
+			in:   `{"predicates":[{"operation":"EQUALS","key":"display_name","stringValue":"100%_done"}]}`,
+			want: "100%_done",
+		},
+		{
+			name: "raw JSON preserves literal percent-hex sequence",
+			in:   `{"predicates":[{"operation":"EQUALS","key":"display_name","stringValue":"a%20b"}]}`,
+			want: "a%20b",
+		},
+		{
+			name: "pre-encoded JSON still decodes once",
+			in:   "%7B%22predicates%22%3A%5B%7B%22operation%22%3A%22EQUALS%22%2C%22key%22%3A%22display_name%22%2C%22stringValue%22%3A%22model%2Bv2%22%7D%5D%7D",
+			want: "model+v2",
+		},
+		{
+			name: "pre-encoded JSON with encoded percent still decodes once",
+			in:   "%7B%22predicates%22%3A%5B%7B%22operation%22%3A%22EQUALS%22%2C%22key%22%3A%22display_name%22%2C%22stringValue%22%3A%22100%25_done%22%7D%5D%7D",
+			want: "100%_done",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseAPIFilter(tt.in)
+			require.NoError(t, err)
+			want := &apiv2.Filter{
+				Predicates: []*apiv2.Predicate{
+					{
+						Key:       "display_name",
+						Operation: apiv2.Predicate_EQUALS,
+						Value:     &apiv2.Predicate_StringValue{StringValue: tt.want},
+					},
+				},
+			}
+			assert.Empty(t, cmp.Diff(want, got, protocmp.Transform()))
+		})
+	}
+}
+
 type fakeListable struct {
 	PrimaryKey       string
 	FakeName         string

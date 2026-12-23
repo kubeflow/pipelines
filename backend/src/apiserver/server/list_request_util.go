@@ -29,19 +29,34 @@ import (
 
 const defaultPageSize = 20
 
-// parseAPIFilter attempts to decode a url-encoded JSON-stringified api
-// filter object. An empty string is considered valid input, and equivalent to
-// the nil filter, which trivially does nothing.
+// parseAPIFilter attempts to decode a JSON-stringified or url-encoded
+// JSON-stringified api filter object. Raw JSON is parsed before calling
+// url.QueryUnescape so callers that pass unencoded JSON (such as the Python
+// SDK over HTTP/grpc-gateway) do not have literal '+', '%', or '%XX'
+// sequences corrupted or rejected by a second unescape. An empty string is
+// considered valid input, and equivalent to the nil filter, which trivially
+// does nothing.
 func parseAPIFilter(encoded string) (*apiv2.Filter, error) {
 	if encoded == "" {
 		return nil, nil
+	}
+	if f, err := unmarshalAPIFilterJSON(encoded); err == nil {
+		return f, nil
 	}
 	decoded, err := url.QueryUnescape(encoded)
 	if err != nil {
 		return nil, util.NewInvalidInputError("failed to parse valid filter from %q: %v", encoded, err)
 	}
 
-	transformedJSON, err := transformJSONForBackwardCompatibility(decoded)
+	f, err := unmarshalAPIFilterJSON(decoded)
+	if err != nil {
+		return nil, util.NewInvalidInputError("failed to parse valid filter from %q: %v", encoded, err)
+	}
+	return f, nil
+}
+
+func unmarshalAPIFilterJSON(raw string) (*apiv2.Filter, error) {
+	transformedJSON, err := transformJSONForBackwardCompatibility(raw)
 	if err != nil {
 		fmt.Printf("Failed to transform JSON: %v\n", err)
 		return nil, err
@@ -49,7 +64,7 @@ func parseAPIFilter(encoded string) (*apiv2.Filter, error) {
 
 	f := &apiv2.Filter{}
 	if err := protojson.Unmarshal([]byte(transformedJSON), f); err != nil {
-		return nil, util.NewInvalidInputError("failed to parse valid filter from %q: %v", encoded, err)
+		return nil, err
 	}
 	return f, nil
 }
