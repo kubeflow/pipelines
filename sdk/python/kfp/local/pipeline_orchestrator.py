@@ -39,7 +39,9 @@ def run_local_pipeline(
     # validate and access all global state in this function, not downstream
     config.LocalExecutionConfig.validate()
     return _run_local_pipeline_implementation(
-        pipeline_spec=pipeline_spec,
+        pipeline_spec=placeholder_utils.expand_authored_workspace_paths(
+            pipeline_spec
+        ),
         arguments=arguments,
         raise_on_error=config.LocalExecutionConfig.instance.raise_on_error,
         pipeline_root=config.LocalExecutionConfig.instance.pipeline_root,

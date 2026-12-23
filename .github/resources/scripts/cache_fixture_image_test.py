@@ -42,6 +42,41 @@ def source(name):
 
 
 class CacheFixtureImageTest(unittest.TestCase):
+    def test_mlflow_executes_checkout_sdk_without_runtime_install(self) -> None:
+        image = 'kfp-mlflow-fixture:checkout'
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(
+                [
+                    sys.executable,
+                    prepare.__file__,
+                    directory,
+                    '--mlflow-image',
+                    image,
+                ],
+                check=True,
+            )
+            for filename in [
+                'valid/critical/add_numbers.yaml',
+                'valid/critical/parallel_for_after_dependency.yaml',
+                'valid/failing/fail_v2.yaml',
+                'valid/critical/producer_consumer_param_pipeline.yaml',
+            ]:
+                source = ROOT / 'test_data/sdk_compiled_pipelines' / filename
+                original = yaml.safe_load(source.read_text())
+                expected = copy.deepcopy(original)
+                if 'producer_consumer' not in filename:
+                    for executor in expected['deploymentSpec'][
+                        'executors'
+                    ].values():
+                        container = executor['container']
+                        self.assertIn('kfp==', container['command'][2])
+                        container['command'] = container['command'][3:]
+                        container['image'] = image
+                actual = (Path(directory) / filename).read_text()
+                self.assertNotIn('kfp==', actual)
+                self.assertNotIn('git+', actual)
+                self.assertEqual(yaml.safe_load(actual), expected)
+
     def test_kind_load_is_retried(self):
         script = (
             ROOT / '.github/resources/scripts/build-cache-fixture-image.sh'
@@ -241,8 +276,12 @@ class CacheFixtureImageTest(unittest.TestCase):
         return output.getvalue()
 
     def run_image_preparation(
-        self, archive, failure='', platform='linux/amd64'
-    ):
+        self,
+        archive: bytes,
+        failure: str = '',
+        platform: str = 'linux/amd64',
+        mode: str = 'cache',
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             binaries = work / 'bin'
@@ -251,7 +290,7 @@ class CacheFixtureImageTest(unittest.TestCase):
             exported.write_bytes(archive)
             log = work / 'commands'
             log.touch()
-            for command in ('docker', 'kind', 'python'):
+            for command in ('docker', 'kind', 'python', 'uv'):
                 stub = binaries / command
                 stub.write_text(
                     '#!/bin/bash\n'
@@ -262,6 +301,7 @@ class CacheFixtureImageTest(unittest.TestCase):
                     'if [[ "$command $1" == "docker inspect" ]]; then echo node-image; fi\n'
                     'if [[ "$command $1 $2" == "docker image inspect" ]]; then echo "$NODE_PLATFORM"; fi\n'
                     'if [[ "$command $1" == "docker exec" ]]; then cat "$EXPORT_ARCHIVE"; fi\n'
+                    'if [[ "$command $1" == "uv build" ]]; then mkdir -p "$6"; touch "$6/kfp-2.17.0-py3-none-any.whl"; fi\n'
                     # Confirm validation does not alter the loaded bytes.
                     'if [[ "$command $1" == "docker load" ]]; then cmp "$EXPORT_ARCHIVE" "$3" || exit 2; fi\n'
                     'if [[ "$*" == *--image-matrix* ]]; then echo "python:3.12 2.13.0 kfp-cache-fixture:2.13.0-python3.12"; fi\n'
@@ -276,6 +316,7 @@ class CacheFixtureImageTest(unittest.TestCase):
                     ),
                     'test',
                     str(work / 'output'),
+                    mode,
                 ],
                 cwd=ROOT,
                 env={
@@ -291,6 +332,26 @@ class CacheFixtureImageTest(unittest.TestCase):
                 text=True,
             )
             return result, log.read_text()
+
+    def test_mlflow_builds_checkout_wheel_and_loads_matching_image(
+        self,
+    ) -> None:
+        result, commands = self.run_image_preparation(
+            self.image_archive(), mode='mlflow'
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        sha = subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True
+        ).strip()
+        image = f'kfp-mlflow-fixture:{sha}'
+        self.assertIn('uv build --package kfp --wheel', commands)
+        self.assertNotIn('pip wheel', commands)
+        self.assertIn('docker build --network=none --pull=false', commands)
+        self.assertIn(
+            'PYTHON_BASE=python:3.11 --build-arg KFP_VERSION=2.17.0', commands
+        )
+        self.assertIn(f'kind load docker-image --name test {image}', commands)
+        self.assertIn(f'--mlflow-image {image}', commands)
 
     def test_image_preparation_loads_complete_archive_for_node_platform(self):
         for platform in ('linux/amd64', 'linux/arm64'):

@@ -1,7 +1,7 @@
 [project]
 name = "kfp-workspace"
 version = "0.0.0"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
   "kfp",
 ]
@@ -42,6 +42,8 @@ kfp = { workspace = true }
 [tool.uv]
 # Shared constraints applied during resolution for ALL workspace members
 constraint-dependencies = [
+  # Keep every Python resolution on a patched Soup Sieve release.
+  "soupsieve>=4",
   # GCPC's supported Vertex AI dependency does not support protobuf 7 yet.
   "protobuf>=6.33.5,<7",
   "kubernetes>=8.0.0",
@@ -54,7 +56,7 @@ constraint-dependencies = [
 # Linting tools (pinned to avoid new lint failures)
 lint = [
   "docformatter==1.7.7",
-  "pylint==4.1.3",
+  "pylint==4.1.4",
   "ruff==0.17.6",
 ]
 
@@ -64,12 +66,12 @@ test = [
   "docker",
   # Older 1.x releases import removed kfp.dsl internals. Do not let dependency
   # resolution backtrack to them when a newer protobuf is incompatible.
-  "google-cloud-pipeline-components>=2.23.0",
+  "google-cloud-pipeline-components>=2.23.1",
   "kfp[notebooks]",
   "kubernetes",
   "nbformat",
   "pip",
-  "pydantic>=2.14.3",
+  "pydantic>=2.14.4",
   # pytest 9.0.3 contains the tmpdir handling fix.
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",

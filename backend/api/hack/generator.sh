@@ -145,6 +145,11 @@ swagger generate client \
     -m healthz_model \
     -t backend/api/${API_VERSION}/go_http_client
 
+# Preserve exported filter fields and methods for v2 and v2beta1 callers.
+# go-swagger 0.37 changed the initialism in these names from Ids to IDs.
+sed -i -- 's/ArtifactIDs/ArtifactIds/g; s/RunIDs/RunIds/g; s/TaskIDs/TaskIds/g' \
+    backend/api/${API_VERSION}/go_http_client/artifact_client/artifact_service/list_artifact_tasks_parameters.go
+
 # Fix go-swagger's generated types and JSON tags for int64 query-compatible fields.
 # See https://github.com/go-swagger/go-swagger/issues/1381 for details.
 sed -i -- 's/MaxConcurrency int64 `json:"max_concurrency,omitempty"`/MaxConcurrency int64 `json:"max_concurrency,omitempty,string"`/g' backend/api/${API_VERSION}/go_http_client/recurring_run_model/${API_VERSION}_recurring_run.go

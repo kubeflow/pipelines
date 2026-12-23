@@ -170,3 +170,21 @@ class ExitHandlerTest(unittest.TestCase):
             compiler.Compiler().compile(
                 pipeline_func=my_pipeline, package_path=package_path
             )
+
+    def test_exit_task_not_pipeline_task_raises(self):
+        """Tests that passing an uncalled component raises TypeError."""
+
+        @dsl.component
+        def cleanup():
+            pass
+
+        with self.assertRaisesRegex(
+            TypeError,
+            r'exit_task must be a PipelineTask, got PythonComponent\.'
+            r' Did you forget to call the component\? For example: dsl\.ExitHandler\(my_component\(\)\)\.',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                with dsl.ExitHandler(cleanup):
+                    pass

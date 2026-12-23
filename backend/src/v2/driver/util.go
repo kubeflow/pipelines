@@ -479,16 +479,20 @@ func handleInputTaskArtifactsCreation(
 ) error {
 	var artifactTasks []*apiV2.ArtifactTask
 	for _, am := range artifactMetadata {
-		for _, artifact := range am.ArtifactIO.Artifacts {
+		for index, artifact := range am.ArtifactIO.Artifacts {
 			if artifact.ArtifactId == "" {
 				return fmt.Errorf("artifact id is required")
+			}
+			producer := am.ArtifactIO.Producer
+			if index < len(am.ArtifactProducers) {
+				producer = am.ArtifactProducers[index]
 			}
 			artifactTasks = append(artifactTasks, &apiV2.ArtifactTask{
 				ArtifactId: artifact.ArtifactId,
 				RunId:      opts.Run.GetRunId(),
 				TaskId:     task.TaskId,
 				Type:       am.ArtifactIO.Type,
-				Producer:   am.ArtifactIO.Producer,
+				Producer:   producer,
 				Key:        am.ArtifactIO.ArtifactKey,
 			})
 		}

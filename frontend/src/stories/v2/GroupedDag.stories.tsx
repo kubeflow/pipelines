@@ -1,7 +1,7 @@
 // Copyright 2026 The Kubeflow Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Meta, StoryObj } from '@storybook/react';
+import { Meta, StoryObj } from '@storybook/react-vite';
 import { useMemo, useState } from 'react';
 import '@xyflow/react/dist/style.css';
 import DagCanvas from 'src/pages/v2/DagCanvas';

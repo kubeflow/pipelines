@@ -11,7 +11,7 @@ from unittest import mock
 
 from . import ci_qualification_client as client
 from .ci_security_runner_test import clean_report
-from .osv_image_scan_test import json_envelope
+from .osv_image_scan_test import incomplete_alpine_envelope, json_envelope
 
 IMAGE = 'sha256:' + 'd' * 64
 IMAGES = [
@@ -258,6 +258,17 @@ class ArtifactTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'inventory'),
             ):
                 client.read_artifact(self.root, IMAGES, [], self.identity)
+
+    def test_missing_alpine_release_blocks_qualification(self) -> None:
+        manifest = self.artifact()
+        record = manifest['images'][0]
+        envelope = incomplete_alpine_envelope(IMAGE)
+        record['scan_sha256'] = self.write(record['scan_file'], envelope)
+        self.write('manifest.json', manifest)
+        with self.assertRaisesRegex(
+            ValueError, 'scanned package and ecosystem'
+        ):
+            client.read_artifact(self.root, IMAGES, [], self.identity)
 
     def test_image_checksum_format_and_subject_are_verified(self):
         baseline = self.artifact()

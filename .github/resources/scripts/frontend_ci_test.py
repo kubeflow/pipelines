@@ -44,6 +44,13 @@ class FrontendCITest(unittest.TestCase):
             self.assertIn(command, commands['static'])
         self.assertIn('npm run test:ui:coverage', commands['ui'])
         self.assertIn('npm run test:server:coverage', commands['server'])
+        for test in (
+            'test_frontend_node_runtime_matches_build_version',
+            'test_frontend_node_cve_2026_143945_floor',
+        ):
+            self.assertIn(
+                f'RuntimeSecurityDependenciesTest.{test}', commands['server']
+            )
         self.assertIn('npm run test:bundle:ci', commands['bundle'])
         self.assertIn(
             'playwright install --with-deps chromium', commands['bundle']

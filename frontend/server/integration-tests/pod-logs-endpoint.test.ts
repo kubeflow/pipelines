@@ -42,6 +42,8 @@ vi.mock('../k8s-helper.js', () => ({
 }));
 
 const podName = 'workflow-1-system-container-impl-12345';
+const operatorManagedRejection =
+  'ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.';
 const logContent = 'archived pod logs\n';
 const getObject = vi.fn();
 
@@ -91,7 +93,7 @@ function workflowWithRepository(repository: ArchivedArtifactRepository, namespac
   return { workflow, logKey };
 }
 
-function createRequest(env: ProcessEnv = {}) {
+function createRequest(env: ProcessEnv = {}, apiServerAddress?: string) {
   const configs = loadConfigs(['node', 'server.js', '/tmp', '3000'], {
     MINIO_HOST: 'operator-store',
     MINIO_NAMESPACE: 'kubeflow',
@@ -113,6 +115,8 @@ function createRequest(env: ProcessEnv = {}) {
       configs.pod.logContainerName,
       vi.fn().mockResolvedValue(undefined),
       false,
+      apiServerAddress,
+      apiServerAddress ? 'apis/v2' : undefined,
     ),
   );
   return requests(app);
@@ -157,9 +161,13 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       const response = await createRequest()
         .get('/k8s/pod/logs')
         .query({ podname: podName, ...(namespace ? { podnamespace: namespace } : {}) })
-        .expect(500);
+        .expect(400);
 
-      expect(response.text).toContain('Artifact store endpoint is not allowed');
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://untrusted.example.com". ' +
+          operatorManagedRejection,
+      );
+      expect(response.text).toContain('ask your cluster operator to allow it');
       expect(getPodLogs).toHaveBeenCalledWith(podName, namespace, 'main');
       expect(getArgoWorkflow).toHaveBeenCalledWith('workflow-1', namespace);
       expect(getK8sSecret).not.toHaveBeenCalled();
@@ -167,6 +175,34 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       expect(getObject).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects an untrusted workflow endpoint with a 400 for a run-scoped read', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        runId: 'run-1',
+        namespace: 'tenant',
+        workflowName: 'workflow-1',
+        archiveOnly: false,
+      }),
+    );
+    vi.mocked(getPodLogs).mockRejectedValue({ code: 404 });
+    vi.mocked(getArgoWorkflow).mockResolvedValue(
+      workflowWithEndpoint('https://untrusted.example.com', false),
+    );
+
+    const response = await createRequest({}, 'http://api.example:8888')
+      .get('/k8s/pod/logs')
+      .query({ runid: 'run-1', podname: podName, podnamespace: 'tenant' })
+      .expect(400);
+
+    expect(response.text).toContain(
+      'Artifact store endpoint is not allowed: "https://untrusted.example.com". ' +
+        operatorManagedRejection,
+    );
+    expect(getArgoWorkflow).toHaveBeenCalledWith('workflow-1', 'tenant');
+    expect(getK8sSecret).not.toHaveBeenCalled();
+    expect(getObject).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['operator-store.kubeflow:9000', false],
@@ -183,9 +219,9 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       })
         .get('/k8s/pod/logs')
         .query({ podname: podName, podnamespace: 'kubeflow' })
-        .expect(500);
+        .expect(400);
 
-      expect(response.text).toContain('Artifact store endpoint is not allowed');
+      expect(response.text).toContain(operatorManagedRejection);
       expect(getK8sSecret).not.toHaveBeenCalled();
       expect(MockS3Client).not.toHaveBeenCalled();
       expect(getObject).not.toHaveBeenCalled();
@@ -382,9 +418,9 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       })
         .get('/k8s/pod/logs')
         .query({ podname: podName, podnamespace: 'tenant' })
-        .expect(500);
+        .expect(400);
 
-      expect(response.text).toContain('Artifact store endpoint is not allowed');
+      expect(response.text).toContain(operatorManagedRejection);
       expect(getK8sSecret).not.toHaveBeenCalled();
       expect(MockS3Client).not.toHaveBeenCalled();
       expect(getObject).not.toHaveBeenCalled();

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/experiment_model"
 )
 
@@ -51,32 +52,32 @@ type ExperimentServiceGetExperimentOK struct {
 	Payload *experiment_model.V2Experiment
 }
 
-// IsSuccess returns true when this experiment service get experiment o k response has a 2xx status code
+// IsSuccess returns true when this experiment service get experiment OK response has a 2xx status code
 func (o *ExperimentServiceGetExperimentOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this experiment service get experiment o k response has a 3xx status code
+// IsRedirect returns true when this experiment service get experiment OK response has a 3xx status code
 func (o *ExperimentServiceGetExperimentOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this experiment service get experiment o k response has a 4xx status code
+// IsClientError returns true when this experiment service get experiment OK response has a 4xx status code
 func (o *ExperimentServiceGetExperimentOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this experiment service get experiment o k response has a 5xx status code
+// IsServerError returns true when this experiment service get experiment OK response has a 5xx status code
 func (o *ExperimentServiceGetExperimentOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this experiment service get experiment o k response a status code equal to that given
+// IsCode returns true when this experiment service get experiment OK response a status code equal to that given
 func (o *ExperimentServiceGetExperimentOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the experiment service get experiment o k response
+// Code gets the status code for the experiment service get experiment OK response
 func (o *ExperimentServiceGetExperimentOK) Code() int {
 	return 200
 }

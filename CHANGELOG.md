@@ -4,6 +4,17 @@ Changelog
 
 ### Upgrade notes
 
+- **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
+  as a decimal integer from 1 through 65535. In `config.yaml`, use `5432` or
+  quote leading zeros (`"05432"` means 5432 and `"08080"` means 8080). YAML
+  decodes unquoted `05432` as octal 2842 before the API server reads it.
+  Before upgrading, replace strings such as `"0x1538"` or `"5432.0"` with
+  `5432` to avoid startup failure.
+
+- **SDK component builds:** When using `pip_index_urls`, supply each
+  `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
+  IPv6 with a port. The CLI rejects malformed entries before writing build files.
+
 - **Artifact compatibility reset (3.0 development):** matching native Artifact
   records permit existing custom roots without a mandatory namespace prefix.
   HTTP proxy mode again uses namespace receivers and their local credentials;
@@ -16,25 +27,178 @@ Changelog
   3.0 adoption is claimed. No prior 2.18 artifact approval/readiness rollout is
   assumed. See [compatibility and remaining limits](frontend/README.md#multi-user-artifact-ownership).
 
-- **Recurring-run security:** multi-user recurring runs created before API-owned
-  scheduling state must be reviewed and recreated through the API. Otherwise they
-  stop submitting executions, even when shown as enabled. API startup logs now
-  enumerate affected jobs. See the [migration inventory and procedure](docs/operator-guides/scheduled-service-accounts.md#inventory-before-completing-the-upgrade).
-  Upgrade the API and controller together and apply the multi-user RBAC; generic
-  schedules alone do not replace an upgraded controller in multi-user mode.
-  Block recurring-run creation and recreation until all old API replicas and their
-  in-flight reports have drained. Schedules created during mixed-version API
-  operation also require review and recreation, even if they have scheduling
-  state and are omitted from the migration inventory.
+
+- **Run retention:** required indexes are now prepared automatically in the
+  background when retention is enabled; no ordinary manual SQL step is needed.
+  Previously configured retention that was paused by missing indexes can now
+  begin archiving/deleting after preparation and a full GC interval. Set
+  `RUNS_GC_INDEX_PREPARE_ONLY=true` consistently across API replicas to build
+  indexes without catch-up, then clear it when ready. Retention remains disabled
+  by default. `RUNS_GC_INDEX_BUILD_TIMEOUT` defaults to `12h` per index attempt;
+  metadata-lock waits stay bounded to five seconds. Builds consume database
+  resources and server cleanup may outlast cancellation. Interrupted PostgreSQL
+  builds with matching managed definitions recover automatically; conflicting
+  definitions still require inspection. See
+  [retention configuration](docs/operator-guides/server-config.md#run-retention-and-index-preparation).
+- **Recurring-run security:** Before upgrading a multi-user installation to
+  3.0, complete SQL adoption of all recurring runs, including disabled ones,
+  on a 2.18 build with the schedule recovery fix. The 3.0 API checks adoption
+  before database migrations and stops startup if trusted scheduling state is
+  missing or an adoption receipt is invalid. Healthy schedules do not need to
+  be recreated. Apply the complete API and controller manifests together.
+  See the [3.0 recurring-run prerequisite](docs/operator-guides/upgrade-3.0-schedules.md).
 - **Recurring-run parameters:** API-path schedules now expand scheduling macros
   inside nested list/struct parameters and support `[[Index]]`, matching embedded
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
 
+## 2.18.3 (2026-12-02)
+
+### Performance
+
+* **ci**: back off release artifact polls within existing wait windows ([#16090](https://github.com/kubeflow/pipelines/pull/16090))
+
+### Bug fixes
+
+* **backend**: keep the API writable during the pipeline reference backfill ([#15916](https://github.com/kubeflow/pipelines/pull/15916))
+* **ci**: isolate release-2.18 image builds from Actions caches ([#15956](https://github.com/kubeflow/pipelines/pull/15956))
+* **backend**: adopt recreated legacy retry workflows. Fixes #16059 ([#16091](https://github.com/kubeflow/pipelines/pull/16091))
+* **images**: clear fixable findings in the 2.18 profile controller and proxy agent ([#16115](https://github.com/kubeflow/pipelines/pull/16115))
+* **deps**: update the 2.18 Metacontroller image to v4.18.1 ([#16120](https://github.com/kubeflow/pipelines/pull/16120))
+* **deps**: update ws, cross-spawn and fast-xml-parser on release-2.18 ([#16128](https://github.com/kubeflow/pipelines/pull/16128))
+
+**Full changelog:** https://github.com/kubeflow/pipelines/compare/c584383159553e51905b71d56c139b39ccc0a1cc...65f4215e159a62396ae13652b2223f47c5ea7279
+
+## 2.18.2 (2026-11-23)
+
+### Multi-user metadata access
+
+This release restores shared ML Metadata access for the Artifacts and Executions pages, lineage, and Compare Runs. As in 2.18.0, a tenant who can reach the frontend proxy or the Istio route can read or modify another profile’s metadata. This affects any client with route access. [Compatibility change](https://github.com/kubeflow/pipelines/pull/15844) · [Security advisory](https://github.com/kubeflow/pipelines/security/advisories/GHSA-j53r-x5f5-j4hr)
+
+The development branch for KFP 3.0 resolves this exposure by removing the shared MLMD service and both routes. We are evaluating whether a follow-up 2.18 release can address it while preserving the affected UI features. [Migration](https://github.com/kubeflow/pipelines/pull/13986)
+
+### Legacy Python visualization
+
+Legacy Python visualization remains disabled by default and available by opt-in in 2.18.2. The following 2.18 release will remove the service completely.
+
+**Correction for 2.18.3.** The service remained available in 2.18.3. Python visualization generation was still disabled by default and could be enabled with [`ENABLE_PYTHON_VISUALIZATIONS=true`](https://github.com/kubeflow/pipelines/blob/2.18.3/backend/src/apiserver/visualization/README.md).
+
+### Bug fixes
+
+* **sdk**: preserve string literals in local pipeline conditions ([#15843](https://github.com/kubeflow/pipelines/pull/15843))
+* **frontend**: preserve Create Run drafts during selection changes ([#15841](https://github.com/kubeflow/pipelines/pull/15841))
+* **sdk**: preserve positional pipeline version configuration ([#15842](https://github.com/kubeflow/pipelines/pull/15842))
+* **backend**: prevent launcher panic during metadata finalization. Fixes #15781 ([#15836](https://github.com/kubeflow/pipelines/pull/15836))
+
+**Full changelog:** https://github.com/kubeflow/pipelines/compare/7dd28116ad652bfb7b6c282e7920be84e6a7634a...69c69846fe8f2f3745ce59a2e0a46558eff1ce05
+
+## 2.18.1 (2026-11-13)
+
+### Bug Fixes
+
+- **sdk** backport ADC credential-selection fix to release-2.18 ([#15254](https://github.com/kubeflow/pipelines/pull/15254))
+- **sdk** backport safe local condition evaluation to 2.18 ([#15260](https://github.com/kubeflow/pipelines/pull/15260))
+- **backend** require namespaces for multi-user visualizations ([#15261](https://github.com/kubeflow/pipelines/pull/15261))
+- **sdk** prefer explicit credentials over automatic ADC ([#15262](https://github.com/kubeflow/pipelines/pull/15262))
+- **sdk** backport sub-pipeline condition compile fix to 2.18 ([#15267](https://github.com/kubeflow/pipelines/pull/15267))
+- **deps** unblock release Python dependency updates. Part of #14409 ([#15281](https://github.com/kubeflow/pipelines/pull/15281))
+- **deps** isolate release docs requirements from checkout paths ([#15283](https://github.com/kubeflow/pipelines/pull/15283))
+- **deps** freeze MLMD updates in release inventory ([#15296](https://github.com/kubeflow/pipelines/pull/15296))
+- **deps** use compatible release updater interpreters. Part of #14421 ([#15339](https://github.com/kubeflow/pipelines/pull/15339))
+- **deps** select Python versions recognized by hosted Dependabot ([#15343](https://github.com/kubeflow/pipelines/pull/15343))
+- **deps** align release pip inventory with bounded updater jobs ([#15356](https://github.com/kubeflow/pipelines/pull/15356))
+- **visualization** require run creation for Python generation ([#15289](https://github.com/kubeflow/pipelines/pull/15289))
+- **frontend** reject foreign canonical artifact namespaces
+- **apiserver** reject missing visualization requests
+- **apiserver** import visualization regression test helpers
+- **frontend** fail closed when artifact ownership lookup fails
+- **frontend** deny shared MLMD ingress in multi-user mode
+- **visualization** disable Python generation by default
+- **visualization** preserve disabled status through API interceptor
+- **backend** reject non-ASCII pipeline URL hosts
+- **backend** keep envFrom and limit creds to 443
+- **ci** bound release artifact waits under API throttling ([#15504](https://github.com/kubeflow/pipelines/pull/15504))
+- **ci** reduce artifact and gate request fanout on release 2.18 ([#15508](https://github.com/kubeflow/pipelines/pull/15508))
+- **deps** coordinate release dependency upgrades ([#15556](https://github.com/kubeflow/pipelines/pull/15556))
+- **security** update Go to 1.27.4 and patch Go dependencies on release-2.18 ([#15558](https://github.com/kubeflow/pipelines/pull/15558))
+### Documentation
+
+- simplify the 2.18 upgrade guide. Part of #14409 ([#15237](https://github.com/kubeflow/pipelines/pull/15237))
+### Features
+
+- **swf** backport scheduled workflow controller leader election to 2.18 ([#15399](https://github.com/kubeflow/pipelines/pull/15399))
+- **backend** add auth for pipeline URL fetches
+### Other
+
+- **deps** bump ipykernel in /backend/src/apiserver/visualization ([#15354](https://github.com/kubeflow/pipelines/pull/15354))
+- **deps** bump google-api-python-client ([#15353](https://github.com/kubeflow/pipelines/pull/15353))
+- **deps** bump gcsfs in /backend/src/apiserver/visualization ([#15352](https://github.com/kubeflow/pipelines/pull/15352))
+- **deps** bump bokeh in /backend/src/apiserver/visualization ([#15351](https://github.com/kubeflow/pipelines/pull/15351))
+- **deps** bump the go-minor-and-patch group across 3 directories with 17 updates ([#15340](https://github.com/kubeflow/pipelines/pull/15340))
+- **deps** bump envoyproxy/envoy in /third_party/metadata_envoy ([#15337](https://github.com/kubeflow/pipelines/pull/15337))
+- **deps** bump react-dropzone in /frontend ([#15331](https://github.com/kubeflow/pipelines/pull/15331))
+- **deps** bump proto3-json-serializer in /frontend ([#15325](https://github.com/kubeflow/pipelines/pull/15325))
+- **deps** bump markdown-to-jsx in /frontend ([#15320](https://github.com/kubeflow/pipelines/pull/15320))
+- **deps** bump http-proxy-middleware in /frontend ([#15319](https://github.com/kubeflow/pipelines/pull/15319))
+- **deps** bump debian in /proxy ([#15317](https://github.com/kubeflow/pipelines/pull/15317))
+- **deps** bump golang in /backend ([#15315](https://github.com/kubeflow/pipelines/pull/15315))
+- **deps** bump pyyaml in /test/kfp-kubernetes-native-migration-tests ([#15297](https://github.com/kubeflow/pipelines/pull/15297))
+- **deps** bump helm/kind-action in /.github/actions/create-cluster ([#15213](https://github.com/kubeflow/pipelines/pull/15213))
+- **deps** bump opendatahub-io/mlflow-operator/.github/actions/deploy ([#15207](https://github.com/kubeflow/pipelines/pull/15207))
+- **deps** bump protobuf in /backend ([#15367](https://github.com/kubeflow/pipelines/pull/15367))
+- **deps** bump kfp in /backend ([#15364](https://github.com/kubeflow/pipelines/pull/15364))
+- **deps** bump kubernetes in /.github/resources/scripts/kfp-readiness ([#15363](https://github.com/kubeflow/pipelines/pull/15363))
+- **deps** bump furo in /docs ([#15362](https://github.com/kubeflow/pipelines/pull/15362))
+- **deps** bump numpy in /.github/resources/postgresql-upgrade ([#15361](https://github.com/kubeflow/pipelines/pull/15361))
+- **deps** bump kfp in /test/kfp-kubernetes-native-migration-tests ([#15376](https://github.com/kubeflow/pipelines/pull/15376))
+- **deps** bump fire in /sdk/python ([#15369](https://github.com/kubeflow/pipelines/pull/15369))
+- **deps** bump autoprefixer in /frontend ([#15377](https://github.com/kubeflow/pipelines/pull/15377))
+- **deps** bump kubernetes in /backend/metadata_writer ([#15366](https://github.com/kubeflow/pipelines/pull/15366))
+- **deps** bump @tanstack/react-query in /frontend ([#15316](https://github.com/kubeflow/pipelines/pull/15316))
+- **deps** bump https://github.com/PyCQA/flake8 from 7.4.1 to 7.5.0 in the pre-commit-hooks group across 1 directory ([#15307](https://github.com/kubeflow/pipelines/pull/15307))
+- **deps** bump postgres in /manifests/kustomize/third-party/postgresql/base ([#15368](https://github.com/kubeflow/pipelines/pull/15368))
+- **visualization** expect generation disabled in stock deployments
+- **deps** bump github/codeql-action/upload-sarif in / ([#15461](https://github.com/kubeflow/pipelines/pull/15461))
+- **deps** bump alpine/k8s ([#15465](https://github.com/kubeflow/pipelines/pull/15465))
+- **deps** bump the go-minor-and-patch group across 2 directories with 9 updates ([#15469](https://github.com/kubeflow/pipelines/pull/15469))
+- **deps** bump alpine in /frontend/mock-backend/data/v1/template ([#15512](https://github.com/kubeflow/pipelines/pull/15512))
+- **deps** bump https://github.com/hadialqattan/pycln from v2.6.0 to 2.6.1 in the pre-commit-hooks group ([#15434](https://github.com/kubeflow/pipelines/pull/15434))
+- **deps** bump pyyaml in /backend ([#15447](https://github.com/kubeflow/pipelines/pull/15447))
+- **deps** bump helm/kind-action in / ([#15464](https://github.com/kubeflow/pipelines/pull/15464))
+- **deps** bump selenium/standalone-chromium in /test/frontend-integration-test ([#15470](https://github.com/kubeflow/pipelines/pull/15470))
+- **deps** bump oauthlib in /.github/resources/scripts/kfp-readiness ([#15437](https://github.com/kubeflow/pipelines/pull/15437))
+- **deps** bump pytest in /kubernetes_platform/python ([#15460](https://github.com/kubeflow/pipelines/pull/15460))
+- **deps** bump markdown-to-jsx in /frontend ([#15456](https://github.com/kubeflow/pipelines/pull/15456))
+- **deps** bump d3-dsv in /frontend ([#15453](https://github.com/kubeflow/pipelines/pull/15453))
+- **deps** bump @tanstack/react-query in /frontend ([#15451](https://github.com/kubeflow/pipelines/pull/15451))
+- **deps** bump opendatahub-io/mlflow-operator/.github/actions/deploy in / ([#15454](https://github.com/kubeflow/pipelines/pull/15454))
+- **deps** bump ipython in /backend/src/apiserver/visualization ([#15459](https://github.com/kubeflow/pipelines/pull/15459))
+- **deps** bump pyarrow in /samples/core/artifact_previews ([#15444](https://github.com/kubeflow/pipelines/pull/15444))
+- **deps** bump xgboost in /samples/core/artifact_previews ([#15534](https://github.com/kubeflow/pipelines/pull/15534))
+- **deps** bump kubernetes in /.github/resources/scripts/kfp-readiness ([#15527](https://github.com/kubeflow/pipelines/pull/15527))
+- **deps** bump kubernetes in /backend/metadata_writer ([#15528](https://github.com/kubeflow/pipelines/pull/15528))
+- **deps** bump golang.org/x/oauth2 ([#15537](https://github.com/kubeflow/pipelines/pull/15537))
+- **deps** bump debian in /proxy ([#15540](https://github.com/kubeflow/pipelines/pull/15540))
+- **deps** bump markdown-to-jsx in /frontend ([#15541](https://github.com/kubeflow/pipelines/pull/15541))
+- **deps** bump react-dropzone in /frontend ([#15542](https://github.com/kubeflow/pipelines/pull/15542))
+
 ## 2.18.0 (2026-10-27)
 
 See the [2.18.0 release notes](https://github.com/kubeflow/pipelines/releases/tag/2.18.0)
 and the [2.18 upgrade guide](https://github.com/kubeflow/pipelines/blob/2.18.0/docs/operator-guides/upgrade-2.18.md).
+
+## 2.17.3 (2026-10-21)
+
+### Security and maintenance
+
+- Update Go, Python and frontend dependencies and runtime images, including the Go trust-store fix from #15025, through #15026.
+- Retain SDK Python 3.9 support with interpreter-specific dependency requirements. See [remaining exposure and qualification notes](https://github.com/kubeflow/pipelines/blob/2.17.3/release/2.17.3-preparation.md).
+
+## 2.17.2 (2026-09-04)
+
+### Other
+
+- **release** cherry-pick fixes for 2.17.2 ([#14268](https://github.com/kubeflow/pipelines/pull/14268))
 
 ## 2.17.1 (2026-08-26)
 
@@ -759,6 +923,19 @@ and the [2.18 upgrade guide](https://github.com/kubeflow/pipelines/blob/2.18.0/d
 ### Ci
 
 - first interaction ([#12209](https://github.com/kubeflow/pipelines/pull/12209))#
+
+### [2.14.4](https://github.com/kubeflow/pipelines/compare/2.14.3...2.14.4) (2025-11-11)
+
+
+### Bug Fixes
+
+* **manifests:** update minio image ref ([\#12424](https://github.com/kubeflow/pipelines/issues/12424)) ([\#12427](https://github.com/kubeflow/pipelines/issues/12427)) ([932d613](https://github.com/kubeflow/pipelines/commit/932d613ccc15dd2c0e5180f6b6db7b3d8bf410c4))
+
+
+### Other Pull Requests
+
+* fix visualization docker build failures by bumping python ([\#12429](https://github.com/kubeflow/pipelines/issues/12429)) ([1e2ae2b](https://github.com/kubeflow/pipelines/commit/1e2ae2bd2a7200523f1362ea24123be4b9084ae6))
+* Release 2.14 ([\#12336](https://github.com/kubeflow/pipelines/issues/12336)) ([360bd09](https://github.com/kubeflow/pipelines/commit/360bd092d2d61498799ff4d90c742e522f82812d))
 
 ### [2.14.3](https://github.com/kubeflow/pipelines/compare/2.14.0...2.14.3) (2025-08-28)
 

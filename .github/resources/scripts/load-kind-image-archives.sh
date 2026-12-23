@@ -56,8 +56,19 @@ wait_for_batch() {
 
 for archive in "$@"; do
   (
-    kind --name "$cluster_name" load image-archive "$archive"
-    rm "$archive"
+    # Bound each import independently so a wedged Kind process cannot hold
+    # the entire batch until the job timeout. Escalate if it ignores TERM.
+    if timeout -k 10s 300s kind --name "$cluster_name" load image-archive "$archive"; then
+      rm "$archive"
+    else
+      status=$?
+      if (( status == 124 )); then
+        echo "Timed out loading Kind image archive after 300s: $archive" >&2
+      elif (( status == 137 )); then
+        echo "SIGKILL loading Kind image archive (300s timeout escalation or external kill such as OOM): $archive" >&2
+      fi
+      exit "$status"
+    fi
   ) &
   batch_pids+=("$!")
   batch_archives+=("$archive")

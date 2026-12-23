@@ -60,8 +60,13 @@ type streamClientManager struct {
 	logs *streamArchive
 }
 
-func (c *streamClientManager) LogArchive() archive.LogArchiveInterface { return c.logs }
-func (c *streamClientManager) ObjectStore() storage.ObjectStore        { return &streamObjectStore{} }
+func (c *streamClientManager) LogArchive() archive.LogArchiveInterface {
+	if c.logs == nil {
+		return nil
+	}
+	return c.logs
+}
+func (c *streamClientManager) ObjectStore() storage.ObjectStore { return &streamObjectStore{} }
 
 type statusTrackingResponse struct {
 	http.ResponseWriter
@@ -79,6 +84,48 @@ func (w *statusTrackingResponse) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 func (w *statusTrackingResponse) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
+
+func TestReadRunLog_OnlyMissingSourceAllowsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		podStatus, wantStatus int
+	}{
+		{"missing", http.StatusNotFound, http.StatusNotFound},
+		{"denied", http.StatusForbidden, http.StatusForbidden},
+		{"provider failure", http.StatusInternalServerError, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients, _, run := initWithOneTimeRun(t)
+			defer clients.Close()
+			run.WorkflowRuntimeManifest = run.PipelineRuntimeManifest
+			require.NoError(t, clients.RunStore().UpdateRun(run))
+			kubeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "private infrastructure details", tc.podStatus)
+			}))
+			defer kubeServer.Close()
+			kubeClient, err := kubernetes.NewForConfig(&rest.Config{Host: kubeServer.URL})
+			require.NoError(t, err)
+			clients.KubernetesCoreClientFake = &logTestKubernetesCore{Interface: kubeClient}
+			cm := &streamClientManager{ClientManagerInterface: clients}
+			if tc.podStatus != http.StatusNotFound {
+				cm.logs = &streamArchive{LogArchiveInterface: archive.NewLogArchive("/logs", "main.log")}
+			}
+			manager := resource.NewResourceManager(cm, &resource.ResourceManagerOptions{})
+			request := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/log", nil), map[string]string{RunKey: run.UUID, NodeKey: "node-1"})
+			response := httptest.NewRecorder()
+			NewRunLogServer(manager).ReadRunLog(response, request)
+			assert.Equal(t, tc.wantStatus, response.Code)
+			assert.Equal(t, "private, no-store", response.Result().Header.Get("Cache-Control"))
+			assert.NotContains(t, response.Body.String(), "private infrastructure details")
+			if tc.podStatus == http.StatusNotFound {
+				assert.Equal(t, "unavailable", response.Header().Get("X-KFP-Log-Source"))
+			} else {
+				assert.Empty(t, response.Header().Get("X-KFP-Log-Source"))
+				assert.Zero(t, cm.logs.reads.Load())
+			}
+		})
+	}
+}
 
 func TestReadRunLog_BeforeFirstWrite(t *testing.T) {
 	for _, cancelRequest := range []bool{false, true} {
@@ -180,8 +227,8 @@ func TestReadRunLog_StreamsBeforePodExit(t *testing.T) {
 				handlerDone := make(chan []int, 1)
 				apiServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					tracked := &statusTrackingResponse{ResponseWriter: w}
+					defer func() { handlerDone <- tracked.statuses }()
 					router.ServeHTTP(tracked, r)
-					handlerDone <- tracked.statuses
 				}))
 				if tls {
 					apiServer.EnableHTTP2 = true
@@ -214,7 +261,11 @@ func TestReadRunLog_StreamsBeforePodExit(t *testing.T) {
 				}
 				if ending != "cancel" {
 					tail, err := io.ReadAll(reader)
-					require.NoError(t, err)
+					if ending == "disconnect" {
+						require.Error(t, err, "an interrupted stream must not look complete")
+					} else {
+						require.NoError(t, err)
+					}
 					assert.Empty(t, string(tail), "no archive replay or JSON error may be appended")
 				}
 				select {

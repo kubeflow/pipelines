@@ -92,6 +92,7 @@ jobs:
       - name: Deploy
         id: deploy
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
@@ -99,6 +100,11 @@ jobs:
           image_tag: latest
           image_registry: kind-registry:5000
           pipeline_store: kubernetes
+
+      - name: Diagnose failed KFP deployment
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Run Webhook Integration Tests
         id: tests

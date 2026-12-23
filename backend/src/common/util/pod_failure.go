@@ -92,8 +92,9 @@ var runtimeReasonCodes = []string{
 
 // ClassifyPodFailure maps a pod status message and phase to a category and tier.
 // Category comes from known Kubernetes failure text. Tier comes from phase.
-// An empty message is unknown with tier none. "Error (exit code N)" stays unknown:
-// that is a user-script failure, not an infrastructure lifecycle failure.
+// An empty message is unknown with tier none. Unprefixed or "main:" "Error (exit code N)"
+// stays unknown because that is a user-script failure; exits from other containers (such as
+// wait or init) are infrastructure lifecycle failures.
 func ClassifyPodFailure(message, phase string) PodFailure {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -107,31 +108,30 @@ func ClassifyPodFailure(message, phase string) PodFailure {
 
 func getFailureCategoryForMessage(message string) FailureCategory {
 	// Argo can prefix the container name, as in "main: OOMKilled (exit code 137)".
-	// Only a single-word prefix counts, so that name is not taken as the reason.
-	rest, hasPrefix := "", false
-	if prefix, after, found := strings.Cut(message, ":"); found && !strings.ContainsAny(strings.TrimSpace(prefix), " \t") {
-		rest, hasPrefix = strings.TrimSpace(after), true
-	}
-	// Argo wraps user-script exits as "Error (exit code N): <stderr tail>", with or
-	// without the container prefix. The stderr may contain lifecycle keywords such
-	// as "is forbidden", so detect the envelope before any phrase matching runs.
-	if isUserExitMessage(message) || (hasPrefix && isUserExitMessage(rest)) {
+	// Reuse the same prefix parsing as lifecycle-message normalization so the two
+	// classifiers agree on which exits come from user code.
+	container, rest := splitContainerPrefix(message)
+	rest = strings.TrimSpace(rest)
+	// Argo wraps user-script exits as "Error (exit code N): <stderr tail>", unprefixed or
+	// from main. Detect that envelope before phrase matching so user stderr cannot trigger
+	// keywords like "is forbidden"; non-main container exits (wait, init) are real failures.
+	if isUserScriptExit(message) {
 		return FailureCategoryUnknown
 	}
 	if category := matchFailureCategory(message); category != FailureCategoryUnknown {
 		return category
 	}
-	if hasPrefix {
-		return matchFailureCategory(rest)
+	if container != "" {
+		if category := matchFailureCategory(rest); category != FailureCategoryUnknown {
+			return category
+		}
+		// Non-main "Error (exit code N)" without a more specific phrase (e.g. "is forbidden")
+		// is still an infrastructure container failure, consistent with bare "wait: Error".
+		if container != mainContainerName && strings.HasPrefix(rest, userExitMessagePrefix) {
+			return FailureCategoryRuntime
+		}
 	}
 	return FailureCategoryUnknown
-}
-
-// isUserExitMessage returns true when the message is Argo's envelope for a
-// user-script non-zero exit: "Error (exit code N)" optionally followed by
-// ": <stderr tail>". These are user failures, not infrastructure problems.
-func isUserExitMessage(msg string) bool {
-	return strings.HasPrefix(msg, "Error (exit code ")
 }
 
 func matchFailureCategory(message string) FailureCategory {

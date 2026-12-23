@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Remove SDK installation only from the two controlled cache fixtures."""
+"""Prepare offline cache and MLflow test fixtures."""
 
 import argparse
 import copy
@@ -32,6 +32,18 @@ FIXTURES = {
 }
 
 
+MLFLOW_FIXTURES = {
+    'valid/critical/add_numbers.yaml': {
+        'exec-add-numbers': ('python:3.11', '2.14.6')
+    },
+    'valid/critical/parallel_for_after_dependency.yaml': {
+        name: ('python:3.11', '2.14.3')
+        for name in ('exec-print-op', 'exec-print-op-2', 'exec-print-op-3')
+    },
+    'valid/failing/fail_v2.yaml': {'exec-fail': ('python:3.11', '2.14.3')},
+}
+
+
 def installer(version):
     """Match the complete generated installer, rejecting extra dependencies."""
     return (
@@ -48,15 +60,21 @@ def fixture_image(base, version):
     return f'kfp-cache-fixture:{version}-python{base.split(":")[1]}'
 
 
-def transform(name, documents, image=None):
+def transform(
+    name: str,
+    documents: list[dict],
+    image: str | None = None,
+    *,
+    fixtures: dict[str, dict[str, tuple[str, str]]] = FIXTURES,
+) -> list[dict]:
     """Change only the image and SDK installer prefix."""
-    if name not in FIXTURES or not documents:
-        raise ValueError(f'Unsupported cache fixture: {name}')
+    if name not in fixtures or not documents:
+        raise ValueError(f'Unsupported pipeline fixture: {name}')
     result = copy.deepcopy(documents)
     executors = result[0]['deploymentSpec']['executors']
-    if set(executors) != set(FIXTURES[name]):
+    if set(executors) != set(fixtures[name]):
         raise ValueError(f'Unexpected executors in {name}')
-    for name, (base, version) in FIXTURES[name].items():
+    for name, (base, version) in fixtures[name].items():
         container = executors[name]['container']
         command = container['command']
         if (
@@ -79,6 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('--image-matrix', action='store_true')
+    parser.add_argument('--mlflow-image')
     args = parser.parse_args()
     if args.image_matrix:
         for base, version in sorted(
@@ -92,16 +111,27 @@ def main():
         return
     if args.output is None:
         parser.error('output is required unless --image-matrix is used')
+    fixtures = MLFLOW_FIXTURES if args.mlflow_image else FIXTURES
+    directory = ROOT / (
+        'test_data/sdk_compiled_pipelines'
+        if args.mlflow_image
+        else 'backend/test/v2/resources'
+    )
     prepared = {}
-    for name in FIXTURES:
-        source = ROOT / 'backend/test/v2/resources' / name
-        documents = list(yaml.safe_load_all(source.read_text()))
-        prepared[name] = transform(name, documents)
-    args.output.mkdir(parents=True, exist_ok=True)
-    for name, documents in prepared.items():
-        (args.output / name).write_text(
-            yaml.safe_dump_all(documents, sort_keys=False)
+    for name in fixtures:
+        documents = list(yaml.safe_load_all((directory / name).read_text()))
+        prepared[name] = yaml.safe_dump_all(
+            transform(name, documents, args.mlflow_image, fixtures=fixtures),
+            sort_keys=False,
         )
+    if args.mlflow_image:
+        # UBI shell components don't use the Python SDK.
+        name = 'valid/critical/producer_consumer_param_pipeline.yaml'
+        prepared[name] = (directory / name).read_text()
+    for name, content in prepared.items():
+        destination = args.output / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content)
 
 
 if __name__ == '__main__':
