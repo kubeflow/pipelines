@@ -1203,3 +1203,42 @@ func TestExitHookAttachedToSingleArgoTaskUpstreams(t *testing.T) {
 		})
 	}
 }
+
+// GH-16245. A task that ignores upstream failure but has no upstream task is
+// not an exit task: there is nothing to hang its hook off, so it compiles as
+// an ordinary task of its DAG and runs.
+func TestIgnoreUpstreamFailureWithoutUpstreamRuns(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	templates := compileIRString(t, `
+components:
+  comp-hello:
+    executorLabel: exec-hello
+deploymentSpec:
+  executors:
+    exec-hello:
+      container:
+        command: [sh, -c, echo hello]
+        image: alpine
+pipelineInfo:
+  name: ignore-upstream-failure-without-upstream
+root:
+  dag:
+    tasks:
+      hello:
+        componentRef:
+          name: comp-hello
+        taskInfo:
+          name: hello
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+`)
+	_, hookTemplate := templates["exit-hook-root-hello"]
+	assert.False(t, hookTemplate, "a task with no upstream task must not compile to an exit hook")
+	var rootTasks []string
+	for _, task := range templates["root"].DAG.Tasks {
+		rootTasks = append(rootTasks, task.Name)
+	}
+	assert.ElementsMatch(t, []string{"hello-driver", "hello"}, rootTasks)
+}
