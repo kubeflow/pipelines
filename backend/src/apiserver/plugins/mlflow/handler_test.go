@@ -16,14 +16,24 @@ package mlflow
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -39,6 +49,26 @@ import (
 )
 
 // ---- Helpers ----
+
+// writeTempCABundle writes a self-signed PEM certificate to a temp file so
+// tests can configure a tls.caBundlePath that the API server client validates.
+func writeTempCABundle(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-mlflow-ca"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	require.NoError(t, os.WriteFile(path, pemData, 0o600))
+	return path
+}
 
 func setupSAToken(t *testing.T) func() {
 	t.Helper()
@@ -203,6 +233,181 @@ func TestOnBeforeRunCreation_Success(t *testing.T) {
 	assert.Equal(t, "exp-42", rtCfg.ExperimentID)
 	assert.Equal(t, "kubernetes", rtCfg.AuthType)
 	assert.False(t, rtCfg.InjectUserEnvVars, "InjectUserEnvVars should default to false")
+}
+
+func TestOnBeforeRunCreation_CABundlePath_Propagated(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/experiments/get-by-name":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-42","name":"Default"}}`))
+		case "/api/2.0/mlflow/runs/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"mlflow-run-1"}}}`))
+		case "/api/2.0/mlflow/runs/set-tag":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, nil) })
+
+	handler := NewMLflowRunHandler()
+	run := testPendingRun("kfp-run-1", "my-run")
+	cfg := testResolvedConfig(server.URL)
+	cfg.Config.TLS = &commonplugins.TLSConfig{
+		CABundlePath: writeTempCABundle(t),
+	}
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{Disabled: false})
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	require.NotEmpty(t, env)
+
+	// Exact wire shape: field names, nesting, and omitted zero-value fields.
+	require.JSONEq(t, fmt.Sprintf(`{
+		"endpoint": %q,
+		"workspacesEnabled": true,
+		"workspace": "ns1",
+		"parentRunId": "mlflow-run-1",
+		"experimentId": "exp-42",
+		"authType": "kubernetes",
+		"timeout": "10s",
+		"tls": {"caBundlePath": %q}
+	}`, server.URL, common.CustomCaCertPath), getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig))
+
+	var rtCfg commonmlflow.MLflowRuntimeConfig
+	require.NoError(t, json.Unmarshal([]byte(getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig)), &rtCfg))
+	require.NotNil(t, rtCfg.TLS)
+	assert.Equal(t, common.CustomCaCertPath, rtCfg.TLS.CABundlePath)
+	assert.False(t, rtCfg.TLS.InsecureSkipVerify)
+}
+
+func TestOnBeforeRunCreation_NoTLSConfig_OmitsTLSSection(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/experiments/get-by-name":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-42","name":"Default"}}`))
+		case "/api/2.0/mlflow/runs/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"mlflow-run-1"}}}`))
+		case "/api/2.0/mlflow/runs/set-tag":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, nil) })
+
+	handler := NewMLflowRunHandler()
+	run := testPendingRun("kfp-run-1", "my-run")
+	cfg := testResolvedConfig(server.URL)
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{Disabled: false})
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	require.NotEmpty(t, env)
+
+	var rtCfg commonmlflow.MLflowRuntimeConfig
+	require.NoError(t, json.Unmarshal([]byte(getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig)), &rtCfg))
+	assert.Nil(t, rtCfg.TLS)
+}
+
+func TestOnBeforeRunCreation_InsecureSkipVerifyAndCABundlePath_BothCarried(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/experiments/get-by-name":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-42","name":"Default"}}`))
+		case "/api/2.0/mlflow/runs/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"mlflow-run-1"}}}`))
+		case "/api/2.0/mlflow/runs/set-tag":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, nil) })
+
+	handler := NewMLflowRunHandler()
+	run := testPendingRun("kfp-run-1", "my-run")
+	cfg := testResolvedConfig(server.URL)
+	cfg.Config.TLS = &commonplugins.TLSConfig{
+		CABundlePath:       writeTempCABundle(t),
+		InsecureSkipVerify: true,
+	}
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{Disabled: false})
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	require.NotEmpty(t, env)
+
+	var rtCfg commonmlflow.MLflowRuntimeConfig
+	require.NoError(t, json.Unmarshal([]byte(getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig)), &rtCfg))
+	require.NotNil(t, rtCfg.TLS)
+	assert.Equal(t, common.CustomCaCertPath, rtCfg.TLS.CABundlePath)
+	assert.True(t, rtCfg.InsecureSkipVerify)
+}
+
+func TestOnBeforeRunCreation_EmptyCABundlePath_OmitsTLSSection(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/experiments/get-by-name":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-42","name":"Default"}}`))
+		case "/api/2.0/mlflow/runs/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"mlflow-run-1"}}}`))
+		case "/api/2.0/mlflow/runs/set-tag":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, nil) })
+
+	handler := NewMLflowRunHandler()
+	run := testPendingRun("kfp-run-1", "my-run")
+	cfg := testResolvedConfig(server.URL)
+	cfg.Config.TLS = &commonplugins.TLSConfig{
+		InsecureSkipVerify: true,
+	}
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, &MLflowPluginInput{Disabled: false})
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	require.NotEmpty(t, env)
+
+	var rtCfg commonmlflow.MLflowRuntimeConfig
+	require.NoError(t, json.Unmarshal([]byte(getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig)), &rtCfg))
+	assert.Nil(t, rtCfg.TLS)
+	assert.True(t, rtCfg.InsecureSkipVerify)
 }
 
 func TestOnBeforeRunCreation_BasicAuthInjectsCredentialEnvVars(t *testing.T) {

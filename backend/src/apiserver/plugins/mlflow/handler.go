@@ -25,6 +25,7 @@ import (
 
 	"github.com/golang/glog"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	apiserverPlugins "github.com/kubeflow/pipelines/backend/src/apiserver/plugins"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	commonmlflow "github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
@@ -132,18 +133,22 @@ func (h *Handler) OnBeforeRunCreation(ctx context.Context, run *apiserverPlugins
 	}
 
 	insecureSkipVerify := false
+	var runtimeTLS *commonplugins.TLSConfig
 	if resolvedRunCfg.Config.TLS != nil {
 		insecureSkipVerify = resolvedRunCfg.Config.TLS.InsecureSkipVerify
+		// The API server's CABundlePath is not valid inside driver/launcher
+		// pods; the compiler mounts the CA bundle at CustomCaCertPath there
+		// (ConfigureCustomCABundle), so translate the path instead of copying it.
+		if resolvedRunCfg.Config.TLS.CABundlePath != "" {
+			runtimeTLS = &commonplugins.TLSConfig{
+				CABundlePath: common.CustomCaCertPath,
+			}
+		}
 	}
 	workspace := ""
 	if settings.WorkspacesEnabled != nil && *settings.WorkspacesEnabled {
 		workspace = run.Namespace
 	}
-	// TLS.CABundlePath is intentionally omitted: driver/launcher pods do not
-	// have access to the API server's CA bundle file. CA trust for those pods
-	// is configured via cluster-wide trusted CA injection or volume mounts
-	// managed outside the plugin config. Only InsecureSkipVerify is carried
-	// over because it is a boolean flag independent of filesystem context.
 	mlflowRuntimeConfig := commonmlflow.MLflowRuntimeConfig{
 		Endpoint:            mlflowRequestCtx.BaseURL.String(),
 		Workspace:           workspace,
@@ -155,6 +160,7 @@ func (h *Handler) OnBeforeRunCreation(ctx context.Context, run *apiserverPlugins
 		Timeout:             resolvedRunCfg.Config.Timeout,
 		InsecureSkipVerify:  insecureSkipVerify,
 		InjectUserEnvVars:   settings.InjectUserEnvVars != nil && *settings.InjectUserEnvVars,
+		TLS:                 runtimeTLS,
 	}
 	mlflowConfigJSON, err := json.Marshal(mlflowRuntimeConfig)
 	if err != nil {

@@ -16,7 +16,20 @@ package mlflow_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	"github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
@@ -146,4 +159,88 @@ func TestResolveSecretMLflowCredentials_Success(t *testing.T) {
 			assert.Equal(t, test.want, credentials)
 		})
 	}
+}
+
+func writeCACert(t *testing.T) (string, *rsa.PrivateKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-mlflow-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	require.NoError(t, err)
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	require.NoError(t, os.WriteFile(path, pemData, 0o600))
+	return path, key
+}
+
+func TestBuildHTTPClient_CABundlePath_TrustsCA(t *testing.T) {
+	caPath, caKey := writeCACert(t)
+
+	client, err := mlflow.BuildHTTPClient(time.Second, &commonplugins.TLSConfig{CABundlePath: caPath})
+
+	require.NoError(t, err)
+	require.NotNil(t, client)
+	require.NotNil(t, client.Transport)
+
+	// The client must actually trust the bundle: a leaf certificate signed by
+	// the test CA must be accepted for an HTTPS request.
+	caPEM, err := os.ReadFile(caPath)
+	require.NoError(t, err)
+	caBlock, _ := pem.Decode(caPEM)
+	require.NotNil(t, caBlock)
+	caCert, err := x509.ParseCertificate(caBlock.Bytes)
+	require.NoError(t, err)
+
+	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	leafTemplate := x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "test-mlflow-server"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, &leafTemplate, caCert, &leafKey.PublicKey, caKey)
+	require.NoError(t, err)
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{
+		Certificate: [][]byte{leafDER},
+		PrivateKey:  leafKey,
+	}}}
+	server.StartTLS()
+	defer server.Close()
+
+	resp, err := client.Get(server.URL)
+	require.NoError(t, err, "client must trust CA bundle for TLS handshake")
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestBuildHTTPClient_MissingCABundleFile_Error(t *testing.T) {
+	_, err := mlflow.BuildHTTPClient(time.Second, &commonplugins.TLSConfig{CABundlePath: "/nonexistent/ca.crt"})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read plugins.mlflow.tls.caBundlePath")
+}
+
+func TestBuildHTTPClient_InvalidPEM_Error(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not-a-cert.crt")
+	require.NoError(t, os.WriteFile(path, []byte("this is not a PEM certificate"), 0o600))
+
+	_, err := mlflow.BuildHTTPClient(time.Second, &commonplugins.TLSConfig{CABundlePath: path})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not contain valid PEM certificates")
 }

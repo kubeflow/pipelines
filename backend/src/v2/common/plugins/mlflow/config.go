@@ -72,11 +72,12 @@ func ParseKfpMLflowRuntimeConfigValue(runtimeCfg string) (*commonmlflow.MLflowRu
 	if !commonmlflow.IsSupportedAuthType(cfg.AuthType) {
 		return nil, fmt.Errorf("unsupported auth type: %s", cfg.AuthType)
 	}
-	// Only InsecureSkipVerify is propagated from the API server. Driver/launcher CA trust is configured
-	// separately (e.g., cluster-wide trusted CA injection).
-	cfg.TLS = &commonplugins.TLSConfig{
-		InsecureSkipVerify: cfg.InsecureSkipVerify,
+	// InsecureSkipVerify is carried at the top level of the runtime config;
+	// fold it into the TLS section while preserving a propagated CA bundle path.
+	if cfg.TLS == nil {
+		cfg.TLS = &commonplugins.TLSConfig{}
 	}
+	cfg.TLS.InsecureSkipVerify = cfg.InsecureSkipVerify
 	return &cfg, nil
 }
 
