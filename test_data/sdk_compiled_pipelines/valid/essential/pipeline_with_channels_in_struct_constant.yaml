@@ -1,6 +1,7 @@
 # PIPELINE DEFINITION
 # Name: pipeline-with-channels-in-struct-constant
 # Inputs:
+#    note: str
 #    volume_name: str [Default: 'my-pvc']
 #    workers: int [Default: 3.0]
 components:
@@ -52,9 +53,9 @@ deploymentSpec:
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
           \ *\n\ndef check_config(config: Dict) -> None:\n    expected = {\n     \
           \   'n_workers': 3,\n        'pvc_name': 'my-pvc',\n        'paths': {'data':\
-          \ '/mnt/my-pvc/data'},\n        'tags': ['my-pvc', 'fixed'],\n    }\n  \
-          \  if config != expected:\n        raise ValueError(f'Expected {expected!r},\
-          \ got {config!r}.')\n\n"
+          \ '/mnt/my-pvc/data'},\n        'tags': ['my-pvc', 'fixed'],\n        'note':\
+          \ None,\n    }\n    if config != expected:\n        raise ValueError(f'Expected\
+          \ {expected!r}, got {config!r}.')\n\n"
         image: python:3.11
     exec-check-config-arg:
       container:
@@ -63,11 +64,10 @@ deploymentSpec:
         command:
         - python3
         - -c
-        - "\nimport json, sys\nconfig = json.loads(sys.argv[1])\nif config != {'n_workers':\
+        - "\nimport json, sys\nconfig = json.loads(sys.argv[1])\nexpected = {'n_workers':\
           \ 3, 'pvc_name': 'my-pvc', 'paths': {'data': '/mnt/my-pvc/data'}, 'tags':\
-          \ ['my-pvc', 'fixed']}:\n    sys.exit(f'Expected {'n_workers': 3, 'pvc_name':\
-          \ 'my-pvc', 'paths': {'data': '/mnt/my-pvc/data'}, 'tags': ['my-pvc', 'fixed']},\
-          \ got {config!r}.')\n"
+          \ ['my-pvc', 'fixed'], 'note': None}\nif config != expected:\n    sys.exit(f'Expected\
+          \ {expected!r}, got {config!r}.')\n"
         image: python:3.11
     exec-check-items:
       container:
@@ -115,12 +115,15 @@ root:
               runtimeValue:
                 constant:
                   n_workers: '{{$.inputs.parameters[''pipelinechannel--workers'']}}'
+                  note: '{{$.inputs.parameters[''pipelinechannel--note'']}}'
                   paths:
                     data: /mnt/{{$.inputs.parameters['pipelinechannel--volume_name']}}/data
                   pvc_name: '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
                   tags:
                   - '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
                   - fixed
+            pipelinechannel--note:
+              componentInputParameter: note
             pipelinechannel--volume_name:
               componentInputParameter: volume_name
             pipelinechannel--workers:
@@ -138,12 +141,15 @@ root:
               runtimeValue:
                 constant:
                   n_workers: '{{$.inputs.parameters[''pipelinechannel--workers'']}}'
+                  note: '{{$.inputs.parameters[''pipelinechannel--note'']}}'
                   paths:
                     data: /mnt/{{$.inputs.parameters['pipelinechannel--volume_name']}}/data
                   pvc_name: '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
                   tags:
                   - '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
                   - fixed
+            pipelinechannel--note:
+              componentInputParameter: note
             pipelinechannel--volume_name:
               componentInputParameter: volume_name
             pipelinechannel--workers:
@@ -170,6 +176,9 @@ root:
           name: check-items
   inputDefinitions:
     parameters:
+      note:
+        isOptional: true
+        parameterType: STRING
       volume_name:
         defaultValue: my-pvc
         isOptional: true

@@ -923,6 +923,8 @@ func TestContainer_InterpolatesPipelineChannelsInConstantInputs(t *testing.T) {
 // hold the channels' placeholders. The driver replaces each one, at any depth, so that the component gets the values
 // however it reads the parameter: a string that is only the channel takes the channel's value and type, and any other
 // string gets the channel's text.
+// The pipeline's optional note input has no value, so its member of the
+// config dict is null.
 func TestContainer_ResolvesPipelineChannelsInStructAndListConstants(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
 		ParameterValues: map[string]*structpb.Value{
@@ -936,6 +938,7 @@ func TestContainer_ResolvesPipelineChannelsInStructAndListConstants(t *testing.T
 		"pvc_name":  "my-pvc",
 		"paths":     map[string]interface{}{"data": "/mnt/my-pvc/data"},
 		"tags":      []interface{}{"my-pvc", "fixed"},
+		"note":      nil,
 	}
 	for _, taskName := range []string{"check-config-arg", "check-config"} {
 		execution, _ := tc.RunContainerDriver(taskName, tc.RootTask, nil, true)

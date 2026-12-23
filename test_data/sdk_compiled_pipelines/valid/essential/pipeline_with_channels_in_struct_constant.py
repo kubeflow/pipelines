@@ -17,10 +17,10 @@ The SDK compiles a dict or list argument that contains pipeline channels
 to a constant whose strings hold the channels' placeholders. Each check
 fails its task, and so the run, unless every placeholder was replaced by
 the channel's value, with the channel's type when the whole string is
-the channel.
+the channel, and null when that channel has no value.
 """
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from kfp import compiler, dsl
 
@@ -29,6 +29,7 @@ EXPECTED_CONFIG = {
     'pvc_name': 'my-pvc',
     'paths': {'data': '/mnt/my-pvc/data'},
     'tags': ['my-pvc', 'fixed'],
+    'note': None,
 }
 EXPECTED_ITEMS = [{'pvc': 'my-pvc', 'n_workers': 3}]
 
@@ -37,8 +38,9 @@ EXPECTED_ITEMS = [{'pvc': 'my-pvc', 'n_workers': 3}]
 CHECK_ARG = f"""
 import json, sys
 config = json.loads(sys.argv[1])
-if config != {EXPECTED_CONFIG!r}:
-    sys.exit(f'Expected {EXPECTED_CONFIG!r}, got {{config!r}}.')
+expected = {EXPECTED_CONFIG!r}
+if config != expected:
+    sys.exit(f'Expected {{expected!r}}, got {{config!r}}.')
 """
 
 
@@ -56,6 +58,7 @@ def check_config(config: Dict) -> None:
         'pvc_name': 'my-pvc',
         'paths': {'data': '/mnt/my-pvc/data'},
         'tags': ['my-pvc', 'fixed'],
+        'note': None,
     }
     if config != expected:
         raise ValueError(f'Expected {expected!r}, got {config!r}.')
@@ -69,12 +72,17 @@ def check_items(items: List) -> None:
 
 
 @dsl.pipeline(name='pipeline-with-channels-in-struct-constant')
-def my_pipeline(volume_name: str = 'my-pvc', workers: int = 3) -> None:
+def my_pipeline(
+    volume_name: str = 'my-pvc',
+    workers: int = 3,
+    note: Optional[str] = None,
+) -> None:
     config = {
         'n_workers': workers,
         'pvc_name': volume_name,
         'paths': {'data': f'/mnt/{volume_name}/data'},
         'tags': [volume_name, 'fixed'],
+        'note': note,
     }
     check_config_arg(config=config)
     check_config(config=config)
