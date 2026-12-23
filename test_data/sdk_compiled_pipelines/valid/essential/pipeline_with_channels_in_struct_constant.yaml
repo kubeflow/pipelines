@@ -1,0 +1,182 @@
+# PIPELINE DEFINITION
+# Name: pipeline-with-channels-in-struct-constant
+# Inputs:
+#    volume_name: str [Default: 'my-pvc']
+#    workers: int [Default: 3.0]
+components:
+  comp-check-config:
+    executorLabel: exec-check-config
+    inputDefinitions:
+      parameters:
+        config:
+          parameterType: STRUCT
+  comp-check-config-arg:
+    executorLabel: exec-check-config-arg
+    inputDefinitions:
+      parameters:
+        config:
+          parameterType: STRUCT
+  comp-check-items:
+    executorLabel: exec-check-items
+    inputDefinitions:
+      parameters:
+        items:
+          parameterType: LIST
+deploymentSpec:
+  executors:
+    exec-check-config:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_config
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_config(config: Dict) -> None:\n    expected = {\n     \
+          \   'n_workers': 3,\n        'pvc_name': 'my-pvc',\n        'paths': {'data':\
+          \ '/mnt/my-pvc/data'},\n        'tags': ['my-pvc', 'fixed'],\n    }\n  \
+          \  if config != expected:\n        raise ValueError(f'Expected {expected!r},\
+          \ got {config!r}.')\n\n"
+        image: python:3.11
+    exec-check-config-arg:
+      container:
+        args:
+        - '{{$.inputs.parameters[''config'']}}'
+        command:
+        - python3
+        - -c
+        - "\nimport json, sys\nconfig = json.loads(sys.argv[1])\nif config != {'n_workers':\
+          \ 3, 'pvc_name': 'my-pvc', 'paths': {'data': '/mnt/my-pvc/data'}, 'tags':\
+          \ ['my-pvc', 'fixed']}:\n    sys.exit(f'Expected {'n_workers': 3, 'pvc_name':\
+          \ 'my-pvc', 'paths': {'data': '/mnt/my-pvc/data'}, 'tags': ['my-pvc', 'fixed']},\
+          \ got {config!r}.')\n"
+        image: python:3.11
+    exec-check-items:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_items
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_items(items: List) -> None:\n    expected = [{'pvc': 'my-pvc',\
+          \ 'n_workers': 3}]\n    if items != expected:\n        raise ValueError(f'Expected\
+          \ {expected!r}, got {items!r}.')\n\n"
+        image: python:3.11
+pipelineInfo:
+  name: pipeline-with-channels-in-struct-constant
+root:
+  dag:
+    tasks:
+      check-config:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-config
+        inputs:
+          parameters:
+            config:
+              runtimeValue:
+                constant:
+                  n_workers: '{{$.inputs.parameters[''pipelinechannel--workers'']}}'
+                  paths:
+                    data: /mnt/{{$.inputs.parameters['pipelinechannel--volume_name']}}/data
+                  pvc_name: '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
+                  tags:
+                  - '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
+                  - fixed
+            pipelinechannel--volume_name:
+              componentInputParameter: volume_name
+            pipelinechannel--workers:
+              componentInputParameter: workers
+        taskInfo:
+          name: check-config
+      check-config-arg:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-config-arg
+        inputs:
+          parameters:
+            config:
+              runtimeValue:
+                constant:
+                  n_workers: '{{$.inputs.parameters[''pipelinechannel--workers'']}}'
+                  paths:
+                    data: /mnt/{{$.inputs.parameters['pipelinechannel--volume_name']}}/data
+                  pvc_name: '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
+                  tags:
+                  - '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
+                  - fixed
+            pipelinechannel--volume_name:
+              componentInputParameter: volume_name
+            pipelinechannel--workers:
+              componentInputParameter: workers
+        taskInfo:
+          name: check-config-arg
+      check-items:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-items
+        inputs:
+          parameters:
+            items:
+              runtimeValue:
+                constant:
+                - n_workers: '{{$.inputs.parameters[''pipelinechannel--workers'']}}'
+                  pvc: '{{$.inputs.parameters[''pipelinechannel--volume_name'']}}'
+            pipelinechannel--volume_name:
+              componentInputParameter: volume_name
+            pipelinechannel--workers:
+              componentInputParameter: workers
+        taskInfo:
+          name: check-items
+  inputDefinitions:
+    parameters:
+      volume_name:
+        defaultValue: my-pvc
+        isOptional: true
+        parameterType: STRING
+      workers:
+        defaultValue: 3.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.0

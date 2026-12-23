@@ -280,6 +280,72 @@ func resolveParameterList(
 	return structpb.NewListValue(&structpb.ListValue{Values: values}), nil
 }
 
+// wholePipelineChannel reports whether s is exactly one pipeline channel placeholder, and returns its parameter name.
+func wholePipelineChannel(s string) (string, bool) {
+	isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(s)
+	if isMatch && isPipelineChannel && s == "{{$.inputs.parameters['"+paramName+"']}}" {
+		return paramName, true
+	}
+	return "", false
+}
+
+// resolvePipelineChannelsInValue returns value with the pipeline channel placeholders in its strings replaced,
+// including the strings of lists and structs at any depth. A list or struct member that is exactly one channel becomes
+// the channel's value, so it keeps the value's type. Any other string gets each channel's text. Struct keys and other
+// placeholders are left as they are. value is not modified, since it belongs to the pipeline spec.
+func resolvePipelineChannelsInValue(value *structpb.Value, resolveChannel func(paramName string) (*structpb.Value, error)) (*structpb.Value, error) {
+	switch kind := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		interpolated, err := common.ReplacePipelineChannels(kind.StringValue, func(paramName string) (string, error) {
+			resolved, err := resolveChannel(paramName)
+			if err != nil {
+				return "", err
+			}
+			return util.PBValueToText(resolved)
+		})
+		if err != nil || interpolated == kind.StringValue {
+			return value, err
+		}
+		return structpb.NewStringValue(interpolated), nil
+	case *structpb.Value_ListValue:
+		elements := make([]*structpb.Value, len(kind.ListValue.GetValues()))
+		for i, element := range kind.ListValue.GetValues() {
+			resolved, err := resolvePipelineChannelsInMember(element, resolveChannel)
+			if err != nil {
+				return nil, err
+			}
+			elements[i] = resolved
+		}
+		return structpb.NewListValue(&structpb.ListValue{Values: elements}), nil
+	case *structpb.Value_StructValue:
+		fields := make(map[string]*structpb.Value, len(kind.StructValue.GetFields()))
+		for key, field := range kind.StructValue.GetFields() {
+			resolved, err := resolvePipelineChannelsInMember(field, resolveChannel)
+			if err != nil {
+				return nil, err
+			}
+			fields[key] = resolved
+		}
+		return structpb.NewStructValue(&structpb.Struct{Fields: fields}), nil
+	}
+	return value, nil
+}
+
+// resolvePipelineChannelsInMember resolves a member of a list or struct constant: a member that is exactly one channel
+// takes the channel's value, or null when the channel has none, such as an optional pipeline parameter set to None. Any
+// other member is resolved by resolvePipelineChannelsInValue.
+func resolvePipelineChannelsInMember(member *structpb.Value, resolveChannel func(paramName string) (*structpb.Value, error)) (*structpb.Value, error) {
+	paramName, ok := wholePipelineChannel(member.GetStringValue())
+	if !ok {
+		return resolvePipelineChannelsInValue(member, resolveChannel)
+	}
+	resolved, err := resolveChannel(paramName)
+	if errors.Is(err, ErrResolvedParameterNull) {
+		return structpb.NewNullValue(), nil
+	}
+	return resolved, err
+}
+
 // substituteWorkspacePath returns value with the workspace path placeholder
 // replaced by the workspace mount path in every string, including the strings
 // of lists and structs at any depth, and reports whether it had any. value is
@@ -513,25 +579,18 @@ func resolveInputParameter(
 					Producer:     resolved.GetProducer(),
 				}, ioType, nil
 			}
-			valStr = v.GetStringValue()
-			isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(valStr)
-			if isMatch && isPipelineChannel && valStr == "{{$.inputs.parameters['"+paramName+"']}}" {
+			if paramName, ok := wholePipelineChannel(v.GetStringValue()); ok {
 				// The whole constant is one channel, so keep the channel value's type.
 				return resolveChannel(paramName)
 			}
-			// Otherwise the constant is a template (e.g. an f-string), so splice each channel's text into it.
-			interpolated, err := common.ReplacePipelineChannels(valStr, func(paramName string) (string, error) {
+			// Otherwise splice the channels into the constant: into its text when it is a template (e.g. an
+			// f-string), or into its strings at any depth when it is a list or struct (e.g. a dict argument).
+			v, err := resolvePipelineChannelsInValue(v, func(paramName string) (*structpb.Value, error) {
 				resolved, _, err := resolveChannel(paramName)
-				if err != nil {
-					return "", err
-				}
-				return util.PBValueToText(resolved.GetValue())
+				return resolved.GetValue(), err
 			})
 			if err != nil {
 				return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, err
-			}
-			if interpolated != valStr {
-				v = structpb.NewStringValue(interpolated)
 			}
 
 			ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{

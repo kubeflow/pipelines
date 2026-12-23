@@ -147,6 +147,82 @@ func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T
 	require.ErrorContains(t, err, "pipelinechannel--bad")
 }
 
+// GH-13977. Pipeline channels inside a list or struct constant, such as a dict argument, are resolved at any depth.
+func TestResolveInputParameter_StructAndListConstantsWithPipelineChannels(t *testing.T) {
+	structValue, err := structpb.NewValue(map[string]interface{}{"a": "heads"})
+	require.NoError(t, err)
+	selected := common.InputParamComponent("item")
+	selected.ParameterExpressionSelector = `parseJson(string_value)["a"]`
+	parentInputs := []*apiv2.PipelineTask_InputOutputs_IOParameter{
+		{ParameterKey: "name", Value: structpb.NewStringValue("world")},
+		{ParameterKey: "num", Value: structpb.NewNumberValue(3)},
+		{ParameterKey: "item", Value: structValue},
+		{ParameterKey: "null", Value: structpb.NewNullValue()},
+	}
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{TaskId: "parent-task", Name: "parent"},
+		Run:        &apiv2.Run{RunId: "run-1"},
+		Task: &pipelinespec.PipelineTaskSpec{Inputs: &pipelinespec.TaskInputsSpec{
+			Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+				"pipelinechannel--name": common.InputParamComponent("name"),
+				"pipelinechannel--num":  common.InputParamComponent("num"),
+				"pipelinechannel--item": common.InputParamComponent("item"),
+				"pipelinechannel--null": common.InputParamComponent("null"),
+				"pipelinechannel--sub":  selected,
+			},
+		}},
+	}
+	channel := func(name string) string { return "{{$.inputs.parameters['pipelinechannel--" + name + "']}}" }
+	constant := func(t *testing.T, value interface{}) *pipelinespec.TaskInputsSpec_InputParameterSpec {
+		constantValue, err := structpb.NewValue(value)
+		require.NoError(t, err)
+		return &pipelinespec.TaskInputsSpec_InputParameterSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
+				RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
+					Value: &pipelinespec.ValueOrRuntimeParameter_Constant{Constant: constantValue},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		constant interface{}
+		want     interface{}
+	}{
+		{"struct member keeps type", map[string]interface{}{"n": channel("num"), "s": channel("name")}, map[string]interface{}{"n": float64(3), "s": "world"}},
+		{"struct member with text", map[string]interface{}{"path": "/mnt/" + channel("name") + "/data"}, map[string]interface{}{"path": "/mnt/world/data"}},
+		{"struct member with a struct channel", map[string]interface{}{"item": channel("item")}, map[string]interface{}{"item": map[string]interface{}{"a": "heads"}}},
+		{"struct member with selector", map[string]interface{}{"side": channel("sub")}, map[string]interface{}{"side": "heads"}},
+		{"nested struct and list", map[string]interface{}{"a": map[string]interface{}{"b": []interface{}{channel("num"), "n=" + channel("num"), true}}}, map[string]interface{}{"a": map[string]interface{}{"b": []interface{}{float64(3), "n=3", true}}}},
+		{"list of structs", []interface{}{map[string]interface{}{"s": channel("name")}, "fixed"}, []interface{}{map[string]interface{}{"s": "world"}, "fixed"}},
+		{"keys and other placeholders kept", map[string]interface{}{channel("name"): "{{$.inputs.parameters['x']}}"}, map[string]interface{}{channel("name"): "{{$.inputs.parameters['x']}}"}},
+		{"no channels", map[string]interface{}{"n": float64(2), "l": []interface{}{"a"}}, map[string]interface{}{"n": float64(2), "l": []interface{}{"a"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			paramSpec := constant(t, test.constant)
+			before := paramSpec.GetRuntimeValue().GetConstant().AsInterface()
+			resolved, ioType, err := ResolveInputParameter(opts, paramSpec, parentInputs)
+			require.NoError(t, err)
+			assert.Equal(t, apiv2.IOType_RUNTIME_VALUE_INPUT, ioType)
+			assert.Equal(t, test.want, resolved.GetValue().AsInterface())
+			assert.Equal(t, before, paramSpec.GetRuntimeValue().GetConstant().AsInterface(), "the pipeline spec's constant must not change")
+		})
+	}
+
+	_, _, err = ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": []interface{}{channel("missing")}}), parentInputs)
+	require.ErrorContains(t, err, "pipelinechannel--missing")
+	// A member that is only a channel with no value, such as an optional parameter set to None, is null; a channel with
+	// no value has no text to splice into a string, so that is an error, as it is for a string constant.
+	resolved, _, err := ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": channel("null"), "l": []interface{}{channel("null")}}), parentInputs)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"a": nil, "l": []interface{}{nil}}, resolved.GetValue().AsInterface())
+	_, _, err = ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": "x=" + channel("null")}), parentInputs)
+	require.ErrorContains(t, err, "pipelinechannel--null")
+	require.ErrorIs(t, err, ErrResolvedParameterNull)
+}
+
 func TestResolveTaskOutputParameter_FindsIterationScopedNonRuntimeProducer(t *testing.T) {
 	tests := []struct {
 		name         string
