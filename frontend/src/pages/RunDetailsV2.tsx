@@ -238,7 +238,7 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
     } else if (!runIsTerminal) {
       terminalTaskReconciliation.current = null;
     }
-  }, [queryClient, refetchTasks, retryRefreshVersion, runId, runIsTerminal, taskQueryKey]);
+  }, [queryClient, refetchTasks, retryRefreshVersion, runId, runIsTerminal]);
 
   // Retrieves experiment detail.
   const experimentId = run.experiment_id || null;
