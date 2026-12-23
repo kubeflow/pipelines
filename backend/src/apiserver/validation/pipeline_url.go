@@ -114,6 +114,10 @@ func initURLConfig() {
 
 		// Compile domain patterns into regex
 		for _, domain := range allDomains {
+			domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+			if domain == "" {
+				continue
+			}
 			pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(domain), "\\*", ".*") + "$"
 			if re, err := regexp.Compile(pattern); err == nil {
 				allowedDomains = append(allowedDomains, re)
