@@ -13,8 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -109,6 +111,140 @@ class ImageUpgradeScanTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scan.image_reference(checkout, target)
 
+    def test_profile_runtime_is_built_from_checkout_not_pulled(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary)
+            context = (
+                checkout / Path(scan.TARGETS['profile-controller'][0]).parent
+            )
+            context.mkdir(parents=True)
+            (context / 'Dockerfile').write_text('FROM python:3.13-slim\n')
+            (context / 'requirements.txt').write_text('botocore==1.43.29\n')
+            sha = 'c' * 40
+            with (
+                mock.patch.object(scan.subprocess, 'run') as build,
+                mock.patch.object(
+                    scan.subprocess,
+                    'check_output',
+                    side_effect=[
+                        (context / 'Dockerfile').read_bytes(),
+                        (context / 'requirements.txt').read_bytes(),
+                    ],
+                ),
+            ):
+                receipt = scan.build_profile_image(
+                    checkout,
+                    'ghcr.io/kubeflow/kfp-profile-controller:master',
+                    sha,
+                )
+            command = build.call_args.args[0]
+            self.assertEqual(command[-1], str(context))
+            self.assertIn('--load', command)
+            self.assertIn('linux/amd64', command)
+            self.assertIn(f'org.opencontainers.image.revision={sha}', command)
+            self.assertEqual(
+                receipt['image'], f'kfp-profile-controller:compat-{sha}'
+            )
+            self.assertEqual(
+                set(receipt['recipe_sha256']),
+                {'Dockerfile', 'requirements.txt'},
+            )
+            self.assertTrue(
+                all(
+                    len(value) == 64
+                    for value in receipt['recipe_sha256'].values()
+                )
+            )
+
+    def test_dirty_profile_recipe_cannot_claim_committed_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary)
+            context = (
+                checkout / Path(scan.TARGETS['profile-controller'][0]).parent
+            )
+            context.mkdir(parents=True)
+            (context / 'Dockerfile').write_text('FROM changed\n')
+            with (
+                mock.patch.object(
+                    scan.subprocess,
+                    'check_output',
+                    return_value=b'FROM original\n',
+                ),
+                mock.patch.object(scan.subprocess, 'run') as build,
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, 'differs from source SHA'
+                ):
+                    scan.build_profile_image(
+                        checkout,
+                        'ghcr.io/kubeflow/kfp-profile-controller:master',
+                        'c' * 40,
+                    )
+                build.assert_not_called()
+
+    def test_profile_runtime_missing_recipe_does_not_fall_back_to_registry(
+        self,
+    ):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            mock.patch.object(scan.subprocess, 'run') as build,
+        ):
+            with self.assertRaises(FileNotFoundError):
+                scan.build_profile_image(
+                    Path(temporary),
+                    'ghcr.io/kubeflow/kfp-profile-controller:master',
+                    'c' * 40,
+                )
+            build.assert_not_called()
+            self.assertIsNone(
+                scan.build_profile_image(
+                    Path(temporary), 'docker.io/alpine/k8s:1.37.3', 'c' * 40
+                )
+            )
+
+    @unittest.skipUnless(
+        importlib.util.find_spec('kfpr'),
+        'Requires release tooling on PYTHONPATH',
+    )
+    def test_incomplete_alpine_release_warns_and_keeps_advisory(self) -> None:
+        identifier = 'ALPINE-CVE-2026-38755'
+        raw = report([(identifier, [])])
+        item = raw['results'][0]['packages'][0]
+        item['package'].update(name='busybox', ecosystem='Alpine:v3.24')
+        affected = item['vulnerabilities'][0]['affected']
+        affected[0]['package'].update(name='busybox', ecosystem='Alpine:v3.25')
+        complete = copy.deepcopy(affected[0])
+        complete['package']['ecosystem'] = 'Alpine:v3.24'
+        raw['results'][0]['packages'].append(item)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            comparison = scan.compare_reports(report([]), raw)
+        self.assertEqual(comparison['new_in_candidate'], [[identifier]])
+        self.assertEqual(comparison['candidate_occurrences'], 2)
+        self.assertEqual(output.getvalue().count('::warning::'), 1)
+        for detail in ('candidate', identifier, 'busybox', 'Alpine:v3.24'):
+            self.assertIn(detail, output.getvalue())
+        self.assertEqual(
+            comparison['unknown_fixability'],
+            [
+                {
+                    'side': 'candidate',
+                    'id': identifier,
+                    'package': 'busybox',
+                    'missing_alpine_release': 'Alpine:v3.24',
+                }
+            ],
+        )
+        item['vulnerabilities'][0]['id'] = identifier + '%0A\r\n::error::test'
+        with contextlib.redirect_stdout(io.StringIO()) as escaped:
+            scan.compare_reports(raw, report([]))
+        self.assertEqual(len(escaped.getvalue().splitlines()), 1)
+        self.assertIn(r'%250A\r\n::error::test', escaped.getvalue())
+        affected.append(complete)
+        with contextlib.redirect_stdout(io.StringIO()) as clean:
+            scan.compare_reports(raw, raw)
+        self.assertNotIn('::warning::', clean.getvalue())
+
     @unittest.skipUnless(
         importlib.util.find_spec('kfpr'),
         'Requires release tooling on PYTHONPATH',
@@ -154,7 +290,10 @@ class ImageUpgradeScanTest(unittest.TestCase):
         ]
         envelopes = []
 
-        def scanner(actual, platform, output, report_format):
+        def scanner(
+            actual, platform, output, report_format, *, comparison_only
+        ):
+            self.assertTrue(comparison_only)
             self.assertEqual(actual, image_id)
             self.assertEqual(platform, 'linux/amd64')
             envelope = {'format': report_format, 'report': report([])}
@@ -193,10 +332,78 @@ class ImageUpgradeScanTest(unittest.TestCase):
             self.assertEqual(
                 validate.call_args_list,
                 [
-                    mock.call(envelopes[0], image_id, 'json'),
-                    mock.call(envelopes[1], image_id, 'sarif'),
+                    mock.call(
+                        envelopes[0], image_id, 'json', comparison_only=True
+                    ),
+                    mock.call(
+                        envelopes[1], image_id, 'sarif', comparison_only=True
+                    ),
                 ],
             )
+
+    @unittest.skipUnless(
+        importlib.util.find_spec('kfpr'),
+        'Requires release tooling on PYTHONPATH',
+    )
+    def test_built_profile_scan_records_source_and_scans_immutable_id(self):
+        image_id = 'sha256:' + 'a' * 64
+        sha = 'c' * 40
+        build = {
+            'source_sha': sha,
+            'image': f'kfp-profile-controller:compat-{sha}',
+            'recipe_sha256': {
+                'Dockerfile': 'd' * 64,
+                'requirements.txt': 'e' * 64,
+            },
+        }
+        metadata = [
+            {
+                'Id': image_id,
+                'Os': 'linux',
+                'Architecture': 'amd64',
+                'RepoDigests': [],
+                'Config': {
+                    'Labels': {'org.opencontainers.image.revision': sha}
+                },
+            }
+        ]
+
+        def scanner(
+            actual, platform, output, report_format, *, comparison_only
+        ):
+            self.assertTrue(comparison_only)
+            self.assertEqual(actual, image_id)
+            (output / 'scan.json').write_text(
+                json.dumps({'format': report_format, 'report': report([])})
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            mock.patch.object(
+                scan,
+                'image_reference',
+                return_value='ghcr.io/kubeflow/kfp-profile-controller:master',
+            ),
+            mock.patch.object(
+                scan, 'build_profile_image', return_value=build
+            ) as build_image,
+            mock.patch.object(
+                scan.subprocess,
+                'check_output',
+                side_effect=[sha, json.dumps(metadata)],
+            ),
+            mock.patch.object(scan.subprocess, 'run') as pull,
+            mock.patch('kfpr.osv_image_scan.scan_image', side_effect=scanner),
+            mock.patch('kfpr.osv_image_scan.validate_report'),
+        ):
+            subject, _ = scan.capture(
+                Path(temporary), 'profile-controller', Path(temporary) / 'out'
+            )
+            self.assertEqual(subject['build'], build)
+            self.assertEqual(subject['image_id'], image_id)
+            self.assertEqual(subject['repo_digests'], [])
+            build_image.assert_called_once()
+            pull.assert_not_called()
 
     @unittest.skipUnless(
         importlib.util.find_spec('kfpr'),

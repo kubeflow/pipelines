@@ -148,7 +148,7 @@ func (o *PipelineServiceDeletePipelineParams) WithPipelineID(pipelineID string) 
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service delete pipeline params.
+// SetPipelineID adds the pipelineID to the pipeline service delete pipeline params.
 func (o *PipelineServiceDeletePipelineParams) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }

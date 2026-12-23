@@ -15,6 +15,7 @@ import json
 import re
 import unittest
 from pathlib import Path
+from typing import Any
 
 import yaml
 from artifact_workflow_test_support import evaluate, render
@@ -36,6 +37,58 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         cls.job = cls.writer['jobs']['reconcile']
 
+    def test_scheduled_status_recovery_is_independent_of_admission(
+        self,
+    ) -> None:
+        def workflow(name: str) -> dict[str, Any]:
+            return yaml.load(
+                (ROOT / '.github/workflows' / name).read_text(),
+                Loader=yaml.BaseLoader,
+            )
+
+        recovery = workflow('queue-status-recovery.yml')
+        self.assertEqual(set(recovery['on']), {'workflow_call'})
+        discover = recovery['jobs']['discover']
+        publish = recovery['jobs']['publish']
+        for caller in (self.workflow, workflow('merge-queue-recovery.yml')):
+            job = caller['jobs']['queue_status_recovery']
+            self.assertEqual(
+                job['uses'], './.github/workflows/queue-status-recovery.yml'
+            )
+            self.assertEqual(job['if'], "github.event_name == 'schedule'")
+            self.assertNotIn('needs', job)
+            self.assertNotIn('concurrency', job)
+            self.assertEqual(job['permissions'], publish['permissions'])
+        self.assertIn('github.event.repository.default_branch', discover['if'])
+        self.assertEqual(set(discover['permissions'].values()), {'read'})
+        self.assertEqual(publish['needs'], 'discover')
+        reconcile = next(
+            step
+            for step in publish['steps']
+            if 'reconcile(' in step.get('with', {}).get('script', '')
+        )
+        self.assertEqual(reconcile.get('if'), 'always() && !cancelled()')
+        self.assertEqual(publish['strategy']['fail-fast'], 'false')
+        event = self.workflow['jobs']['check_merge_group_status']['concurrency']
+        self.assertEqual(
+            publish['concurrency']['group'],
+            event['group'].replace(
+                'github.event.workflow_run.head_sha', 'matrix.candidate.head'
+            ),
+        )
+        self.assertEqual(publish['concurrency']['cancel-in-progress'], 'false')
+        self.assertEqual(
+            [k for k, v in publish['permissions'].items() if v == 'write'],
+            ['statuses'],
+        )
+        for job in (discover, publish):
+            self.assertEqual(
+                job['steps'][0]['with']['ref'], '${{ github.workflow_sha }}'
+            )
+            self.assertEqual(
+                job['steps'][0]['with']['persist-credentials'], 'false'
+            )
+
     def test_queue_writer_only_runs_through_trusted_local_workflow_call(self):
         self.assertEqual(
             self.caller['uses'], './.github/workflows/merge-queue-admission.yml'
@@ -45,6 +98,43 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertEqual(self.caller['permissions'], self.job['permissions'])
         self.assertNotIn('secrets', self.caller)
         self.assertNotIn('concurrency', self.caller)
+
+    def test_checkout_defaults_only_for_matching_merged_revision(self):
+        step = self.job['steps'][0]
+        self.assertTrue(step['uses'].startswith('actions/checkout@'))
+        checkout = step['with']
+        self.assertEqual(set(checkout), {'ref', 'persist-credentials'})
+        self.assertEqual(checkout['persist-credentials'], 'false')
+
+        def checkout_ref(event, action='', merged=False, sha='trusted'):
+            return render(
+                checkout['ref'],
+                {
+                    'github': {
+                        'event_name': event,
+                        'sha': sha,
+                        'workflow_sha': 'trusted',
+                        'event': {
+                            'action': action,
+                            'pull_request': {
+                                'merged': merged,
+                                'head': {'sha': 'fork'},
+                                'merge_commit_sha': sha,
+                            },
+                        },
+                    }
+                },
+            )
+
+        target = 'pull_request_target'
+        self.assertEqual(checkout_ref(target, 'closed', True), '')
+        self.assertEqual(
+            checkout_ref(target, 'closed', True, 'other'), 'trusted'
+        )
+        self.assertEqual(checkout_ref(target, 'closed'), 'trusted')
+        self.assertEqual(checkout_ref(target, 'opened'), 'trusted')
+        self.assertEqual(checkout_ref('schedule'), 'trusted')
+        self.assertEqual(checkout_ref('workflow_run', 'completed'), 'trusted')
 
     def test_default_branch_activation_retains_trusted_policy_guard(self):
         policy = json.loads(
@@ -58,8 +148,6 @@ class AdmissionWorkflowTest(unittest.TestCase):
             },
         )
         steps = self.job['steps']
-        self.assertEqual(steps[0]['with']['ref'], '${{ github.workflow_sha }}')
-        self.assertEqual(steps[0]['with']['persist-credentials'], 'false')
         self.assertEqual(steps[1]['id'], 'policy')
         for step in steps[2:]:
             self.assertEqual(
@@ -76,6 +164,7 @@ class AdmissionWorkflowTest(unittest.TestCase):
                 'pull-requests': 'write',
                 'actions': 'write',
                 'statuses': 'write',
+                'checks': 'read',
             },
         )
         script = self.job['steps'][-1]['with']['script']

@@ -362,6 +362,12 @@ func (c *patchCountingScheduledWorkflowClient) Patch(ctx context.Context, name s
 	return c.ScheduledWorkflowInterface.Patch(ctx, name, patchType, data, subresources...)
 }
 
+// Count both mutation forms: synchronized mode changes use a UID/resourceVersion update.
+func (c *patchCountingScheduledWorkflowClient) Update(ctx context.Context, swf *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	*c.patchCalls++
+	return c.ScheduledWorkflowInterface.Update(ctx, swf)
+}
+
 func TestReadRunLogFromArchiveStreamsObjectStoreFile(t *testing.T) {
 	logArchive := archive.NewLogArchive("/logs", "main.log")
 	execSpec, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(testWorkflow.ToStringForStore()))
@@ -3370,6 +3376,38 @@ func TestRetryRun_ReopensMLflowParentAndFailedNestedRuns(t *testing.T) {
 	assert.Equal(t, "", updatedOutput.StateMessage)
 }
 
+// Present a stale claim to the real reset transaction without relying on timing.
+type staleResetTaskStore struct {
+	storage.TaskStoreInterface
+}
+
+func (s staleResetTaskStore) ResetTasksForRetry(runID string, generation int64, ids []string) error {
+	return s.TaskStoreInterface.ResetTasksForRetry(runID, generation-1, ids)
+}
+
+func TestRetryRun_StaleTaskResetPreservesFailedPrecondition(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	_, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   run.Namespace,
+		RunUUID:     run.UUID,
+		Name:        "failed-task",
+		ScopePath:   "root.failed-task",
+		Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Fingerprint: "fp-failed-task",
+		TypeAttrs:   model.JSONData{},
+	})
+	require.NoError(t, err)
+	manager.taskStore = staleResetTaskStore{manager.taskStore}
+
+	err = manager.RetryRun(context.Background(), run.UUID)
+	var userErr *util.UserError
+	require.ErrorAs(t, err, &userErr)
+	require.Equal(t, codes.FailedPrecondition, userErr.ExternalStatusCode())
+	require.ErrorContains(t, err, "Retry task reset is stale")
+}
+
 func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *testing.T) {
 	initEnvVars()
 	store := NewFakeClientManagerOrFatalV2()
@@ -3472,6 +3510,13 @@ func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *
 	})
 	require.NoError(t, err)
 
+	// A history insert can fail before the workflow resumes. Releasing the
+	// claim must let the same request retry immediately after recovery.
+	_, err = store.DB().Exec("CREATE TRIGGER reject_snapshot BEFORE INSERT ON task_log_history BEGIN SELECT RAISE(ABORT, 'injected history failure'); END")
+	require.NoError(t, err)
+	require.ErrorContains(t, manager.RetryRun(context.Background(), runDetail.UUID), "injected history failure")
+	_, err = store.DB().Exec("DROP TRIGGER reject_snapshot")
+	require.NoError(t, err)
 	err = manager.RetryRun(context.Background(), runDetail.UUID)
 	require.NoError(t, err)
 
@@ -7415,21 +7460,21 @@ func TestSetScheduledWorkflowPipelineNamesMissingReferences(t *testing.T) {
 	swf := &swfapi.ScheduledWorkflow{Spec: swfapi.ScheduledWorkflowSpec{
 		PipelineId: "deleted-pipeline", PipelineVersionId: "deleted-version",
 	}}
-	require.NoError(t, manager.setScheduledWorkflowPipelineNames(swf))
+	require.NoError(t, manager.setScheduledWorkflowPipelineNames(context.Background(), swf))
 	require.Empty(t, swf.Spec.PipelineName)
 	require.Empty(t, swf.Spec.PipelineVersionName)
 
 	require.NoError(t, store.Close())
 	for _, spec := range []swfapi.ScheduledWorkflowSpec{{PipelineId: "p1"}, {PipelineVersionId: "v1"}} {
-		require.Error(t, manager.setScheduledWorkflowPipelineNames(&swfapi.ScheduledWorkflow{Spec: spec}),
+		require.Error(t, manager.setScheduledWorkflowPipelineNames(context.Background(), &swfapi.ScheduledWorkflow{Spec: spec}),
 			"lookup failures other than NotFound must not be ignored")
 	}
 }
 
 type unavailablePipelineStore struct{ storage.PipelineStoreInterface }
 
-func (unavailablePipelineStore) GetPipeline(string) (*model.Pipeline, error) {
-	return nil, util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
+func (unavailablePipelineStore) GetPipelineName(context.Context, string) (string, error) {
+	return "", util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
 }
 
 func TestCreateJobSucceedsWhenPipelineNameLookupFails(t *testing.T) {
@@ -9555,6 +9600,40 @@ func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection
 	}
 }
 
+func TestCreateRun_RunStoreFailureAfterWorkflowCreated_LeavesPluginParentsOpen(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recurring=%t", recurring), func(t *testing.T) {
+			var store *FakeClientManager
+			var manager *ResourceManager
+			run := &model.Run{DisplayName: "run1"}
+			if recurring {
+				var job *model.Job
+				store, manager, job = initWithJob(t)
+				run.ExperimentId, run.RecurringRunId = job.ExperimentId, job.UUID
+				run.Namespace, run.PipelineSpec = job.Namespace, job.PipelineSpec
+			} else {
+				var experiment *model.Experiment
+				store, manager, experiment = initWithExperiment(t)
+				run.ExperimentId = experiment.UUID
+				run.PipelineSpec = model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}}
+			}
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			manager.runStore = &lostRowRunStore{RunStoreInterface: manager.runStore}
+
+			_, err := manager.CreateRun(context.Background(), run)
+
+			require.Error(t, err)
+			assert.Equal(t, 1, store.ExecClientFake.GetWorkflowCount(), "the Workflow was created and keeps running")
+			assert.Empty(t, dispatcher.endedRuns, "the parent of a running Workflow must not be ended")
+			assert.Empty(t, dispatcher.rejectedRuns, "the Workflow exists, so this is not a rejected creation")
+		})
+	}
+}
+
 func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
 	t.Helper()
 	assert.Equal(t, runID, rejected.RunID)
@@ -10445,4 +10524,64 @@ func TestCreateDefaultExperiment_AdoptsExperimentCreatedConcurrently(t *testing.
 	got, err := manager.CreateDefaultExperiment(multiUserContext(), "ns1")
 	require.NoError(t, err, "a concurrent create must not fail an otherwise valid request")
 	assert.Equal(t, winner.UUID, got, "the loser must adopt the winner's experiment")
+}
+
+// TestCreatePipelineVersion_UsesAtomicReadyCreation verifies that SQL-backed
+// creation does not rely on a separate status UPDATE to transition a version
+// from CREATING to READY.
+func TestCreatePipelineVersion_UsesAtomicReadyCreation(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	pipeline, err := manager.CreatePipeline(createPipelineV1("atomic-version-pipeline"))
+	require.NoError(t, err)
+
+	// The old create-then-update flow would fail this trigger after inserting
+	// a CREATING row. The SQL-backed atomic path should never execute this UPDATE.
+	_, err = store.DB().Exec(`
+CREATE TRIGGER reject_ready_pipeline_version_update
+BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'simulated READY status update failure');
+END
+`)
+	require.NoError(t, err)
+
+	pv := createPipelineVersion(
+		pipeline.UUID,
+		"atomic-version",
+		"",
+		"",
+		v2SpecHelloWorld,
+		"",
+		"",
+	)
+	pv.Tags = map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+
+	created, err := manager.CreatePipelineVersion(pv)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Equal(t, model.PipelineVersionReady, created.Status)
+
+	persisted, err := manager.GetPipelineVersion(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.PipelineVersionReady, persisted.Status)
+
+	persistedTags, err := store.PipelineStore().GetPipelineVersionTags(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, pv.Tags, persistedTags)
+
+	var creatingCount int
+	err = store.DB().QueryRow(
+		"SELECT COUNT(*) FROM pipeline_versions WHERE Status = ?",
+		model.PipelineVersionCreating,
+	).Scan(&creatingCount)
+	require.NoError(t, err)
+	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
 }

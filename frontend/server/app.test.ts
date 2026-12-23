@@ -19,7 +19,8 @@ import requests from 'supertest';
 import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
 import { TEST_ONLY as K8S_TEST_EXPORT } from './k8s-helper.js';
-import { createServer, IncomingHttpHeaders, Server } from 'http';
+import { once } from 'node:events';
+import { createServer, get, IncomingHttpHeaders, Server } from 'http';
 import { commonSetup } from './integration-tests/test-helper.js';
 
 const mockedFetch = vi.fn();
@@ -96,6 +97,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT=null
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -117,6 +119,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=true
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
@@ -138,6 +141,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="MARKETPLACE"
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -160,11 +164,34 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
 </html>`;
     const configs = loadConfigs(argv, { DEPLOYMENT: 'KUBEFLOW', HIDE_SIDENAV: 'false' });
+    app = new UIServer(configs);
+
+    const request = requests(app.app);
+    await request
+      .get('/')
+      .expect('Content-Type', 'text/html; charset=utf-8')
+      .expect(200, expectedIndexHtml);
+  });
+
+  it('responds with flag SHOW_GITHUB_STAR_PROMPT=false when disabled', async () => {
+    const expectedIndexHtml = `
+<html>
+<head>
+  <script>
+  window.KFP_FLAGS.DEPLOYMENT=null
+  window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  </script>
+  <script id="kubeflow-client-placeholder"></script>
+</head>
+</html>`;
+    const configs = loadConfigs(argv, { SHOW_GITHUB_STAR_PROMPT: 'false' });
     app = new UIServer(configs);
 
     const request = requests(app.app);
@@ -628,7 +655,10 @@ describe('UIServer apis', () => {
     });
 
     it('asks for podname if not provided', async () => {
-      await request.get('/k8s/pod/logs').expect(400, 'podname argument is required');
+      await request
+        .get('/k8s/pod/logs')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(400, 'podname argument is required');
     });
   });
 
@@ -639,6 +669,86 @@ describe('UIServer apis', () => {
       if (kfpApiServer) {
         await new Promise<void>((resolve) => kfpApiServer.close(() => resolve()));
       }
+    });
+
+    async function openLogRequest() {
+      kfpApiServer = createServer().listen(0);
+      await waitForListening(kfpApiServer);
+      const upstream = kfpApiServer.address();
+      if (!upstream || typeof upstream === 'string') throw new Error('Expected API port');
+      app = new UIServer(
+        loadConfigs(argv, {
+          ML_PIPELINE_SERVICE_HOST: '127.0.0.1',
+          ML_PIPELINE_SERVICE_PORT: String(upstream.port),
+          STREAM_LOGS_FROM_SERVER_API: 'true',
+          ENABLE_AUTHZ: 'true',
+        }),
+      );
+      const ui = app.start(0);
+      await waitForListening(ui);
+      const address = ui.address();
+      if (!address || typeof address === 'string') throw new Error('Expected UI port');
+
+      const request = once(kfpApiServer, 'request');
+      const client = get(
+        `http://127.0.0.1:${address.port}/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a`,
+      );
+      return { client, request };
+    }
+
+    it.each(['before headers', 'after first bytes'])(
+      'cancels the upstream log read on browser disconnect %s',
+      async (phase) => {
+        const { client, request } = await openLogRequest();
+        // A client abort before headers emits ECONNRESET on the client socket.
+        client.on('error', (error) => {
+          expect(error).toMatchObject({ code: 'ECONNRESET' });
+        });
+        try {
+          const [, upstreamResponse] = await request;
+          const closed = once(upstreamResponse, 'close');
+          if (phase === 'after first bytes') {
+            const response = once(client, 'response');
+            upstreamResponse.write('first line\n');
+            const [downstream] = await response;
+            const [chunk] = await once(downstream, 'data');
+            expect(chunk.toString()).toBe('first line\n');
+          }
+          client.destroy();
+          await closed;
+          expect(upstreamResponse.writableEnded).toBe(false);
+        } finally {
+          client.destroy();
+          kfpApiServer.closeAllConnections();
+        }
+      },
+    );
+
+    it('aborts the browser response when the API interrupts a log after the first bytes', async () => {
+      const { client, request } = await openLogRequest();
+      try {
+        const [, upstreamResponse] = await request;
+        const response = once(client, 'response');
+        upstreamResponse.write('partial output');
+        const [downstream] = await response;
+        const [chunk] = await once(downstream, 'data');
+        expect(chunk.toString()).toBe('partial output');
+        const closed = new Promise<void>((resolve) => downstream.once('close', resolve));
+        upstreamResponse.destroy();
+        await closed;
+        expect(downstream.complete).toBe(false);
+      } finally {
+        client.destroy();
+        kfpApiServer.closeAllConnections();
+      }
+    });
+
+    it('prevents caching of proxy validation errors', async () => {
+      app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
+      await requests(app.app)
+        .get('/k8s/pod/logs?podname=pod')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(400);
     });
 
     it('forces HTML log responses to download without MIME sniffing', async () => {
@@ -673,13 +783,16 @@ describe('UIServer apis', () => {
       expect(response.headers['content-type']).toBe('text/plain; charset=utf-8');
     });
 
-    it.each([200, 403])(
+    it.each([200, 403, 404, 429, 504])(
       'proxies encoded v2 log paths and preserves identity and status %s',
       async (status) => {
         const upstreamRequests: Array<{ path: string; user: string | string[] | undefined }> = [];
         kfpApiServer = express()
           .all('/*', (req, res) => {
             upstreamRequests.push({ path: req.originalUrl, user: req.headers['kubeflow-userid'] });
+            res.set('Cache-Control', 'public, max-age=86400');
+            if (status === 404) res.set('X-KFP-Log-Source', 'unavailable');
+            if (status === 429) res.set('Retry-After', '2');
             res.status(status).type('text/html').send('upstream response');
           })
           .listen(0);
@@ -711,6 +824,11 @@ describe('UIServer apis', () => {
           },
         ]);
         expect(response.text).toBe('upstream response');
+        expect(response.headers['retry-after']).toBe(status === 429 ? '2' : undefined);
+        expect(response.headers['cache-control']).toBe('private, no-store');
+        expect(response.headers['x-kfp-log-source']).toBe(
+          status === 404 ? 'unavailable' : undefined,
+        );
         expect(response.headers['content-type']).toBe('text/plain; charset=utf-8');
         expect(response.headers['content-disposition']).toBe('attachment');
         expect(response.headers['x-content-type-options']).toBe('nosniff');
@@ -766,52 +884,267 @@ describe('UIServer apis', () => {
       const response = await requests(app.app).get('/k8s/pod/logs?runid=test-run&podname=test-pod');
 
       expect(response.status).toBeGreaterThanOrEqual(500);
+      expect(response.headers['cache-control']).toBe('private, no-store');
       expect(response.headers['content-disposition']).toBe('attachment');
       expect(response.headers['x-content-type-options']).toBe('nosniff');
     });
   });
 
-  describe('/k8s/pod/logs with authorization enabled', () => {
-    let authServer: Server;
-    const authPort = 3004;
+  it.each([403, 404, 500])(
+    'keeps context failure %s distinct from missing logs',
+    async (status) => {
+      app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true' }));
+      mockedFetch.mockResolvedValue({ ok: false, status });
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(status);
+      expect(response.headers['x-kfp-log-source']).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('private, no-store');
+    },
+  );
 
-    beforeEach(async () => {
-      authServer = await new Promise<Server>((resolve) => {
-        const server = express()
-          .get('/apis/v2/auth', (_, res) => {
-            res.status(401).send('Unauthorized');
-          })
-          .listen(authPort, () => resolve(server));
+  it('does not treat unconfigured imported storage as a missing live source', async () => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: true,
+      }),
+    );
+    const response = await requests(app.app)
+      .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+      .expect(403);
+    expect(response.headers['x-kfp-log-source']).toBeUndefined();
+  });
+
+  it('marks only an authorized missing log source as unavailable', async () => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: false,
+      }),
+    );
+    const podRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod')
+      .mockRejectedValue({ code: 404 });
+    try {
+      await requests(app.app)
+        .get('/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(404)
+        .expect('X-KFP-Log-Source', 'unavailable')
+        .expect('Cache-Control', 'private, no-store');
+    } finally {
+      podRead.mockRestore();
+    }
+  });
+
+  it.each([403, 404, 500])('restricts standalone run fallback after a pod %s', async (status) => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'false', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: false,
+      }),
+    );
+    const podRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPodLog')
+      .mockRejectedValue({
+        code: status,
+        body: { code: status, message: 'private provider details' },
       });
+    const workflowRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1CustomObjectClient, 'getNamespacedCustomObject')
+      .mockRejectedValue({ code: 404 });
+    try {
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a&podnamespace=team-a')
+        .expect(status);
+      expect(podRead).toHaveBeenCalledOnce();
+      expect(workflowRead).toHaveBeenCalledTimes(status === 404 ? 1 : 0);
+      expect(response.headers['x-kfp-log-source']).toBe(status === 404 ? 'unavailable' : undefined);
+      expect(response.text).not.toContain('private provider details');
+    } finally {
+      podRead.mockRestore();
+      workflowRead.mockRestore();
+    }
+  });
 
+  it.each([false, true])(
+    'preserves Retry-After on a busy log context (interrupted body: %s)',
+    async (interrupted) => {
       app = new UIServer(
         loadConfigs(argv, {
           ENABLE_AUTHZ: 'true',
-          ML_PIPELINE_SERVICE_PORT: `${authPort}`,
+          STREAM_LOGS_FROM_SERVER_API: 'false',
+          ML_PIPELINE_SERVICE_HOST: 'api.example',
+          ML_PIPELINE_SERVICE_PORT: '8888',
+        }),
+      );
+      const busy = new Response('busy', { status: 429, headers: { 'Retry-After': '25' } });
+      if (interrupted) {
+        if (!busy.body) throw new Error('Expected a response body');
+        vi.spyOn(busy.body, 'cancel').mockRejectedValue(new TypeError('connection reset'));
+      }
+      mockedFetch.mockResolvedValue(busy);
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(429);
+      expect(response.headers['retry-after']).toBe('25');
+      expect(response.headers['x-kfp-log-source']).toBeUndefined();
+    },
+  );
+
+  it('authorizes the default multi-user log reader through the canonical log-context route', async () => {
+    app = new UIServer(
+      loadConfigs(argv, {
+        ENABLE_AUTHZ: 'true',
+        STREAM_LOGS_FROM_SERVER_API: 'false',
+        ML_PIPELINE_SERVICE_HOST: 'api.example',
+        ML_PIPELINE_SERVICE_PORT: '8888',
+      }),
+    );
+    mockedFetch.mockClear();
+    mockedFetch.mockResolvedValue({ ok: false, status: 403 });
+    await requests(app.app)
+      .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+      .set('authorization', 'Bearer synthetic')
+      .set('kubeflow-userid', 'alice')
+      .expect(403);
+    const call = mockedFetch.mock.calls.find(([url]) =>
+      String(url).includes('archive_context=true'),
+    );
+    expect(call?.[0]).toBe(
+      'http://api.example:8888/apis/v2/runs/run-a/nodes/pod-a/log?archive_context=true',
+    );
+    expect((call?.[1].headers as Headers).get('authorization')).toBe('Bearer synthetic');
+    expect((call?.[1].headers as Headers).get('kubeflow-userid')).toBe('alice');
+  });
+
+  it.each(['true', 'false'])(
+    'keeps imported requests on the context route without live Pod reads (auth=%s)',
+    async (authEnabled) => {
+      app = new UIServer(
+        loadConfigs(argv, {
+          ENABLE_AUTHZ: authEnabled,
+          STREAM_LOGS_FROM_SERVER_API: 'false',
+          ARGO_ARCHIVE_LOGS: 'true',
+          ML_PIPELINE_SERVICE_HOST: 'api.example',
+          ML_PIPELINE_SERVICE_PORT: '8888',
+        }),
+      );
+      const podRead = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod');
+      const logRead = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPodLog');
+      mockedFetch.mockClear();
+      mockedFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          runId: 'run-a',
+          namespace: 'team-a',
+          workflowName: 'workflow-a',
+          archiveOnly: true,
+          archiveKey: 'private-artifacts/team-b/workflow-a/2026/11/12/pod-a/main.log',
+        }),
+      });
+      try {
+        await requests(app.app)
+          .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+          .set('authorization', 'Bearer synthetic')
+          .expect(403);
+        const call = mockedFetch.mock.calls.find(([url]) =>
+          String(url).includes('archive_context=true'),
+        );
+        expect(call?.[0]).toBe(
+          'http://api.example:8888/apis/v2/runs/run-a/nodes/pod-a/log?archive_context=true',
+        );
+        expect((call?.[1].headers as Headers).get('authorization')).toBe('Bearer synthetic');
+        expect(podRead).not.toHaveBeenCalled();
+        expect(logRead).not.toHaveBeenCalled();
+      } finally {
+        podRead.mockRestore();
+        logRead.mockRestore();
+      }
+    },
+  );
+
+  describe('/k8s/pod/logs with authorization enabled', () => {
+    let apiServer: Server;
+    const upstreamRequests: Array<{ path: string; user?: string; token?: string }> = [];
+    let upstreamStatus = 200;
+
+    beforeEach(async () => {
+      upstreamRequests.length = 0;
+      upstreamStatus = 200;
+      apiServer = express()
+        .all('/*', (req, res) => {
+          upstreamRequests.push({
+            path: req.originalUrl,
+            user: req.get('kubeflow-userid'),
+            token: req.get('authorization'),
+          });
+          res.status(upstreamStatus).send('run log response');
+        })
+        .listen(0);
+      await waitForListening(apiServer);
+      const address = apiServer.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+      app = new UIServer(
+        loadConfigs(argv, {
+          ENABLE_AUTHZ: 'true',
+          STREAM_LOGS_FROM_SERVER_API: 'true',
+          ML_PIPELINE_SERVICE_PORT: `${address.port}`,
           ML_PIPELINE_SERVICE_HOST: 'localhost',
         }),
       );
     });
 
     afterEach(async () => {
-      if (authServer) {
-        await new Promise<void>((resolve) => authServer.close(() => resolve()));
+      if (apiServer) {
+        await new Promise<void>((resolve) => apiServer.close(() => resolve()));
       }
     });
 
-    it('responds with 403 when authorization is rejected', async () => {
-      const authRequest = requests(app.app);
-      await authRequest
-        .get('/k8s/pod/logs?podname=test-pod&podnamespace=test-ns')
-        .expect(403, 'Access denied to namespace');
-    });
+    it.each([
+      [200, '/k8s/pod/logs'],
+      [403, '/k8s/pod/logs'],
+      [500, '/k8s/pod/logs'],
+      [200, '/pipeline/k8s/pod/logs'],
+      [403, '/pipeline/k8s/pod/logs'],
+      [500, '/pipeline/k8s/pod/logs'],
+    ] as const)(
+      'preserves API status %s through %s without a direct fallback',
+      async (status, route) => {
+        upstreamStatus = status;
+        const response = await requests(app.app)
+          .get(`${route}?runid=run-a&podname=pod-a&podnamespace=ignored`)
+          .set('kubeflow-userid', 'tenant-a@example.com')
+          .set('authorization', 'Bearer synthetic-test-token')
+          .expect(status);
+        expect(response.text).toBe('run log response');
+        expect(upstreamRequests).toEqual([
+          {
+            path: '/apis/v2/runs/run-a/nodes/pod-a/log',
+            user: 'tenant-a@example.com',
+            token: 'Bearer synthetic-test-token',
+          },
+        ]);
+      },
+    );
 
-    it('asks for podnamespace if not provided when authorization is enabled', async () => {
-      const authRequest = requests(app.app);
-      await authRequest
-        .get('/k8s/pod/logs?podname=test-pod')
-        .expect(422, 'podnamespace argument is required');
-    });
+    it.each(['podname=pod-a', 'runid=..&podname=pod-a', 'runid=a&runid=b&podname=pod-a'])(
+      'rejects missing or ambiguous run identity before upstream access: %s',
+      async (query) => {
+        await requests(app.app).get(`/k8s/pod/logs?${query}`).expect(400);
+        expect(upstreamRequests).toEqual([]);
+      },
+    );
   });
 
   describe('/apis/v2/', () => {
@@ -850,20 +1183,16 @@ describe('UIServer apis', () => {
       const workflowId = 'a-random-workflow-id';
       await request
         .post(`/apis/v2/workflows/${workflowId}`)
-        .expect(
-          403,
-          '/apis/v2/workflows/a-random-workflow-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('rejects reportScheduledWorkflow because it is not public kfp api', async () => {
       const swf = 'a-random-swf-id';
       await request
         .post(`/apis/v2/scheduledworkflows/${swf}`)
-        .expect(
-          403,
-          '/apis/v2/scheduledworkflows/a-random-swf-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('does not reject similar apis', async () => {
@@ -879,6 +1208,7 @@ describe('UIServer apis', () => {
     describe.each(['', '/pipeline'])('with base path "%s"', (prefix) => {
       it.each([
         '/apis/v2/workflows',
+        '/apis/v2/workflows/example?marker=private-query',
         '/apis/v2/scheduledworkflows',
         '/apis/v2/workflows/a-random-workflow-id',
         '/apis/v2/scheduledworkflows/a-random-swf-id',
@@ -886,7 +1216,8 @@ describe('UIServer apis', () => {
       ])('rejects internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 
@@ -898,7 +1229,8 @@ describe('UIServer apis', () => {
       ])('rejects encoded internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 
@@ -909,7 +1241,10 @@ describe('UIServer apis', () => {
         '/apis/v2//workflows',
         '/apis/v2/runs/%E0%A4%A',
       ])('rejects ambiguous api path %s without proxying', async (path) => {
-        await request.post(`${prefix}${path}`).expect(400, 'Invalid API path.');
+        await request
+          .post(`${prefix}${path}`)
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(400, 'Invalid API path.');
         expect(upstreamRequests).toEqual([]);
       });
 

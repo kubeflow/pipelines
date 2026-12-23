@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -46,6 +47,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
+
+// errNonNumericMetric is returned after a task's valid outputs were queued, so
+// callers can still record them before failing the task.
+var errNonNumericMetric = errors.New("metrics output values must be numbers")
+
+// errNoRetryIndex means Argo did not number this pod as a retry attempt.
+var errNoRetryIndex = errors.New("no retry index suffix")
+
+// argoTemplatePath is where Argo stages the resolved template of the pod, with
+// templateDefaults merged in, before it starts the main container.
+const argoTemplatePath = "/var/run/argo/template"
 
 type LauncherV2Options struct {
 	Namespace         string
@@ -473,10 +485,11 @@ func (o *LauncherV2Options) validate() error {
 // artifacts to object storage, updates the task's recorded outputs, flushes the
 // queued API mutations, and finally propagates the resulting outputs up the DAG.
 func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutput, error) {
+	attemptStart := time.Now()
 	// Parsed once so every pause path - barriers below and finalization -
 	// shares one config; env values cannot change mid-execution anyway.
 	l.debugPauseCfg = NewDebugPauseConfigFromEnv()
-	qualifyExecutorLogsForRetry(ctx, l.executorInput, l.options.PublishLogs, l.options.Namespace, l.clientManager.K8sClient(), l.options.PodName)
+	qualifyExecutorLogsForRetry(ctx, l.executorInput, l.options.PublishLogs, l.options.Namespace, l.clientManager.K8sClient(), l.options.PodName, l.options.PodUID)
 
 	// Populate component defaults for placeholders without mutating the original
 	// executor input used by the rest of the launcher flow.
@@ -538,7 +551,12 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 
 	// Upload artifacts from local disk to remote store.
 	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
-	if err != nil {
+	metricErr := err
+	if err != nil && (!errors.Is(err, errNonNumericMetric) ||
+		l.failedAttemptMayBeRetried(ctx, attemptStart)) {
+		// A later attempt adds to this task's artifact links instead of
+		// replacing them, so only the last attempt may register outputs.
+		l.batchUpdater.clearArtifacts()
 		return nil, err
 	}
 
@@ -562,8 +580,17 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		}
 
 		l.options.Task.Outputs = &apiV2.PipelineTask_InputOutputs{Parameters: params}
-		// Queue task update instead of executing immediately
-		l.batchUpdater.QueueTaskUpdate(l.options.Task)
+		// Queue task update instead of executing immediately. After a metric
+		// error finalizeExecution queues this same task, and a second update
+		// would append the parameters twice.
+		if metricErr == nil {
+			l.batchUpdater.QueueTaskUpdate(l.options.Task)
+		}
+	}
+
+	// finalizeExecution persists the valid outputs and marks the task FAILED.
+	if metricErr != nil {
+		return nil, metricErr
 	}
 
 	// Flush artifacts and task parameter updates BEFORE propagation
@@ -642,15 +669,12 @@ const OutputMetadataFilepath = "/tmp/kfp_outputs/output_metadata.json"
 // We overwrite this as a DI mechanism for testing getLogWriter.
 var osCreateFunc = os.Create
 
-// qualifyExecutorLogsURI appends the retry index to the executor-logs artifact
-// URI so that each Argo retry attempt writes to and registers a distinct,
-// human-readable path in the object store and MLMD (e.g. executor-logs-0,
-// executor-logs-1, …). Without this, all retry pods share the single URI that
-// the driver provisioned before any attempt ran, causing every retry to
-// overwrite the same S3 key and register duplicate MLMD artifacts pointing at
-// stale data.
-func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, retryIndex string) {
-	if retryIndex == "" {
+// qualifyExecutorLogsURI gives every executor pod an immutable log location.
+// Manual retry can retain the successful driver and reuse its output prefix and
+// automatic retry index, but Kubernetes assigns the new executor a fresh UID.
+// Keep the executor-logs-N basename for clients that identify log artifacts by it.
+func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, retryIndex, podUID string) {
+	if retryIndex == "" || podUID == "" {
 		return
 	}
 	logsArtifactList, ok := artifacts["executor-logs"]
@@ -661,23 +685,28 @@ func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, ret
 	if art == nil {
 		return
 	}
-	art.Uri = appendRetryIndexSuffix(art.Uri, retryIndex)
+	art.Uri = executorLogAttemptPath(art.Uri, retryIndex, podUID)
 	if art.CustomPath != nil && *art.CustomPath != "" {
-		*art.CustomPath = appendRetryIndexSuffix(*art.CustomPath, retryIndex)
+		*art.CustomPath = executorLogAttemptPath(*art.CustomPath, retryIndex, podUID)
 	}
 }
 
-// appendRetryIndexSuffix appends "-<retryIndex>" to a log path or URI once,
-// preserving already-qualified values.
-func appendRetryIndexSuffix(pathOrURI, retryIndex string) string {
-	if pathOrURI == "" || retryIndex == "" {
+// executorLogAttemptPath qualifies a driver-provisioned URI or local path once.
+func executorLogAttemptPath(pathOrURI, retryIndex, podUID string) string {
+	if pathOrURI == "" {
 		return pathOrURI
+	}
+	separator := strings.LastIndex(pathOrURI, "/")
+	parent, name := pathOrURI[:separator+1], pathOrURI[separator+1:]
+	attemptDirectory := "attempts/" + podUID + "/"
+	if !strings.HasSuffix(parent, attemptDirectory) {
+		parent += attemptDirectory
 	}
 	suffix := "-" + retryIndex
-	if strings.HasSuffix(pathOrURI, suffix) {
-		return pathOrURI
+	if !strings.HasSuffix(name, suffix) {
+		name += suffix
 	}
-	return pathOrURI + suffix
+	return parent + name
 }
 
 // qualifyExecutorLogsForRetry resolves the current retry attempt and updates the
@@ -689,6 +718,7 @@ func qualifyExecutorLogsForRetry(
 	namespace string,
 	k8sClient kubernetes.Interface,
 	podName string,
+	podUID string,
 ) {
 	if publishLogs != "true" {
 		return
@@ -705,7 +735,7 @@ func qualifyExecutorLogsForRetry(
 	if retryIndex == "" {
 		retryIndex = "0"
 	}
-	qualifyExecutorLogsURI(executorInput.GetOutputs().GetArtifacts(), retryIndex)
+	qualifyExecutorLogsURI(executorInput.GetOutputs().GetArtifacts(), retryIndex, podUID)
 }
 
 // retryIndexFromPodAnnotation reads the Argo node-name annotation on the current
@@ -724,9 +754,11 @@ func retryIndexFromPodAnnotation(ctx context.Context, k8sClient kubernetes.Inter
 		return "", fmt.Errorf("pod %s/%s has no argo node-name annotation", namespace, podName)
 	}
 	open := strings.LastIndex(nodeName, "(")
-	close := strings.LastIndex(nodeName, ")")
-	if open < 0 || close <= open {
-		return "", fmt.Errorf("argo node-name %q has no retry index suffix", nodeName)
+	close := len(nodeName) - 1
+	// A numbered parent DAG also leaves an index in the name, so only a
+	// trailing one belongs to this pod.
+	if open < 0 || !strings.HasSuffix(nodeName, ")") {
+		return "", fmt.Errorf("argo node-name %q: %w", nodeName, errNoRetryIndex)
 	}
 	index := nodeName[open+1 : close]
 	if _, err := strconv.Atoi(index); err != nil {
@@ -1017,6 +1049,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 	// After successful execution and uploads, record outputs in KFP API
 	// Create artifactsMap for each output port
 	artifactsMap := map[string][]*apiV2.Artifact{}
+	var nonNumeric []string
 	for artifactKey, artifactList := range l.executorInput.GetOutputs().GetArtifacts() {
 		artifactsMap[artifactKey] = []*apiV2.Artifact{}
 		for index, outputArtifact := range artifactList.Artifacts {
@@ -1041,7 +1074,11 @@ func (l *LauncherV2) uploadOutputArtifacts(
 				for key, value := range outputArtifact.GetMetadata().GetFields() {
 					numVal, ok := value.Kind.(*structpb.Value_NumberValue)
 					if !ok {
-						return fmt.Errorf("metric value %q must be a number, got %T", key, value.Kind)
+						// Metrics.log_metric does not validate values. Record the
+						// bad key and keep going so the task's valid outputs are
+						// still registered before the task is failed.
+						nonNumeric = append(nonNumeric, fmt.Sprintf("%s.%s (%s)", artifactKey, key, valueKindName(value)))
+						continue
 					}
 					artifact := &apiV2.Artifact{
 						Name:        key,
@@ -1122,7 +1159,91 @@ func (l *LauncherV2) uploadOutputArtifacts(
 			l.batchUpdater.QueueArtifact(request)
 		}
 	}
+	if len(nonNumeric) > 0 {
+		sort.Strings(nonNumeric)
+		return fmt.Errorf("%w: %s", errNonNumericMetric, strings.Join(nonNumeric, ", "))
+	}
 	return nil
+}
+
+// valueKindName names the JSON type of a non-numeric metadata value.
+func valueKindName(value *structpb.Value) string {
+	switch value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		return "string"
+	case *structpb.Value_BoolValue:
+		return "bool"
+	case *structpb.Value_ListValue:
+		return "list"
+	case *structpb.Value_StructValue:
+		return "dict"
+	default:
+		return "null"
+	}
+}
+
+// failedAttemptMayBeRetried reports whether Argo may rerun this task after the
+// launcher exits with an error. It reads the retry strategy Argo applies to
+// this pod, which includes deployment defaults that the task spec does not
+// show. Anything it cannot determine counts as retryable.
+func (l *LauncherV2) failedAttemptMayBeRetried(ctx context.Context, attemptStart time.Time) bool {
+	templateJSON, err := l.fileSystem.ReadFile(argoTemplatePath)
+	if err != nil {
+		glog.Warningf("Assuming this attempt may be retried: failed to read the Argo template: %v", err)
+		return true
+	}
+	template := &wfapi.Template{}
+	if err := json.Unmarshal(templateJSON, template); err != nil {
+		glog.Warningf("Assuming this attempt may be retried: failed to parse the Argo template: %v", err)
+		return true
+	}
+
+	strategy := template.RetryStrategy
+	if strategy == nil {
+		// Argo numbers the pod only when some retry strategy applies, so an
+		// index here means a workflow-level strategy that is not visible.
+		_, err := l.retryIndex(ctx)
+		return !errors.Is(err, errNoRetryIndex)
+	}
+	// Argo reports a launcher that exits with an error as Failed, not Error.
+	if strategy.RetryPolicyActual() == wfapi.RetryPolicyOnError {
+		return false
+	}
+	// Argo measures maxDuration from the first attempt, which started no later
+	// than this one.
+	if strategy.Backoff != nil && strategy.Backoff.MaxDuration != "" {
+		maxDuration, err := wfapi.ParseStringToDuration(strategy.Backoff.MaxDuration)
+		if err == nil && time.Since(attemptStart) > maxDuration {
+			return false
+		}
+	}
+	if strategy.Limit == nil {
+		return true
+	}
+	limit, err := strconv.Atoi(strategy.Limit.String())
+	if err != nil {
+		return true
+	}
+	index, err := l.retryIndex(ctx)
+	if err != nil {
+		glog.Warningf("Assuming this attempt may be retried: %v", err)
+		return true
+	}
+	return index < limit
+}
+
+// retryIndex returns the 0-based index of this attempt. KFP_RETRY_INDEX is set
+// only for tasks with set_retry; the pod annotation covers inherited strategies.
+func (l *LauncherV2) retryIndex(ctx context.Context) (int, error) {
+	index := os.Getenv(EnvRetryIndex)
+	if index == "" {
+		var err error
+		index, err = retryIndexFromPodAnnotation(ctx, l.clientManager.K8sClient(), l.options.Namespace, l.options.PodName)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return strconv.Atoi(index)
 }
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(

@@ -129,9 +129,9 @@ Changing the schedule does not remove holds already present on open PRs.
 Non-pip ecosystems retain a ten-PR limit per entry. Grouping preserves
 golang.org/x modules, paired Argo controller/executor images, MUI peers and shared
 package updates. Argo remains
-outside generic Go minor/patch batches. The protobuf >=7 and docformatter 1.7.8
-ignores retain explicit release compatibility constraints; they are not security
-waivers.
+outside generic Go minor/patch batches. The release skips protobuf >=7 for ML Metadata compatibility. Both its SDK pip
+job and its pre-commit job skip docformatter 1.7.8 due to tokenization regressions.
+Its SDK pip job skips isort >=7 while the release supports Python 3.9.
 
 Apply a PR-specific hold when an update needs coordinated compatibility work:
 
@@ -168,3 +168,25 @@ Both npm schedules ignore TypeScript >=6.1; revisit that bound when the parser
 supports newer releases. Tailwind 4 uses `@tailwindcss/cli`, explicitly loads the
 retained theme config, and leaves utilities unlayered to preserve their precedence
 over injected MUI styles.
+
+## OSV updates for KFP images
+
+The main OSV image jobs and release qualification image jobs include
+`remediation.json` alongside the existing JSON evidence. Run
+`PYTHONPATH=release python -m kfpr.image_remediation evidence` to regenerate
+it from an extracted scan directory containing `scan.json` and either
+`subject.json` or `lane.json`. The recurring release branch SARIF-only
+scan does not supply package fix ranges.
+
+Check the image ID and platform before using the plan. The package list
+keeps each advisory's same-ecosystem fix versions together. An empty list
+means the report supplied no matching fix. Review application packages
+against the owning manifest or builder and keep dependency changes in
+source control.
+
+For Debian and Alpine images, review `dockerfile_candidate` against the final
+stage. Fold the listed binary packages into its existing package upgrade step
+where possible. The candidate uses the configured repositories, which may
+not yet carry a reported fix. Compare installed versions and rescan each
+rebuilt architecture before claiming closure. The workflow never executes
+the candidate or modifies release policy.

@@ -9,17 +9,19 @@
   Operators must finish the API-server rollout before updating the UI,
   persistence agent, scheduled-workflow controller, or driver/launcher images,
   which use v2. See [rollout order](../docs/reference/version-compatibility.md#rollout-order).
+
+* By-name pipeline-version uploads accept an explicit `namespace` in the Python
+  client. CLI `pipeline create-version` and `run create` accept
+  `--pipeline-namespace` with `--pipeline-name`. Omitting it searches shared
+  pipelines only; the client/global namespace is not inherited. Missing names
+  now fail before uploading a version or creating an experiment/run. Namespace
+  selectors cannot be combined with an explicit pipeline ID.
+
 * The accompanying backend enables live pod-log following for direct API callers
   through `GET /apis/v2/runs/{run_id}/nodes/{node_id}/log?follow=true`.
   Omitting `follow` still returns a snapshot. Clients should set a deadline or
   cancel the stream; there is no dedicated server-side timeout. The UI's API-log
   proxy does not forward `follow`.
-
-* Add Kubernetes Dynamic Resource Allocation support. This feature requires
-  Kubernetes 1.31 or later with the `DynamicResourceAllocation` feature gate
-  enabled (GA and enabled by default in Kubernetes 1.34), an installed DRA
-  driver, and the KFP backend from the same release as this SDK. Older backends
-  reject pipelines containing the new DRA platform field.
 
 * `Client.run_pipeline`, `create_run_from_pipeline_func`,
   `create_run_from_pipeline_package` and `create_recurring_run` accept a
@@ -32,7 +34,46 @@
   or a larger value for slow clusters. The health check no longer sleeps after
   its final failed attempt.
 
+* Static fan-in ([#11930](https://github.com/kubeflow/pipelines/issues/11930)):
+  a Python list of task outputs and pipeline inputs can be passed to a list
+  input, and the component receives the values in list order, repeats
+  included. A list of scalar artifacts, such as
+  `evaluate(models=[a.outputs['model'], b.outputs['model']])`, is passed to an
+  `Input[List[T]]` input. A list of scalar parameters, which can also contain
+  ordinary values other than `None`, is passed to a `List[T]` input as typed
+  values. Such a static list compiles to new pipeline spec fields, so running
+  the pipeline remotely requires KFP backend 3.0.0 or later. Older backends
+  reject the run when it is created. Other lists that contain channels keep
+  compiling as constants with placeholder strings, with a warning: channels
+  inside f-strings or dictionaries, list-valued or `dsl.Collected` channels,
+  channels whose type doesn't match `T` or can't be checked, such as items of
+  an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
+  contain `None`.
+
 ## Breaking changes
+
+* Python components that use a pip index now validate `pip_trusted_hosts`
+  before writing a Dockerfile or component spec. Pass a list of hostname or IP
+  address strings. Replace trusted-host URLs with just the host and optional
+  port, and remove any embedded credentials. For an internationalized hostname,
+  use its ASCII (Punycode) form. Omit an unspecified port or supply a port from
+  1 through 65535. Enclose IPv6 addresses in brackets when specifying a port.
+  With no configured index URL, KFP continues to ignore trusted hosts.
+
+* Recompiling a pipeline that passes a list of task outputs or pipeline
+  inputs, optionally mixed with ordinary values, to a `List[T]` input now
+  produces a static list (see Features). The component receives typed values
+  instead of strings: `ci(xs=[a.output, 5, b.output])` with float outputs
+  passes numbers instead of strings such as `'7.0'`. Components that parse
+  those strings may need changes, the cache keys of these tasks change once,
+  and the recompiled pipeline requires KFP backend 3.0.0 or later. Pipelines
+  compiled with an earlier SDK run unchanged.
+* A list that contains a `dsl.OneOf` channel raises a `TypeError` when the
+  task is created. It used to compile as a constant with a placeholder.
+* `.ignore_upstream_failure()` raises a `ValueError` for a required list
+  input that contains an output of an upstream task, as it does for a
+  required input bound directly to one. Give the input a default. A loop
+  item in the list isn't an upstream output and is allowed.
 
 * `PipelineTask.set_debug_pause` is now implemented by the KFP v2 launcher
   instead of the Argo executor. It emits `KFP_DEBUG_PAUSE_*` environment
@@ -132,10 +173,59 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
+* On KFP backend 3.0.0 or later, an artifact that an importer downloaded
+  into the workspace is read from the workspace when it reaches a task through
+  a nested pipeline input or a static list, and the cache keys of such tasks
+  change once. A list, dict or struct parameter that contains a path under
+  `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
+  substituted in constants and component input defaults, but not in lists or
+  dicts passed as pipeline arguments.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
   `AttributeError: 'Constant' object has no attribute 's'`.
+
+* Comparing a pipeline channel to `None` in `dsl.If`, `dsl.Elif` or
+  `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
+  the comparison is written, instead of failing with `AssertionError: None`
+  during compilation. Comparisons with the string `"None"` are unchanged.
+
+# 2.18.0
+
+## Features
+
+* Add Kubernetes Dynamic Resource Allocation support. This feature requires
+  Kubernetes 1.31 or later with the `DynamicResourceAllocation` feature gate
+  enabled (GA and enabled by default in Kubernetes 1.34), an installed DRA
+  driver, and the KFP backend from the same release as this SDK. Older backends
+  reject pipelines containing the new DRA platform field.
+
+* Add standalone HTML/Mermaid pipeline previews with local watch mode (#15064).
+* Allow explicit namespaces when creating immediate and recurring runs (#14812).
+* add pydantic BaseModel support for component I/O (#13995)
+
+## Python compatibility
+
+* **Python 3.9 remains supported** by the 2.18 SDK and Kubernetes SDK extension.
+  Python 3.9 selects Requests 2.32.5 and urllib3 2.6.3; newer interpreters retain
+  the patched Requests 2.33.0 and urllib3 2.8.0 selections. The older dependency
+  line retains security findings whose upstream fixes require Python 3.10.
+  The reviewed findings have scoped deferrals for 2.18.0, restricted to their
+  exact package/version/advisory/artifact identities. Changed findings require
+  review; these deferrals do not resolve the vulnerabilities. See the
+  [security tracker](https://github.com/kubeflow/pipelines/issues/14421).
+  Prefer a newer interpreter when possible and refresh dependency locks when
+  changing Python. Master has a separate Python support policy.
+
+## Bug fixes and other changes
+
+* backport pipeline_id-only run creation to 2.18 (#14711)
+* backport server-side pipeline filter to 2.18 (#14660)
+* backport get_pipeline_id() namespace support for private pipelines to 2.18 (#14611)
+* check comment index bounds in extract_description (#13619)
+* align parallelfor taskInfo name with system key (#13707)
+* surface the cause when loading kube config fails. Fixes #13870 (#13871)
+* do not automatically add --trusted-host to pip commands by default. Fixes #11155 (#13780)
 
 # 2.15.2
 

@@ -5,7 +5,7 @@ ARG BASE_IMAGE=alpine
 # The supported production tag uses the digest below. Any other requested tag
 # uses its own base, including downstream Debian variants.
 ARG RUNTIME_TAG=${NODE_VERSION}-${BASE_IMAGE}
-ARG CUSTOM_TAG=${RUNTIME_TAG#26.13.1-alpine}
+ARG CUSTOM_TAG=${RUNTIME_TAG#26.15.1-alpine}
 ARG CUSTOM_STAGE=${CUSTOM_TAG:+custom-runtime}
 
 FROM node:${NODE_VERSION}-slim AS build
@@ -47,7 +47,7 @@ RUN mkdir -p ./server/dist && \
 
 FROM node:${NODE_VERSION}-${BASE_IMAGE} AS custom-runtime
 
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS pinned-runtime
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS pinned-runtime
 RUN apk add --no-cache 'libssl3>=3.5.9-r1' 'libcrypto3>=3.5.9-r1'
 
 FROM ${CUSTOM_STAGE:-pinned-runtime}

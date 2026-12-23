@@ -178,6 +178,52 @@ func TestReadArtifact_RunNotFound(t *testing.T) {
 	require.NotEqual(t, http.StatusOK, rr.Code)
 }
 
+// TestReadArtifact_ErrorResponse reads the response through Result() because it
+// reflects the headers committed by WriteHeader, unlike rr.Header().
+func TestReadArtifact_ErrorResponse(t *testing.T) {
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	runArtifactServer := NewRunArtifactServer(resourceManager)
+
+	tests := []struct {
+		name         string
+		vars         map[string]string
+		wantStatus   int
+		wantErrorMsg string
+	}{
+		{
+			name:         "missing run_id",
+			vars:         map[string]string{"node_id": "node-1", "artifact_name": "artifact-1"},
+			wantStatus:   http.StatusBadRequest,
+			wantErrorMsg: "run_id",
+		},
+		{
+			name:         "run not found",
+			vars:         map[string]string{"run_id": "non-existent-run-id", "node_id": "node-1", "artifact_name": "artifact-1"},
+			wantStatus:   http.StatusNotFound,
+			wantErrorMsg: "artifact not found",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/apis/v2/runs/run/nodes/node-1/artifacts/artifact-1:read", nil)
+			rr := httptest.NewRecorder()
+
+			runArtifactServer.ReadArtifact(rr, mux.SetURLVars(req, tt.vars))
+
+			res := rr.Result()
+			defer res.Body.Close()
+			assert.Equal(t, tt.wantStatus, res.StatusCode)
+			assert.Equal(t, "application/json", res.Header.Get("Content-Type"))
+			var body apiError
+			require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
+			assert.Contains(t, body.ErrorMessage, tt.wantErrorMsg)
+			assert.NotEmpty(t, body.ErrorDetails)
+		})
+	}
+}
+
 // TestReadArtifact_ChunkedResponse validates that the HTTP endpoint
 // actually streams the response in chunks, not loading it all into memory.
 // This is the critical test that proves the endpoint prevents OOM errors.

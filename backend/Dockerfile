@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # 1. Build api server application
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 WORKDIR /go/src/github.com/kubeflow/pipelines
 
 COPY ./go.mod ./
@@ -30,9 +30,10 @@ RUN go list -mod=readonly -m -f '{{.Version}}' github.com/argoproj/argo-workflow
 
 COPY . .
 RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/apiserver ./backend/src/apiserver
+RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
 
 # 2. Compile preloaded pipeline samples
-FROM python:3.15-slim AS compiler
+FROM python:3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS compiler
 RUN apt-get update -y && apt-get install --no-install-recommends -y -q default-jdk python3-setuptools python3-dev jq wget curl protobuf-compiler make git
 RUN pip install uv
 
@@ -103,9 +104,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY backend/src/apiserver/config/ /config
 COPY --from=builder /bin/apiserver /bin/apiserver
+COPY --from=builder /bin/mlmd-migrate /bin/mlmd-migrate
 
 COPY --from=compiler /samples/ /samples/
-RUN chmod +x /bin/apiserver
+RUN chmod +x /bin/apiserver && /bin/mlmd-migrate --help
 
 # Pin sample doc links to the commit that built the backend image
 RUN sed -E "s#/(blob|tree)/(master|main)/#/\1/${COMMIT_SHA}/#g" -i /config/sample_config.json && \

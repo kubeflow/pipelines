@@ -34,7 +34,7 @@ def fail() -> None:
 
 
 @dsl.pipeline(name='release-218-source-success')
-def success_pipeline(seed: str = 'fixture'):
+def success_pipeline(seed: str = 'fixture') -> None:
     producer = produce(seed=seed)
     consume(
         value=producer.outputs['Output'], dataset=producer.outputs['dataset']
@@ -44,17 +44,17 @@ def success_pipeline(seed: str = 'fixture'):
 
 
 @dsl.pipeline(name='release-218-source-failure')
-def failure_pipeline():
+def failure_pipeline() -> None:
     fail()
 
 
 @dsl.pipeline(name='release-218-source-inner')
-def inner_pipeline(value: str):
+def inner_pipeline(value: str) -> None:
     consume(value=value)
 
 
 @dsl.pipeline(name='release-218-source-structure')
-def structure_pipeline():
+def structure_pipeline() -> None:
     exit_task = consume(value='exit-handler')
     with dsl.ExitHandler(exit_task=exit_task):
         with dsl.ParallelFor(items=['one', 'two']):

@@ -1127,6 +1127,42 @@ Thus 2.17.3 can become latest after 2.17.2, but cannot replace stable 2.18.0 or 
 Malformed or unavailable discovery stops publication; dry runs perform no query.
 SDK GitHub releases always use `--latest=false` to preserve the shared backend designation.
 
+For major and minor releases, `sync-master` updates the backend version on the
+development branch. When the release includes the SDK, it also updates the SDK
+version and the SDK documentation version menu. Before starting sync, activate
+and build the SDK tag on Read the Docs. Sync checks that the exact
+`https://kubeflow-pipelines.readthedocs.io/en/sdk-<version>/` URL returns HTTP
+200 without redirecting before promoting the stable and latest aliases.
+
+Sync inserts the tagged section below `## Unreleased` in `CHANGELOG.md`.
+It removes published top-level paragraphs and list items from matching headings
+under `Unreleased`, keeping new or edited guidance, including changes to link
+destinations. Review standalone fenced code blocks and block quotes manually.
+Sync keeps these blocks even if it removes the paragraph introducing them.
+
+Sync resolves reference links against the whole tagged changelog
+and writes them inline to avoid label collisions. Relative Markdown links in
+the imported section point to files at the release tag. Images use the raw
+file so they render in the release notes. Earlier history and
+any existing section for that version stay untouched. Start or resume sync
+with a clean working tree. Before creating the sync branch or generating files,
+kfpr validates the tagged changelog and refuses to downgrade the development
+version or, for combined releases, the SDK version or stable/latest docs.
+These comparisons require numeric `X.Y.Z` versions. A prerelease such as
+`3.0.0a1` stops sync with `Cannot compare`. There is no override. Review the
+development branch version before retrying.
+
+For combined major and minor releases, sync also imports the matching
+`# X.Y.Z` section from the published `sdk-X.Y.Z` tag into `sdk/RELEASE.md`
+below `# Current Version (in development)`. It keeps the SDK template headings,
+new or edited notes, and reviewed history. Review the imported notes alongside
+the version bump. Relative links and images resolve from the tagged file's
+`sdk/` directory. The SDK tag must point to the qualified release
+commit. A missing or mismatched tag or missing release section stops sync
+before the branch is created. Sync also requires `sdk/python/kfp/version.py`
+and validates titles and aliases in the SDK docs menu when present.
+Backend-only releases leave SDK notes alone.
+
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published
 backend release when GitHub marks it Latest. A patch on an older maintenance line

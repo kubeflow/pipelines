@@ -22,7 +22,6 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
-	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -58,13 +57,6 @@ type ArtifactTaskStoreInterface interface {
 	// It returns the current page of artifact-task rows, the total count across all pages,
 	// the next page token, and an error.
 	ListArtifactTasks(filterContexts []*model.FilterContext, ioType *model.IOType, opts *list.Options) ([]*model.ArtifactTask, int, string, error)
-
-	// DeleteOutputArtifactTasksByTaskIDs deletes attempt-local output links for the given tasks.
-	DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error
-
-	// DeleteInputArtifactTasksByTaskIDs deletes attempt-local input links for the given tasks.
-	// Required on retry so CreateArtifactTasks can recreate UniqueLink rows for the new attempt.
-	DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error
 }
 
 type ArtifactTaskStore struct {
@@ -446,122 +438,4 @@ func (s *ArtifactTaskStore) GetArtifactTask(id string) (*model.ArtifactTask, err
 	}
 
 	return artifactTasks[0], nil
-}
-
-func (s *ArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	outputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_OUTPUT),
-		model.IOType(apiv2.IOType_ITERATOR_OUTPUT),
-		model.IOType(apiv2.IOType_ONE_OF_OUTPUT),
-		model.IOType(apiv2.IOType_TASK_FINAL_STATUS_OUTPUT),
-	}
-	return s.deleteArtifactTasksByTaskIDs(taskIDs, outputLinkTypes, "output")
-}
-
-// deleteArtifactTasksByTaskIDs deletes links of the given types in one
-// transaction that first locks the owning run rows. Replayed artifact writes
-// lock the run before the artifact and link rows, so this keeps a consistent
-// lock order (run, then links) and avoids index-order deadlocks on MySQL.
-func (s *ArtifactTaskStore) deleteArtifactTasksByTaskIDs(taskIDs []string, linkTypes []model.IOType, kind string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to start transaction to delete %s artifact-tasks", kind)
-	}
-	defer tx.Rollback()
-
-	runSQL, runArgs, err := qb.
-		Select(q("RunUUID")).
-		Distinct().
-		From(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): linkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to read runs of %s artifact-tasks: %v", kind, err.Error())
-	}
-	rows, err := tx.Query(runSQL, runArgs...)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to read runs of %s artifact-tasks: %v", kind, err.Error())
-	}
-	var runUUIDs []string
-	for rows.Next() {
-		var runUUID string
-		if err := rows.Scan(&runUUID); err != nil {
-			rows.Close()
-			return util.NewInternalServerError(err, "Failed to scan run of %s artifact-tasks: %v", kind, err.Error())
-		}
-		runUUIDs = append(runUUIDs, runUUID)
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil {
-		return util.NewInternalServerError(rowsErr, "Failed to read runs of %s artifact-tasks: %v", kind, rowsErr.Error())
-	}
-	if len(runUUIDs) == 0 {
-		return nil
-	}
-
-	lockSQL, lockArgs, err := qb.
-		Select(q("UUID")).
-		From(q("run_details")).
-		Where(sq.Eq{q("UUID"): runUUIDs}).
-		OrderBy(q("UUID")).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to lock runs of %s artifact-tasks: %v", kind, err.Error())
-	}
-	lockRows, err := tx.Query(s.dbDialect.SelectForUpdate(lockSQL), lockArgs...)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to lock runs of %s artifact-tasks: %v", kind, err.Error())
-	}
-	for lockRows.Next() {
-		var lockedRunUUID string
-		if err := lockRows.Scan(&lockedRunUUID); err != nil {
-			lockRows.Close()
-			return util.NewInternalServerError(err, "Failed to scan locked run of %s artifact-tasks: %v", kind, err.Error())
-		}
-	}
-	lockErr := lockRows.Err()
-	lockRows.Close()
-	if lockErr != nil {
-		return util.NewInternalServerError(lockErr, "Failed to lock runs of %s artifact-tasks: %v", kind, lockErr.Error())
-	}
-
-	deleteSQL, deleteArgs, err := qb.
-		Delete(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): linkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete %s artifact-tasks: %v", kind, err.Error())
-	}
-	if _, err := tx.Exec(deleteSQL, deleteArgs...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete %s artifact-tasks: %v", kind, err.Error())
-	}
-	if err := tx.Commit(); err != nil {
-		return util.NewInternalServerError(err, "Failed to commit deletion of %s artifact-tasks: %v", kind, err.Error())
-	}
-	return nil
-}
-
-func (s *ArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	inputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_COMPONENT_INPUT),
-		model.IOType(apiv2.IOType_COLLECTED_INPUTS),
-		model.IOType(apiv2.IOType_TASK_OUTPUT_INPUT),
-		model.IOType(apiv2.IOType_RUNTIME_VALUE_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT_RAW),
-		model.IOType(apiv2.IOType_COMPONENT_DEFAULT_INPUT),
-	}
-	return s.deleteArtifactTasksByTaskIDs(taskIDs, inputLinkTypes, "input")
 }

@@ -77,6 +77,7 @@ const (
 	pathExperimentsGet       = "/api/2.0/mlflow/experiments/get"
 	pathExperimentsGetByName = "/api/2.0/mlflow/experiments/get-by-name"
 	pathRunsCreate           = "/api/2.0/mlflow/runs/create"
+	pathRunsGet              = "/api/2.0/mlflow/runs/get"
 	pathRunsUpdate           = "/api/2.0/mlflow/runs/update"
 	pathRunsSetTag           = "/api/2.0/mlflow/runs/set-tag"
 	pathRunsSearch           = "/api/2.0/mlflow/runs/search"
@@ -141,6 +142,18 @@ type LogBatchRequest struct {
 type MLflowExperiment struct {
 	ID   string `json:"experiment_id"`
 	Name string `json:"name"`
+}
+
+// MLflowRun is the part of an MLflow run, as returned by the REST API, that
+// callers read.
+type MLflowRun struct {
+	Info struct {
+		ExperimentID string `json:"experiment_id"`
+		Status       string `json:"status"`
+	} `json:"info"`
+	Data struct {
+		Tags []Tag `json:"tags"`
+	} `json:"data"`
 }
 
 // SearchRunsResponse is the parsed response from POST /api/2.0/mlflow/runs/search.
@@ -510,6 +523,33 @@ func tagValue(tags []Tag, key string) string {
 		}
 	}
 	return ""
+}
+
+// GetRun returns the run with the given ID.
+func (c *Client) GetRun(ctx context.Context, runID string) (*MLflowRun, error) {
+	reqURL := c.buildURL(pathRunsGet)
+	q := reqURL.Query()
+	q.Set("run_id", runID)
+	reqURL.RawQuery = q.Encode()
+
+	respBody, err := c.callWithIdempotentRetry(ctx, func() ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL.String(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create GetRun request: %w", err)
+		}
+		c.applyHeaders(req)
+		return c.do(req)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Run MLflowRun `json:"run"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse GetRun response: %w", err)
+	}
+	return &result.Run, nil
 }
 
 // UpdateRun updates the status of an MLflow run.

@@ -124,7 +124,7 @@ def validate_pipeline_name(name: str) -> None:
         ValueError if the pipeline name doesn't conform to the regular expression.
     """
     pattern = re.compile(r'^[a-z0-9][a-z0-9-]{0,127}$')
-    if not pattern.match(name):
+    if not pattern.fullmatch(name):
         raise ValueError(
             'Invalid pipeline name: %s.\n'
             'Please specify a pipeline name that matches the regular '

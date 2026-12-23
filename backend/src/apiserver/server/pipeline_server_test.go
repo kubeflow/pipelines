@@ -30,9 +30,11 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -648,4 +650,68 @@ type errorRoundTripper struct {
 
 func (rt errorRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, rt.err
+}
+
+type countingPipelineStore struct {
+	storage.PipelineStoreInterface
+	getPipelineCalls        int
+	getPipelineVersionCalls int
+}
+
+func (s *countingPipelineStore) GetPipeline(pipelineID string) (*model.Pipeline, error) {
+	s.getPipelineCalls++
+	return s.PipelineStoreInterface.GetPipeline(pipelineID)
+}
+
+func (s *countingPipelineStore) GetPipelineVersion(pipelineVersionID string) (*model.PipelineVersion, error) {
+	s.getPipelineVersionCalls++
+	return s.PipelineStoreInterface.GetPipelineVersion(pipelineVersionID)
+}
+
+func TestGetPipelineAndVersion_MultiUser_SingleLookup(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	countingStore := &countingPipelineStore{PipelineStoreInterface: clientManager.PipelineStore()}
+	clientManager.SetPipelineStore(countingStore)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	server := createPipelineServer(resourceManager, nil)
+
+	p, pv, err := resourceManager.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{
+			Name:        "single-lookup-pipeline",
+			DisplayName: "single-lookup-pipeline",
+			Namespace:   "ns1",
+		},
+		&model.PipelineVersion{
+			Name:         "v1",
+			DisplayName:  "v1",
+			PipelineSpec: model.LargeText(testIRPipeline),
+			Status:       model.PipelineVersionReady,
+		},
+	)
+	require.NoError(t, err)
+
+	countingStore.getPipelineCalls = 0
+	countingStore.getPipelineVersionCalls = 0
+	gotPipeline, err := server.GetPipeline(ctx, &apiv2.GetPipelineRequest{PipelineId: p.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, p.UUID, gotPipeline.GetPipelineId())
+	assert.Equal(t, 1, countingStore.getPipelineCalls, "expected exactly 1 pipeline DB lookup on authorized GetPipeline")
+
+	countingStore.getPipelineCalls = 0
+	countingStore.getPipelineVersionCalls = 0
+	gotVersion, err := server.GetPipelineVersion(ctx, &apiv2.GetPipelineVersionRequest{
+		PipelineId:        p.UUID,
+		PipelineVersionId: pv.UUID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, pv.UUID, gotVersion.GetPipelineVersionId())
+	assert.Equal(t, 1, countingStore.getPipelineVersionCalls, "expected exactly 1 pipeline version DB lookup on authorized GetPipelineVersion")
+	assert.Equal(t, 1, countingStore.getPipelineCalls, "expected exactly 1 parent pipeline DB lookup on authorized GetPipelineVersion")
 }

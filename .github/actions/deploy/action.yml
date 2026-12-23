@@ -2,6 +2,9 @@ name: "Set up KFP on KinD"
 description: "Step to start and configure KFP on Kind"
 
 inputs:
+  kind_health_mode:
+    description: "Nested E2E control-plane check (initial or replacement)"
+    default: ''
   image_ready_state:
     description: Validated state from this workflow's shared image readiness job
     default: ''
@@ -62,6 +65,11 @@ inputs:
     required: false
     default: 'false'
 
+outputs:
+  retry:
+    description: "The nested lane must move to a new runner before deployment"
+    value: ${{ steps.kind-health.outputs.retry }}
+
 runs:
   using: "composite"
   steps:
@@ -73,6 +81,7 @@ runs:
       id: runtime-image-cache-key
       shell: bash
       run: |
+        echo "KFP deploy: preparing runtime image cache"
         python3 .github/resources/scripts/runtime_base_image_artifacts.py identity >> "$GITHUB_OUTPUT"
 
     - name: Restore runtime base image cache
@@ -139,6 +148,7 @@ runs:
       run: |
         set -euo pipefail
 
+        echo "KFP deploy: loading runtime images into Kind"
         RUNTIME_BASE_IMAGE_ARCHIVE="${{ inputs.image_path }}/runtime-base-images/runtime-base-images.tar"
 
         if [[ ! -f "${RUNTIME_BASE_IMAGE_ARCHIVE}" ]]; then
@@ -169,6 +179,7 @@ runs:
     - name: Load Control Plane Images Into Kind
       shell: bash
       run: |
+        echo "KFP deploy: loading control plane images into Kind"
         # These images are deployed directly by the CI manifests and use
         # IfNotPresent in the CI install path, so loading the image archive
         # into the Kind node is sufficient. Import two at a time: this overlaps
@@ -184,6 +195,7 @@ runs:
     - name: Load Driver and Launcher Images Into Kind
       shell: bash
       run: |
+        echo "KFP deploy: loading driver and launcher images into Kind"
         # Runtime-generated workflow pods inherit these refs from the API server
         # environment. Tagging them away from `latest` makes Kubernetes default
         # them to IfNotPresent, so they can also be loaded directly into Kind.
@@ -271,11 +283,35 @@ runs:
 
         echo "ARGS=$ARGS" >> "$GITHUB_OUTPUT"
 
+    - name: Set up uv for pod readiness
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+
+    - name: Create pod readiness environment
+      id: readiness-env
+      shell: bash
+      run: |
+        echo "KFP deploy: preparing pod readiness checks"
+        venv=$(mktemp -d "$RUNNER_TEMP/kfp-readiness.XXXXXX")
+        uv venv --managed-python --python 3.12 --seed "$venv"
+        echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"
+
+    - name: Check Kind control plane after image loading
+      id: kind-health
+      if: inputs.kind_health_mode != ''
+      shell: bash
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+        HEALTH_MODE: ${{ inputs.kind_health_mode }}
+      run: python3 .github/resources/scripts/kind_control_plane.py
+
     - name: Deploy KFP
       id: deploy-kfp
-      if: ${{ steps.configure.outcome == 'success' }}
+      if: ${{ steps.configure.outcome == 'success' && steps.kind-health.outputs.retry != 'true' }}
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
       env:
+        KFP_READINESS_PYTHON: ${{ steps.readiness-env.outputs.python }}
         KFP_ARGO_MANIFESTS_DIRECTORY: ${{ steps.argo-manifests.outputs.directory }}
       with:
         max_attempts: 2

@@ -604,7 +604,7 @@ func TestEnableJob(t *testing.T) {
 	db, _, jobStore := initializeDBAndStore()
 	defer db.Close()
 
-	err := jobStore.ChangeJobMode("1", false)
+	err := jobStore.ChangeJobModeAtGeneration("1", false, 0)
 	assert.Nil(t, err)
 
 	jobExpected := &model.Job{
@@ -634,7 +634,7 @@ func TestEnableJob(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, jobExpected.ToV2(), job.ToV2(), "Got unexpected job")
 
-	err = jobStore.ChangeJobMode("1", true)
+	err = jobStore.ChangeJobModeAtGeneration("1", true, 0)
 	assert.Nil(t, err)
 
 	jobExpected2 := &model.Job{
@@ -669,7 +669,7 @@ func TestEnableJob_NoOpRecordsModeRequest(t *testing.T) {
 	db, _, jobStore := initializeDBAndStore()
 	defer db.Close()
 
-	err := jobStore.ChangeJobMode("1", true)
+	err := jobStore.ChangeJobModeAtGeneration("1", true, 0)
 	assert.Nil(t, err)
 
 	jobExpected := &model.Job{
@@ -707,8 +707,9 @@ func TestEnableJob_DatabaseError(t *testing.T) {
 	db.Close()
 
 	// Enabling the job.
-	err := jobStore.ChangeJobMode("1", true)
-	assert.Contains(t, err.Error(), "Error when enabling job 1 to true: sql: database is closed")
+	err := jobStore.ChangeJobModeAtGeneration("1", true, 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database is closed")
 }
 
 func TestUpdateJob_Success(t *testing.T) {
@@ -970,6 +971,14 @@ func TestUpdateJob_MostlyEmptySpec(t *testing.T) {
 	job, err = jobStore.GetJob("1")
 	assert.Nil(t, err)
 	assert.Equal(t, jobExpected.ToV2(), job.ToV2())
+}
+
+func TestChangeJobModeAtGeneration_JobAlreadyDeleted(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+	require.NoError(t, store.DeleteJob("1"))
+	err := store.ChangeJobModeAtGeneration("1", true, 3)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "unexpected error: %v", err)
 }
 
 func TestUpdateJob_RecordNotFound(t *testing.T) {
