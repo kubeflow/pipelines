@@ -28,6 +28,10 @@ spec:
               value: "false"
             - name: IMAGE_PULL_FAILURE_GRACE_PERIOD_SEC
               value: "300"
+            - name: UNSCHEDULABLE_HANDLING_ENABLED
+              value: "false"
+            - name: UNSCHEDULABLE_GRACE_PERIOD_SEC
+              value: "3600"
             - name: ML_PIPELINE_API_SERVER_TLS_ENABLED
               value: "true"
             - name: CA_CERT_PATH

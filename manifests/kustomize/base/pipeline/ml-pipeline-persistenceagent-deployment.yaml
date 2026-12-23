@@ -78,6 +78,10 @@ spec:
             value: "false"
           - name: IMAGE_PULL_FAILURE_GRACE_PERIOD_SEC
             value: "300"
+          - name: UNSCHEDULABLE_HANDLING_ENABLED
+            value: "false"
+          - name: UNSCHEDULABLE_GRACE_PERIOD_SEC
+            value: "3600"
         image: ghcr.io/kubeflow/kfp-persistence-agent:dummy
         imagePullPolicy: IfNotPresent
         name: ml-pipeline-persistenceagent
