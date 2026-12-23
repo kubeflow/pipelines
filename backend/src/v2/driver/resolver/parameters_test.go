@@ -221,6 +221,17 @@ func TestResolveInputParameter_StructAndListConstantsWithPipelineChannels(t *tes
 	_, _, err = ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": "x=" + channel("null")}), parentInputs)
 	require.ErrorContains(t, err, "pipelinechannel--null")
 	require.ErrorIs(t, err, ErrResolvedParameterNull)
+
+	// A channel can also resolve to a null value without an error, here a null
+	// constant: null as a whole member, and an error inside text, not empty
+	// text.
+	opts.Task.Inputs.Parameters["pipelinechannel--none"] = constant(t, nil)
+	resolved, _, err = ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": channel("none")}), parentInputs)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"a": nil}, resolved.GetValue().AsInterface())
+	_, _, err = ResolveInputParameter(opts, constant(t, map[string]interface{}{"a": "x=" + channel("none")}), parentInputs)
+	require.ErrorIs(t, err, errNullPipelineChannelInText)
+	require.ErrorContains(t, err, "pipelinechannel--none")
 }
 
 func TestResolveTaskOutputParameter_FindsIterationScopedNonRuntimeProducer(t *testing.T) {
@@ -1239,6 +1250,31 @@ func TestResolveParameters_NullPipelineChannelInConstants(t *testing.T) {
 		))
 		require.ErrorIs(t, err, ErrResolvedParameterNull)
 	})
+
+	// A channel with no value inside text fails the task even when the input is
+	// optional: the input has a value, which cannot be built.
+	for name, test := range map[string]struct {
+		constant      interface{}
+		parameterType pipelinespec.ParameterType_ParameterTypeEnum
+	}{
+		"text in an optional string fails": {"x-" + channel, pipelinespec.ParameterType_STRING},
+		"text in an optional dict fails":   {map[string]interface{}{"path": "/mnt/" + channel}, pipelinespec.ParameterType_STRUCT},
+		"text in an optional list fails":   {[]interface{}{"/mnt/" + channel}, pipelinespec.ParameterType_LIST},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolveParameters(optionsFor(
+				constant(t, test.constant),
+				&pipelinespec.ComponentInputsSpec_ParameterSpec{
+					ParameterType: test.parameterType,
+					IsOptional:    true,
+					DefaultValue:  structpb.NewStringValue("default"),
+				},
+			))
+			require.ErrorIs(t, err, errNullPipelineChannelInText)
+			require.ErrorIs(t, err, ErrResolvedParameterNull)
+			require.ErrorContains(t, err, "pipelinechannel--note")
+		})
+	}
 
 	t.Run("whole optional string takes its default", func(t *testing.T) {
 		parameters, err := resolveParameters(optionsFor(
