@@ -322,7 +322,7 @@ spec:
       - arguments:
           parameters:
           - name: runtime-config
-            value: '{"parameterValues":{"volume_name":"my-pvc","workers":3}}'
+            value: '{"parameterValues":{"note":null,"volume_name":"my-pvc","workers":3}}'
           - name: driver-type
             value: ROOT_DAG
         name: root-driver

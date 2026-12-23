@@ -143,6 +143,13 @@ func resolveParameterInput(
 			pm := componentDefaultParameter(opts, key, paramSpec, destination.GetDefaultValue())
 			return &pm, nil
 		}
+		// A pipeline channel input that the component does not define only
+		// feeds the constants that reference it, so a null one is skipped:
+		// each such constant decides what null means where the channel
+		// appears.
+		if errors.Is(err, ErrResolvedParameterNull) && destination == nil && strings.HasPrefix(key, "pipelinechannel--") {
+			return nil, nil
+		}
 		return nil, err
 	}
 
