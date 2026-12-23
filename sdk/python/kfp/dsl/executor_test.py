@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Callable, Dict, List, NamedTuple, Optional
+from typing import Callable, Dict, List, NamedTuple, Optional, Union
 from unittest import mock
 
 from absl.testing import parameterized
@@ -100,7 +100,9 @@ class ExecutorTest(parameterized.TestCase):
             {'parameterValues': {'Output': 'Hello, KFP'}}, output_metadata
         )
 
-    def test_write_output_parameter_value_rejects_unsupported_type(self):
+    def test_write_output_parameter_value_rejects_unsupported_type(
+        self,
+    ) -> None:
         executor_input = {
             'inputs': {},
             'outputs': {
@@ -132,8 +134,8 @@ class ExecutorTest(parameterized.TestCase):
         ({'nested': {1}}, dict),
     )
     def test_nested_unsupported_value_leaves_metadata_file_unchanged(
-        self, return_value, return_type
-    ):
+        self, return_value: Union[list, dict], return_type: type
+    ) -> None:
         metadata_path = os.path.join(self._test_dir, 'output_metadata.json')
         with open(metadata_path, 'w') as f:
             f.write('{"existing": true}')
