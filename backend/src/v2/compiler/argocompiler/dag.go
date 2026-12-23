@@ -65,7 +65,7 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 			return fmt.Errorf("artifact iterator not implemented yet")
 		}
 
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() != "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if !isExitTask(kfpTask) {
 			// Skip tasks that aren't exit tasks.
 			continue
 		}
@@ -133,7 +133,7 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 
 	for _, taskName := range keys {
 		kfpTask := dagSpec.GetTasks()[taskName]
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if isExitTask(kfpTask) {
 			// Skip already processed exit tasks.
 			continue
 		}
@@ -755,6 +755,15 @@ func depends(deps []string) string {
 	return builder.String()
 }
 
+// isExitTask reports whether task runs as the exit hook of its upstream
+// tasks: it ignores their failure, and it has some. A task that ignores
+// upstream failure but has no upstream task has nothing to hang a hook off,
+// so it compiles as an ordinary task of its DAG.
+func isExitTask(task *pipelinespec.PipelineTaskSpec) bool {
+	return task.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" &&
+		len(task.GetDependentTasks()) > 0
+}
+
 // dagLocalDeps drops the dependencies that are exit tasks of dagSpec, keeping
 // the ones that become tasks of the DAG being compiled. Only those can be
 // named from that DAG's depends expressions.
@@ -767,7 +776,7 @@ func dagLocalDeps(dagSpec *pipelinespec.DagSpec, deps []string) []string {
 	local := make([]string, 0, len(deps))
 	for _, dep := range deps {
 		depTask, ok := dagSpec.GetTasks()[dep]
-		if ok && depTask.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if ok && isExitTask(depTask) {
 			continue
 		}
 		local = append(local, dep)
