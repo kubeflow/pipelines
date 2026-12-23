@@ -260,7 +260,14 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 	isIteratorTask := inputs.iterationIndex == "" &&
 		(task.GetParameterIterator() != nil || task.GetArtifactIterator() != nil)
 	if isIteratorTask {
-		return c.iteratorTask(name, task, inputs.parentDagID)
+		tasks, err := c.iteratorTask(name, task, inputs.parentDagID)
+		if err != nil {
+			return nil, err
+		}
+		// The loop's one task in this DAG finishes after every iteration, so
+		// an exit task waiting for the loop hangs off it.
+		addExitTask(&tasks[0], inputs.exitTemplate, inputs.parentDagID)
+		return tasks, nil
 	}
 	switch impl := componentSpec.GetImplementation().(type) {
 	case *pipelinespec.ComponentSpec_Dag:
@@ -321,6 +328,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			// In this case skip executor(launcher).
 			if dummyImages[e.Container.GetImage()] {
 				driver.Name = name
+				addExitTask(driver, inputs.exitTemplate, inputs.parentDagID)
 				return []wfapi.DAGTask{*driver}, nil
 			}
 			executor, err := c.containerExecutorTask(name, containerExecutorInputs{
@@ -345,6 +353,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			if err != nil {
 				return nil, err
 			}
+			addExitTask(importer, inputs.exitTemplate, inputs.parentDagID)
 			return []wfapi.DAGTask{*importer}, nil
 		case *pipelinespec.PipelineDeploymentConfig_ExecutorSpec_Resolver:
 			return nil, fmt.Errorf("resolver executors not implemented")

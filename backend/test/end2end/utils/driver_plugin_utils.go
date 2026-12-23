@@ -427,21 +427,24 @@ func TaskAttemptNodes(workflow *v1alpha1.Workflow, taskName string) []v1alpha1.N
 	return attempts
 }
 
-// ExpectTaskExecutedOnce asserts that the executor of taskName ran exactly one
-// pod and that the pod succeeded. It counts Argo pods rather than KFP task
-// records because the task store resolves repeated executions of one logical
-// task to a single record, so only the pods show a duplicate execution.
-func ExpectTaskExecutedOnce(workflow *v1alpha1.Workflow, taskName string) {
+// ExpectTaskExecuted asserts that the executor of taskName ran exactly times
+// pods, counting every loop iteration, and that each pod succeeded. It counts
+// Argo pods rather than KFP task records because the task store resolves
+// repeated executions of one logical task to a single record, so only the
+// pods show a duplicate execution.
+func ExpectTaskExecuted(workflow *v1alpha1.Workflow, taskName string, times int) {
 	executions := TaskAttemptNodes(workflow, taskName)
 	names := make([]string, 0, len(executions))
 	for _, execution := range executions {
 		names = append(names, fmt.Sprintf("%s (%s)", execution.Name, execution.Phase))
 	}
-	gomega.Expect(executions).To(gomega.HaveLen(1),
-		"Task %s in workflow %s must execute exactly once, but ran %d pod(s): %v", taskName, workflow.Name, len(executions), names)
-	gomega.Expect(executions[0].Phase).To(gomega.Equal(v1alpha1.NodeSucceeded),
-		"Task %s in workflow %s ran but did not succeed: %s", taskName, workflow.Name, executions[0].Message)
-	logger.Log("Task %s executed once in workflow %s: %v", taskName, workflow.Name, names)
+	gomega.Expect(executions).To(gomega.HaveLen(times),
+		"Task %s in workflow %s must execute %d time(s), but ran %d pod(s): %v", taskName, workflow.Name, times, len(executions), names)
+	for _, execution := range executions {
+		gomega.Expect(execution.Phase).To(gomega.Equal(v1alpha1.NodeSucceeded),
+			"Task %s in workflow %s ran but did not succeed: %s", taskName, workflow.Name, execution.Message)
+	}
+	logger.Log("Task %s executed %d time(s) in workflow %s: %v", taskName, times, workflow.Name, names)
 }
 
 // ValidateTaskRetried asserts a task's executor ran at least minAttempts
