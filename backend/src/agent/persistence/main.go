@@ -228,8 +228,9 @@ func main() {
 				return
 			}
 			log.Fatalf("Timed out after %v waiting for the pod informer to sync for stuck pod handling. "+
-				"Check that the persistence agent's service account may get, list and watch pods, "+
-				"which the image-pull-failure-handling kustomize components grant.", initializeTimeout)
+				"Check that the persistence agent's service account may get, list and watch pods. "+
+				"The image-pull-failure-handling kustomize components grant that; the Kustomize manifests README "+
+				"(Unschedulable pod handling) shows how to grant it without enabling image pull handling.", initializeTimeout)
 		}
 
 		stuckPodChecker = worker.NewStuckPodChecker(

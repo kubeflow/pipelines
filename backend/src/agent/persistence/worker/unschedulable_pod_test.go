@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	argocommon "github.com/argoproj/argo-workflows/v4/workflow/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,7 @@ func newUnschedulablePod(name, workflowName, message string) *corev1.Pod {
 
 func TestGetUnschedulableFailures(t *testing.T) {
 	unschedulable := newUnschedulablePod("p", "my-workflow", "0/3 nodes are available: 3 Insufficient cpu.")
-	assert.Equal(t, []stuckPodFailure{{message: "0/3 nodes are available: 3 Insufficient cpu."}}, getUnschedulableFailures(unschedulable))
+	assert.Equal(t, []stuckPodFailure{{}}, getUnschedulableFailures(unschedulable), "an unschedulable pod is a pod-level failure")
 
 	scheduled := newUnschedulablePod("p", "my-workflow", "")
 	scheduled.Spec.NodeName = "node-1"
@@ -102,6 +103,39 @@ func TestCheckAndTerminate_UnschedulablePodTerminatesAfterGracePeriod(t *testing
 	require.NotNil(t, patch.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, int64(0), *patch.Spec.ActiveDeadlineSeconds)
 	assert.Empty(t, checker.failureStart, "tracking state is dropped after a successful termination")
+}
+
+func TestCheckAndTerminate_UnschedulableReplacesEarlierImagePullDetails(t *testing.T) {
+	// An image pull failure of the main task sets failed-image before Argo
+	// runs the exit handler. If that handler is then unschedulable, the new
+	// reason must not keep the image of the earlier failure next to it.
+	pod := newUnschedulablePod("exit-pod", "my-workflow", "0/3 nodes are available: 3 Insufficient cpu.")
+	pod.Labels[argocommon.LabelKeyOnExit] = "true"
+	podIndexer := newTestPodIndexer(pod)
+	fakeExecInterface := &fakeExecutionInterface{}
+	checker, _ := newTestCheckerWithConditions(podIndexer, &fakeExecutionClient{executionInterface: fakeExecInterface},
+		ImagePullCondition(time.Hour), UnschedulableCondition(0))
+
+	workflow := testWorkflowMeta("my-workflow")
+	workflow.Annotations = map[string]string{
+		util.AnnotationKeyTerminationReason: util.TerminationReasonImagePullFailure,
+		util.AnnotationKeyFailedImage:       "bad-image:latest",
+	}
+	require.NoError(t, checker.CheckAndTerminate(context.Background(), workflow))
+	require.Equal(t, 1, fakeExecInterface.patchCount)
+
+	var patch struct {
+		Metadata struct {
+			Annotations map[string]*string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	require.NoError(t, json.Unmarshal(fakeExecInterface.patchData, &patch))
+	reason := patch.Metadata.Annotations[util.AnnotationKeyTerminationReason]
+	require.NotNil(t, reason)
+	assert.Equal(t, util.TerminationReasonUnschedulable, *reason)
+	image, named := patch.Metadata.Annotations[util.AnnotationKeyFailedImage]
+	assert.True(t, named, "the stale failed image must be named in the patch so it is removed")
+	assert.Nil(t, image, "a null value deletes the stale failed image in a merge patch")
 }
 
 func TestCheckAndTerminate_UnschedulableMessageChangeKeepsClock(t *testing.T) {

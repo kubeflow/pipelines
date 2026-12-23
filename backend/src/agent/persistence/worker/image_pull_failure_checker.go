@@ -118,6 +118,11 @@ type StuckPodCondition struct {
 	// annotations returns extra annotations that describe the failure on the
 	// terminated workflow. It may be nil.
 	annotations func(failure stuckPodFailure) map[string]string
+	// detailAnnotationKeys lists every annotation key that annotations can
+	// return. When a workflow is terminated for a different condition, any of
+	// these keys already on the workflow is removed, so details of an earlier
+	// termination reason are not left next to the new one.
+	detailAnnotationKeys []string
 }
 
 // stuckPodFailure is one detected failure of a condition on a pod.
@@ -129,9 +134,6 @@ type stuckPodFailure struct {
 	// cannot be pulled). It is part of the tracking key, so a change of subject
 	// starts a fresh grace period.
 	subject string
-	// message is informational only and is not part of the tracking key, so a
-	// message that changes between checks does not restart the grace period.
-	message string
 }
 
 // ImagePullCondition detects containers in ImagePullBackOff or ErrImagePull.
@@ -150,6 +152,7 @@ func ImagePullCondition(gracePeriod time.Duration) StuckPodCondition {
 		annotations: func(failure stuckPodFailure) map[string]string {
 			return map[string]string{util.AnnotationKeyFailedImage: failure.subject}
 		},
+		detailAnnotationKeys: []string{util.AnnotationKeyFailedImage},
 	}
 }
 
@@ -170,6 +173,9 @@ func UnschedulableCondition(gracePeriod time.Duration) StuckPodCondition {
 // getUnschedulableFailures reports a Pending pod without a node whose
 // PodScheduled condition says the scheduler could not place it. Pods held back
 // by scheduling gates are not unschedulable, they are waiting on a controller.
+// The match is for the pod as a whole. The scheduler rewrites its message
+// whenever the cluster changes (node counts, taints), so the message is not
+// part of the failure and a changing message never restarts the grace period.
 func getUnschedulableFailures(pod *corev1.Pod) []stuckPodFailure {
 	if pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
 		return nil
@@ -178,7 +184,7 @@ func getUnschedulableFailures(pod *corev1.Pod) []stuckPodFailure {
 		if condition.Type == corev1.PodScheduled &&
 			condition.Status == corev1.ConditionFalse &&
 			condition.Reason == corev1.PodReasonUnschedulable {
-			return []stuckPodFailure{{message: condition.Message}}
+			return []stuckPodFailure{{}}
 		}
 	}
 	return nil
@@ -608,6 +614,22 @@ func (c *stuckPodChecker) terminateWorkflow(ctx context.Context, workflow *metav
 	if expired.condition.annotations != nil {
 		for key, value := range expired.condition.annotations(expired.failure) {
 			annotations[key] = value
+		}
+	}
+	// An earlier termination can leave details of another condition on the
+	// workflow: an image pull failure of the main task sets failed-image, and
+	// the exit handler that then runs may be unschedulable. Replacing only the
+	// reason would leave the old image next to the new reason, so remove the
+	// details this termination does not set. A null value deletes the key in a
+	// merge patch.
+	for _, condition := range c.conditions {
+		for _, key := range condition.detailAnnotationKeys {
+			if _, setNow := annotations[key]; setNow {
+				continue
+			}
+			if _, present := workflow.Annotations[key]; present {
+				annotations[key] = nil
+			}
 		}
 	}
 	patch := map[string]interface{}{
