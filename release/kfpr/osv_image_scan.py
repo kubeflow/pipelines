@@ -172,7 +172,11 @@ def validate_sarif(sarif: dict) -> list[dict]:
 
 
 def validate_report(
-    report: dict, image_id: str, report_format: str = 'sarif'
+    report: dict,
+    image_id: str,
+    report_format: str = 'sarif',
+    *,
+    comparison_only: bool = False,
 ) -> None:
     if report_format not in ('sarif', 'json'):
         raise ValueError('Unsupported OSV report format')
@@ -199,7 +203,9 @@ def validate_report(
     if report_format == 'json':
         from .osv_reports import findings
 
-        results = findings(report.get('report'))
+        results = findings(
+            report.get('report'), comparison_only=comparison_only
+        )
     else:
         results = validate_sarif(report.get('sarif'))
     if bool(results) != (code == 1):
@@ -209,7 +215,12 @@ def validate_report(
 
 
 def scan_image(
-    image_id: str, platform: str, output: Path, report_format: str = 'sarif'
+    image_id: str,
+    platform: str,
+    output: Path,
+    report_format: str = 'sarif',
+    *,
+    comparison_only: bool = False,
 ) -> None:
     """Bind an OSV report to one verified Docker archive and image ID."""
     if report_format not in ('sarif', 'json'):
@@ -282,5 +293,7 @@ def scan_image(
                 report_path.read_text()
             ),
         }
-        validate_report(report, image_id, report_format)
+        validate_report(
+            report, image_id, report_format, comparison_only=comparison_only
+        )
         (output / 'scan.json').write_text(json.dumps(report, indent=2) + '\n')

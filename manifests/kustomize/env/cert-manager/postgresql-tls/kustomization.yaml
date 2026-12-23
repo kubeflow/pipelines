@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - postgres-tls-certs.yaml
+
+configMapGenerator:
+  - name: postgres-hba
+    files:
+      - pg_hba.conf
+  - name: pipeline-install-config
+    behavior: merge
+    literals:
+      - postgresExtraParams={"sslmode":"verify-full","sslrootcert":"/etc/postgres-tls-ca/ca.crt"}
+
+patches:
+  - path: postgres-deployment-patch.yaml
+  - path: apiserver-deployment-patch.yaml
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: pipeline-install-config
+      fieldPath: metadata.namespace
+    targets:
+      - select:
+          kind: Certificate
+          name: postgres-tls
+        fieldPaths:
+          - spec.dnsNames.1
+          - spec.dnsNames.2
+          - spec.dnsNames.3
+        options:
+          delimiter: .
+          index: 1

@@ -79,8 +79,9 @@ func TestChangeJobMode_UsesSelectedPipelineProvenance(t *testing.T) {
 				DisplayName: "source-job", Enabled: true, ExperimentId: experiment.UUID, PipelineSpec: pipelineSpec,
 			})
 			require.NoError(t, err)
-			seedHistoricalEmbeddedSchedule(t, manager, job)
 			require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, false))
+			// Reintroduce the historical embedded fixture after normal mode synchronization.
+			seedHistoricalEmbeddedSchedule(t, manager, job)
 			if !test.v2 && test.pinned {
 				_, err = store.db.Exec(`UPDATE "pipeline_versions" SET "PipelineSpec" = ? WHERE "UUID" = ?`, manifest, job.PipelineVersionId)
 				require.NoError(t, err)
@@ -171,7 +172,7 @@ func TestChangeJobMode_UsesSelectedPipelineProvenance(t *testing.T) {
 // schedules are generic. Seed that representation explicitly for migration checks.
 func seedHistoricalEmbeddedSchedule(t *testing.T, manager *ResourceManager, job *model.Job) {
 	t.Helper()
-	tmpl, _, err := manager.fetchTemplateFromPipelineSpec(&job.PipelineSpec)
+	tmpl, _, err := manager.fetchTemplateFromPipelineSpec(context.Background(), &job.PipelineSpec)
 	require.NoError(t, err)
 	rendered, err := tmpl.ScheduledWorkflow(job)
 	require.NoError(t, err)

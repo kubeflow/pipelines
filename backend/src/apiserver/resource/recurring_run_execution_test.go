@@ -136,6 +136,29 @@ func TestCreateRunExecutionRejectsConflictingWorkflow(t *testing.T) {
 	}
 }
 
+type existingRecurringWorkflowUnreadableClient struct {
+	util.ExecutionInterface
+}
+
+func (c *existingRecurringWorkflowUnreadableClient) Create(_ context.Context, execution util.ExecutionSpec, _ metav1.CreateOptions) (util.ExecutionSpec, error) {
+	return nil, apierrors.NewAlreadyExists(schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}, execution.ExecutionName())
+}
+
+func (c *existingRecurringWorkflowUnreadableClient) Get(_ context.Context, name string, _ metav1.GetOptions) (util.ExecutionSpec, error) {
+	return nil, apierrors.NewForbidden(schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}, name, errors.New("denied"))
+}
+
+func TestCreateRunExecutionExistingWorkflowReadFailureIsNotARejection(t *testing.T) {
+	store, manager, _ := initWithExperiment(t)
+	defer store.Close()
+	manager.execClient = &retryWorkflowExecClient{workflowClient: &existingRecurringWorkflowUnreadableClient{ExecutionInterface: store.ExecClientFake.Execution("ns1")}}
+	run := &model.Run{UUID: "tick-uuid", DisplayName: "tick", RecurringRunId: "schedule-uid"}
+	_, created, err := manager.createRunExecution(context.Background(), run, recurringExecutionFixture(run))
+	require.Error(t, err)
+	require.False(t, created)
+	require.False(t, isConfirmedCreateRejection(err), "a Workflow with this name exists, so its plugin parents must stay open")
+}
+
 func TestCreateRunRecurringTicksReplaceFixedWorkflowName(t *testing.T) {
 	store, manager, job := initWithJob(t)
 	defer store.Close()

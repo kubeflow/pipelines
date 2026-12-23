@@ -3,24 +3,31 @@ inventory."""
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-SOURCE_PATHS = (
+DEPLOY_INSTALLER = '.github/resources/scripts/deploy-kfp.sh'
+CI_ISTIO_INSTALLER = '.github/resources/scripts/ci-istio.sh'
+_BASE_SOURCE_PATHS = (
     'manifests/kustomize',
-    '.github/resources/scripts/deploy-kfp.sh',
+    DEPLOY_INSTALLER,
     'backend/Makefile',
     'backend/src/apiserver/config/config.json',
     'backend/src/crd/controller/viewer/reconciler/reconciler.go',
     'frontend/src/components/viewers/Tensorboard.tsx',
     'backend/src/cache/server/mutation.go',
 )
+SOURCE_PATHS = (*_BASE_SOURCE_PATHS, CI_ISTIO_INSTALLER)
 CACHE_CONSUMER = SOURCE_PATHS[6]
 ISTIO_OVERLAY = 'manifests/kustomize/third-party/istio/install'
+ISTIO_LOCAL_APPLY = 'kubectl apply -k "' + ISTIO_OVERLAY + '"'
 ISTIO_INPUTS = (
     ISTIO_OVERLAY + '/kustomization.yaml',
     ISTIO_OVERLAY + '/injector-values.json',
@@ -150,6 +157,28 @@ PREREQUISITES = {
     'istio': 'common/istio/istio-install/base',
     'profiles': 'applications/dashboard/upstream/profile-controller/overlays/kubeflow',
 }
+CI_ISTIO_BASE = (
+    'local base=https://github.com/kubeflow/community-distribution/common/istio'
+)
+CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
+CI_ISTIO_INSTALL = CI_ISTIO_APPLY.format('istio-install')
+DISTRIBUTION_APPLY = (
+    'kubectl apply -k "https://github.com/kubeflow/community-distribution/'
+    '{}?ref=${{KUBEFLOW_MANIFESTS_SHA}}"'
+)
+# The deployment script may apply these inline; they deploy no images.
+INLINE_ISTIO_SETUP = frozenset(
+    DISTRIBUTION_APPLY.format('common/istio/' + target + '/base')
+    for target in ('istio-crds', 'istio-namespace')
+)
+INSTALLER_CHANGED = (
+    'Prerequisite installer location changed; update the inventory parser'
+)
+# These targets deploy no images; any other target needs inventory support.
+CI_ISTIO_SETUP = frozenset(
+    CI_ISTIO_APPLY.format(target)
+    for target in ('istio-crds', 'istio-namespace')
+)
 
 
 def repository_name(image):
@@ -214,20 +243,185 @@ def extract_images(rendered):
     return images
 
 
-def profile_paths(source):
+KUSTOMIZATION_FILES = (
+    'kustomization.yaml',
+    'kustomization.yml',
+    'Kustomization',
+)
+
+
+def kustomization_directories(source: str | os.PathLike[str]) -> list[str]:
     source = Path(source)
     return sorted(
         {
             str(path.parent.relative_to(source))
             for root in ('manifests/kustomize/env', LEGACY.rstrip('/'))
-            for filename in (
-                'kustomization.yaml',
-                'kustomization.yml',
-                'Kustomization',
-            )
+            for filename in KUSTOMIZATION_FILES
             for path in (source / root).rglob(filename)
         }
     )
+
+
+class _KustomizationLoader(yaml.SafeLoader):
+    """Expand merge keys and read `=` and dates as strings, as kustomize does.
+
+    The YAML 1.1 safe loader cannot construct `=`, which the legacy
+    metadata overlay uses as a replacement delimiter, and it turns a
+    path such as `2026-12-16` into a date.
+    """
+
+
+for _tag in ('tag:yaml.org,2002:value', 'tag:yaml.org,2002:timestamp'):
+    _KustomizationLoader.add_constructor(
+        _tag, _KustomizationLoader.construct_yaml_str
+    )
+
+
+def _read_inside(source: Path, path: Path) -> str:
+    """Read a kustomization file that resolves inside the source checkout.
+
+    The saved text becomes uploaded evidence, so a symlink must not copy
+    a file from elsewhere on the machine into it.
+    """
+    if not path.resolve().is_relative_to(source.resolve()):
+        raise ValueError(
+            f'Kustomization {path.relative_to(source)} resolves outside '
+            'the source checkout'
+        )
+    return path.read_text()
+
+
+# Fields the inventory reads. kustomize matches field names in any case.
+_FIELDS = ('kind', 'resources', 'bases', 'components')
+
+
+def _kustomization(path: str, text: str) -> dict[str, Any]:
+    """Return the fields of a kustomization, keyed in lower case.
+
+    kustomize keeps only one of two spellings of a field, such as
+    `components` and `Components`, by an ordering the inventory does not
+    reproduce, so a second spelling of a field it reads is rejected.
+    """
+    document = yaml.load(text, Loader=_KustomizationLoader) or {}
+    if not isinstance(document, dict):
+        raise ValueError(f'Invalid kustomization {path}; expected a mapping')
+    fields = {}
+    for key, value in document.items():
+        name = str(key).lower()
+        if name in fields and name in _FIELDS:
+            raise ValueError(
+                f'Ambiguous kustomization field {name} in {path}; '
+                'spell each field once'
+            )
+        fields[name] = value
+    return fields
+
+
+def _documents(kustomizations: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    return {
+        str(Path(path).parent): _kustomization(path, text)
+        for path, text in kustomizations.items()
+    }
+
+
+def _references(directory: str, document: dict[str, Any]) -> list[str]:
+    """Return the local paths a kustomization loads, relative to source."""
+    paths = []
+    for field in ('resources', 'bases', 'components'):
+        for entry in document.get(field) or []:
+            if not isinstance(entry, str):
+                continue
+            path = os.path.normpath(os.path.join(directory, entry))
+            if not os.path.isabs(path) and path.split(os.sep)[0] != '..':
+                paths.append(path)
+    return paths
+
+
+def kustomization_dependencies(
+    source: str | os.PathLike[str], kustomizations: Mapping[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read the local kustomizations the catalog loads from outside itself.
+
+    A profile can include a Component through a base such as
+    `manifests/kustomize/base/installs/generic`, so the inventory keeps
+    every local kustomization the catalog reaches. kustomize follows
+    symlinks, so each symlinked directory reference is also returned
+    with the directory it resolves to.
+    """
+    source = Path(source)
+    root = source.resolve()
+    documents = _documents(kustomizations)
+    dependencies, aliases = {}, {}
+    pending = list(documents)
+    while pending:
+        directory = pending.pop()
+        for path in _references(directory, documents[directory]):
+            real = os.path.relpath((source / path).resolve(), root)
+            files = [
+                source / real / name
+                for name in KUSTOMIZATION_FILES
+                if (source / real / name).is_file()
+            ]
+            if real.split(os.sep)[0] == '..' or not files:
+                continue
+            if real != path:
+                aliases[path] = real
+            if real in documents:
+                continue
+            for file in files:
+                name = str(file.relative_to(source))
+                dependencies[name] = _read_inside(source, file)
+            first = str(files[0].relative_to(source))
+            documents[real] = _kustomization(first, dependencies[first])
+            pending.append(real)
+    return dependencies, aliases
+
+
+def _profiles(
+    kustomizations: Mapping[str, str],
+    dependencies: Mapping[str, str],
+    aliases: Mapping[str, str],
+) -> tuple[list[str], list[str]]:
+    """Return the build roots and the Components that none of them load."""
+    catalog = _documents(kustomizations)
+    documents = {**_documents(dependencies), **catalog}
+    components = {
+        directory
+        for directory, document in catalog.items()
+        if document.get('kind') == 'Component'
+    }
+    profiles = sorted(set(catalog) - components)
+    reached, pending = set(profiles), list(profiles)
+    while pending:
+        directory = pending.pop()
+        for path in _references(directory, documents[directory]):
+            path = aliases.get(path, path)
+            if path in documents and path not in reached:
+                reached.add(path)
+                pending.append(path)
+    return profiles, sorted(components - reached)
+
+
+def build_profiles(
+    kustomizations: Mapping[str, str],
+    dependencies: Mapping[str, str],
+    aliases: Mapping[str, str],
+) -> list[str]:
+    """Return the kustomization directories to build, without Components.
+
+    A Component can patch resources that only the including overlay
+    provides, so kustomize cannot build it alone. Its images are
+    rendered through the profiles that load it, directly or through
+    bases and other Components; an unloaded Component fails.
+    """
+    profiles, unincluded = _profiles(kustomizations, dependencies, aliases)
+    if unincluded:
+        raise ValueError(
+            'Kustomize Component not included by any inventoried profile: '
+            + ', '.join(unincluded)
+            + '; include it from a profile or update the inventory parser'
+        )
+    return profiles
 
 
 def _match(pattern, text, label):
@@ -239,32 +433,105 @@ def _match(pattern, text, label):
     return matches[0]
 
 
-def _pins(sources):
-    sha = _match(
-        r'^KUBEFLOW_MANIFESTS_SHA=["\']([0-9a-f]{40})["\']',
-        sources[SOURCE_PATHS[1]],
-        'prerequisite commit',
+def _istio_installer_path(installer):
+    if re.search(
+        r'^source "\$\{C_DIR\}/ci-istio\.sh"[ \t]*$', installer, re.MULTILINE
+    ):
+        return CI_ISTIO_INSTALLER
+    return DEPLOY_INSTALLER
+
+
+def _kubectl_commands(installer):
+    lines = (line.strip() for line in installer.splitlines())
+    return {
+        line for line in lines if 'kubectl' in line and not line.startswith('#')
+    }
+
+
+def _applies_local_istio(installer):
+    """Report whether an executable command applies the local overlay."""
+    commands = {
+        command
+        for command in _kubectl_commands(installer)
+        if ISTIO_OVERLAY in command
+    }
+    # Any other form could be read as a remote install the shell never runs.
+    if commands - {ISTIO_LOCAL_APPLY}:
+        raise ValueError(INSTALLER_CHANGED)
+    return bool(commands)
+
+
+def _known_istio_helper(helper, install):
+    """Accept only statements the inventory accounts for, in a fixed shape.
+
+    Any other statement could change what the known commands deploy.
+    """
+    statements = [
+        line.strip()
+        for line in helper.splitlines()
+        if line.strip() and not line.strip().startswith('#')
+    ]
+    if len(statements) < 4:
+        return False
+    pin, opener, *body, closer = statements
+    allowed = {ISTIO_LOCAL_APPLY}
+    if body[0] == CI_ISTIO_BASE:
+        body = body[1:]
+        allowed = CI_ISTIO_SETUP | {install}
+    return (
+        pin.startswith('KUBEFLOW_MANIFESTS_SHA=')
+        and (opener, closer) == ('apply_ci_istio() {', '}')
+        and install in body
+        and set(body) <= allowed
     )
+
+
+def _pins(sources):
+    installer = sources[DEPLOY_INSTALLER]
+    istio_path = _istio_installer_path(installer)
+    istio_installer = sources[istio_path]
+    assignment = r'^[ \t]*KUBEFLOW_MANIFESTS_SHA=(.*)$'
+    pin = _match(assignment, istio_installer, 'prerequisite commit')
+    sha_match = re.fullmatch(r"([\"'])([0-9a-f]{40})\1[ \t]*", pin)
+    if not sha_match or (
+        istio_path == CI_ISTIO_INSTALLER
+        and re.search(assignment, installer, re.MULTILINE)
+    ):
+        raise ValueError(
+            'Cannot identify prerequisite commit; update the inventory parser'
+        )
+    sha = sha_match[2]
     version = _match(
         r'^CERT_MANAGER_VERSION\s*\?=\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$',
         sources[SOURCE_PATHS[2]],
         'cert-manager version',
     )
-    installer = sources[SOURCE_PATHS[1]]
-    local_istio = 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in installer
-    for name, path in PREREQUISITES.items():
-        if name == 'istio' and local_istio:
-            _local_istio(sources, sha)
-            continue
-        expected = (
-            'https://github.com/kubeflow/community-distribution/'
-            + path
-            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
+    local_istio = _applies_local_istio(istio_installer)
+    sourced = istio_path == CI_ISTIO_INSTALLER
+    if sourced and not (
+        re.search(r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE)
+        and _known_istio_helper(
+            istio_installer,
+            ISTIO_LOCAL_APPLY if local_istio else CI_ISTIO_INSTALL,
         )
-        if expected not in installer:
-            raise ValueError(
-                'Prerequisite installer location changed; update the inventory parser'
-            )
+    ):
+        raise ValueError(INSTALLER_CHANGED)
+    if local_istio:
+        _local_istio(sources, sha)
+    # Compare whole commands: a trailing comment can hold a URL that kubectl
+    # never receives, and an added distribution target would go unscanned.
+    required = {
+        DISTRIBUTION_APPLY.format(path)
+        for name, path in PREREQUISITES.items()
+        if not (name == 'istio' and (local_istio or sourced))
+    }
+    applied = {
+        command
+        for command in _kubectl_commands(installer)
+        if 'community-distribution' in command
+    }
+    if not required <= applied <= required | INLINE_ISTIO_SETUP:
+        raise ValueError(INSTALLER_CHANGED)
     certificate_url = (
         'https://github.com/cert-manager/cert-manager/releases/download/'
         '$(CERT_MANAGER_VERSION)/cert-manager.yaml'
@@ -273,7 +540,7 @@ def _pins(sources):
         raise ValueError(
             'Certificate installer location changed; update the inventory parser'
         )
-    return {
+    return sha, {
         **{
             name: ISTIO_OVERLAY
             if name == 'istio' and local_istio
@@ -298,7 +565,7 @@ def capture(source, kustomize, output):
     source, output = Path(source), Path(output)
     missing = [
         path
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
         if path != CACHE_CONSUMER and not (source / path).is_file()
     ]
     if missing:
@@ -310,29 +577,41 @@ def capture(source, kustomize, output):
     output.mkdir(parents=True, exist_ok=False)
     sources = {
         path: (source / path).read_text() if (source / path).is_file() else None
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
     }
-    if 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in sources[SOURCE_PATHS[1]]:
+    istio_path = _istio_installer_path(sources[DEPLOY_INSTALLER])
+    if istio_path == CI_ISTIO_INSTALLER:
+        if not (source / istio_path).is_file():
+            raise ValueError(
+                f'Missing inventory source: {istio_path}; fetch the complete source'
+            )
+        sources[istio_path] = (source / istio_path).read_text()
+    if _applies_local_istio(sources[istio_path]):
         sources.update(
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
-    profiles = profile_paths(source)
     kustomizations = {
-        str(path.relative_to(source)): path.read_text()
-        for profile in profiles
-        for path in (source / profile).iterdir()
-        if path.name
-        in ('kustomization.yaml', 'kustomization.yml', 'Kustomization')
+        str(path.relative_to(source)): _read_inside(source, path)
+        for directory in kustomization_directories(source)
+        for path in (source / directory).iterdir()
+        if path.name in KUSTOMIZATION_FILES
     }
+    dependencies, aliases = kustomization_dependencies(source, kustomizations)
+    profiles, _ = _profiles(kustomizations, dependencies, aliases)
+    _, prerequisites = _pins(sources)
     catalog = {
         'sources': sources,
         'kustomizations': kustomizations,
+        'dependencies': dependencies,
+        'aliases': aliases,
         'profiles': profiles,
-        'prerequisites': _pins(sources),
+        'prerequisites': prerequisites,
     }
     (output / 'inputs.json').write_text(json.dumps(catalog, sort_keys=True))
     renders = {}
     try:
+        # Check after saving the inputs so the failure can be replayed.
+        build_profiles(kustomizations, dependencies, aliases)
         for profile in profiles:
             renders[profile] = subprocess.check_output(
                 [
@@ -400,21 +679,13 @@ def discover(output):
         'manifests/kustomize/env/platform-agnostic-multi-user',
     } <= set(profiles):
         raise ValueError('Missing standard profiles; collect fresh inventory')
-    expected_profiles = sorted(
-        {str(Path(path).parent) for path in inputs['kustomizations']}
-    )
-    if profiles != expected_profiles:
+    if profiles != build_profiles(
+        inputs['kustomizations'],
+        inputs.get('dependencies', {}),
+        inputs.get('aliases', {}),
+    ):
         raise ValueError(
             'Profile catalog differs from source kustomizations; collect fresh inventory'
-        )
-    expected_sources = set(SOURCE_PATHS[1:])
-    if 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in sources.get(
-        SOURCE_PATHS[1], ''
-    ):
-        expected_sources.update(ISTIO_INPUTS)
-    if set(sources) != expected_sources:
-        raise ValueError(
-            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
         )
     if any(
         not isinstance(content, str)
@@ -424,7 +695,16 @@ def discover(output):
         raise ValueError(
             'Invalid inventory source content; collect fresh inputs'
         )
-    pins = _pins(sources)
+    expected_sources = set(_BASE_SOURCE_PATHS[1:])
+    istio_path = _istio_installer_path(sources.get(DEPLOY_INSTALLER, ''))
+    expected_sources.add(istio_path)
+    if _applies_local_istio(sources.get(istio_path, '')):
+        expected_sources.update(ISTIO_INPUTS)
+    if set(sources) != expected_sources:
+        raise ValueError(
+            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
+        )
+    sha, pins = _pins(sources)
     if inputs['prerequisites'] != pins or set(renders) != set(profiles) | {
         'prerequisite/' + name for name in pins
     }:
@@ -432,11 +712,6 @@ def discover(output):
             'Incomplete inventory renders; collect every profile and prerequisite'
         )
     if pins['istio'] == ISTIO_OVERLAY:
-        sha = _match(
-            r'^KUBEFLOW_MANIFESTS_SHA=[\"\']([0-9a-f]{40})[\"\']',
-            sources[SOURCE_PATHS[1]],
-            'prerequisite commit',
-        )
         _validate_istio_render(sources, renders['prerequisite/istio'], sha)
     targets = {}
 

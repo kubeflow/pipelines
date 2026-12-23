@@ -15,6 +15,15 @@ assess release PRs using their own base workflow policy; release branch
 protection retains its separately configured required contexts. The publisher supports both `master` and `main`; external Tide
 and GitHub protection must cover `main` before renaming the default branch.
 
+On each PR or scheduled recovery candidate, CI Check calls
+`ci-publish-status.yml`. Its publisher reads Actions evidence and writes the
+commit status and informational PR label. A separate job receives the verified
+PR number and head SHA and can dispatch queue recovery for that candidate.
+The queue writer in `merge-queue-admission.yml` shares the admission group
+with scheduled recovery. Cleanup of completed queue runs uses a separate
+concurrency group per candidate SHA. Both reusable workflows use the caller’s event
+and have no independent event subscriptions.
+
 ## Push-triggered stale revocation
 
 A push to `master` or `main` runs `ci-passed-stale-revoke.yml`, which flips a stale
@@ -57,6 +66,7 @@ failed producer or another required check.
 | Any author, membership, or bot status; no `ok-to-test` | Assess the same current-head CI evidence | Author-independent publisher and recovery |
 | Expected workflow queued, running, or waiting | Pending; no success label | Trusted PR base workflow definitions and current Actions run state |
 | Expected workflow absent | Pending for 15 minutes from the first status on this SHA (or a later base retarget), then failure | Durable status history and PR timeline |
+| Open PR check visible before its GitHub Actions workflow | Pending for up to 15 minutes from check start or a later base retarget, then failure. Start times up to 60 seconds ahead of the runner clock count as now. Malformed timestamps, larger clock skew and explicit check failures fail immediately. | Match the check suite ID against workflow runs on the exact head SHA |
 | Expected workflow cancelled or unsuccessful | Failure, even while other work is pending | Current Actions run state |
 | Other discovered check pending or unsuccessful | Pending or failure respectively; known failures take precedence | Structured check-run assessment and Tide contexts |
 | API or malformed evidence | Failure; no inferred success | Strict evidence validation |
@@ -162,13 +172,17 @@ and after publication.
 
 ## Expected workflow inventory
 
-`.github/resources/ci-workflow-inventory.json` records local `pull_request`
-branch/path filters for regression checks. At runtime, the publisher loads workflow
+Queue cleanup, shared-image PR architecture selection, and regression tests
+derive the inventory in memory from the workflow YAML in their checkout.
+The shared-image source job installs the pinned parser for PRs. Push, queue,
+and manual dispatch use fixed architecture selections and skip parsing.
+Independent trigger edits can merge without competing writes to a generated
+checksum. The publisher loads workflow
 YAML from the PR's immutable base SHA in the upstream repository. It fetches the
 workflow directory in one GraphQL query and parses its contents as data with the
 trusted publisher's inventory generator and pinned PyYAML dependency. It never
 executes or checks out PR code. This lets release branches retain their own
-workflow filters, even when they predate the committed inventory.
+workflow filters.
 
 Every applicable workflow must register and complete successfully for the PR head,
 branch, and repository. Unknown filter syntax, incomplete or malformed API data,
@@ -181,8 +195,8 @@ workflow and the discovered-check validators.
 The sole paused lane is `.github/workflows/upgrade-test.yml` when every job has
 an explicit checked-in `if: false` or `if: ${{ false }}` condition. The publisher
 reports this pause in its evidence. The workflow is paused pending #14029;
-re-enabling it requires a reviewed change that removes the pause guards and
-updates the inventory. There is no repository-variable override. Other guards,
+re-enabling it requires a reviewed change that removes the pause guards.
+There is no repository-variable override. Other guards,
 mixed enabled/disabled jobs, and all other workflows still require success;
 a `skipped` conclusion does not satisfy an expected workflow.
 
@@ -195,7 +209,7 @@ the base before and after writing success. Branch
 protection must continue to require an up-to-date base as described above.
 
 When changing workflow names, event triggers, or the checked-in upgrade pause,
-regenerate the inventory:
+inspect the generated inventory on stdout and run the regression tests.
 
 ```bash
 # Requires PyYAML (pinned in .github/scripts/requirements.txt).
@@ -203,8 +217,7 @@ python3 .github/resources/scripts/generate_ci_workflow_inventory.py
 python3 -m unittest discover -s .github/resources/scripts -p '*_test.py'
 ```
 
-The inventory hashes only `name` and `on` blocks. Dependency version changes
-inside jobs do not require regeneration. New PR workflows must also appear in
+The inventory hashes only `name` and `on` blocks. New PR workflows must also appear in
 CI Check's explicit `workflow_run.workflows` selector; a regression test checks
 the selector against the inventory. This list excludes CI Check itself.
 
@@ -215,14 +228,37 @@ The registration deadline is derived from the earliest `ci-passed` status on the
 head SHA, bounded by the most recent base retarget. Repeated events, reruns, and
 changed status explanations do not extend it. API propagation can briefly leave
 that first status unreadable; the next reconciliation starts from its durable
-timestamp. Existing registered workflows have no aggregate runtime timeout;
+timestamp. The Checks and Actions APIs can return different snapshots. For
+an open PR, a well-formed Actions check without its matching workflow run
+cannot contribute a pass. Reconciliation checks the suite again on the next
+event or scheduled sweep. For a missing match, use the later of the check start and
+the last retarget. This gives a check triggered by a late approval its own
+bounded window. Checks without a start time use the original registration
+deadline. A cancellation also waits for metadata so the gate can identify
+its own cancelled checks. A failed check, malformed evidence or an API error still fails closed.
+Release replay and merged recovery require a match immediately.
+
+Existing registered workflows have no aggregate runtime timeout;
 their own workflow timeouts remain authoritative.
 
 ## External-check recovery
 
-A scheduled sweep every 15 minutes selects open PRs without `needs-ok-to-test` or a successful
-`ci-passed` status for their current base branch and SHA, and runs the same reconciler for
-each captured number/head pair, with at most four jobs running in parallel.
+CI Check runs discovery at minutes 7, 22, 37, and 52 of each hour.
+At minute 7 it uses the full recovery path for open, unblocked PRs. At the
+other three slots it can defer a PR whose failing Actions status is at least
+an hour old and newer than the PR's last update. The exact head must have a
+complete count of check runs, all terminal, including a failure. Discovery also
+reads the exact-head Actions runs and requires every attempt to be completed,
+since a queued rerun can precede registration of its checks. A green
+label, pending gate, or recent PR activity keeps the PR on the ordinary
+recovery path. Pending commit statuses such as Tide can outlive every test.
+They do not indicate that a check run is active.
+
+Discovery uses the triggering cron expression, so a late start retains its
+assigned mode. The state counts only decide when to revisit an existing
+failure. A superseded check or an unobserved base change can leave an obsolete
+failure visible until the next full sweep. Selected PRs run the same reconciler
+for each captured number/head pair, with at most four jobs running in parallel.
 Successes from a different base, or legacy successes without a base stamp, are
 revalidated. Green PRs with a matching base stamp rely on event-driven
 invalidation and do not allocate recovery runners.
@@ -238,8 +274,8 @@ ordinary assessment. Pending or successful runs alone cannot take this shortcut:
 retarget history, missing expected workflows and all checks remain part of full
 assessment before success. A prepared failure also skips the redundant final
 check scan after the PR binding is reread, because it cannot authorize green.
-Once the failed workflow recovers, the next event or 15-minute sweep performs
-full assessment. Stale sweep entries do not write to newer heads; existing holds
+A completion event can recover a failed workflow immediately. The hourly sweep
+uses the ordinary preflight even for heads deferred at the other slots. Stale sweep entries do not write to newer heads; existing holds
 are never removed by the publisher.
 Preliminary invalidation preserves existing non-success on every event. The final
 assessment can replace an old failure with pending when a rerun starts. Status
@@ -252,6 +288,24 @@ not replace an already selected failure explanation.
 The structured reader paginates check runs and head-scoped Actions runs, matches
 GitHub Actions checks to workflow suite IDs, and ignores superseded executions.
 Latest workflow states count even before their first check record registers.
+
+While jobs register, a page can report a new total or repeat a record from
+an earlier page. The reader discards that collection and starts at page one
+again, up to three retries per collection (checks, workflow runs or attempt
+jobs). Randomized exponential backoff adds less than 3.5 seconds of sleep
+per collection across all retries. Other collections keep their own results.
+The initial gate stays pending during these reads. Persistent drift fails
+closed. API errors, malformed pages, duplicate IDs within a page and the
+1,000-record boundary do not trigger these retries. A short page with fewer
+records than the advertised total fails immediately. Without a changed total
+or a repeated ID across pages, there is no evidence of pagination drift.
+
+The post-publication recheck uses the same retry policy. A published success
+remains visible while the reader retries, which can delay revocation by up to
+3.5 seconds of backoff per drifting collection plus request time. This avoids
+revoking success on transient drift. If the recheck cannot verify a complete
+snapshot after retries, the publisher revokes success.
+
 The publisher is excluded by its exact workflow path and associated suite, so
 its own execution cannot hold the aggregate pending.
 For reruns, it reads the current attempt's job check IDs and retains successful
@@ -268,8 +322,8 @@ was interrupted, no success is possible. A prepared non-success result remains
 non-success until a later reconciliation, even if workflows recover between steps.
 Both expected workflows and external check evidence are reread after publication
 to revoke a success that raced with a rerun. This adds API reads, including one
-paginated jobs lookup per relevant rerun attempt; it adds no waiting loop or runner
-held for the suite's duration. A queued candidate that is now successful is still
+paginated jobs lookup per relevant rerun attempt. The runner does not wait
+for the suite to finish. A queued candidate that is now successful is still
 invalidated before revalidation. Status lookup traverses all combined-status pages.
 
 GitHub can delay or drop scheduled executions, so 15 minutes is a requested
@@ -503,6 +557,11 @@ when workflow lists still show green. It rereads run attempts and refs before
 and after publishing success. A successful candidate status records the base SHA,
 queue policy snapshot, and verified workflow attempts in a fingerprint on its run
 link. When those inputs still match, recovery preserves the existing green status.
+When the aggregate is already pending, a start or intermediate success can
+defer validation if the latest execution of a required workflow is still active.
+The publisher selects that execution across native and dispatched runs. An
+older active start cannot hold the aggregate pending after its replacement passes. The
+last completion and scheduled verification still reconcile the full evidence.
 Queue-enforcement lookup failures revoke prior success. Missing or running lanes remain pending; failed,
 cancelled or skipped lanes cannot pass. Rebuilt/deleted candidates cannot lend
 their results to a new candidate. Changes to the target branch during
@@ -513,10 +572,21 @@ Queue reconciliation does not synchronize PR labels or replace PR admission,
 review, hold or external-check policy. DCO remains an independently required
 GitHub check; the queue aggregator evaluates expected test workflows rather than
 waiting for external checks that may arrive after the final workflow event.
-The existing PR publisher and scheduled PR recovery retain their behavior.
-Separate recovery scheduled every five minutes also discovers newly built queue
-candidates, dispatches missing lanes, and reconciles queue statuses. Scheduling
-can be delayed. Dispatch receipts reserve each candidate/workflow attempt before
+Recovery scheduled every five minutes discovers newly built candidates and
+reconciles their statuses. GitHub sets the build concurrency. Recovery visits distinct
+prepared commits in queue order and starts missing workflows without waiting
+for earlier tests to finish. It waits at gaps in the built queue prefix.
+The front candidate needs no budget probe. Before reserving missing workflows
+for each later candidate, recovery checks that both REST core and GraphQL
+have at least half their hourly quota remaining. Low or unavailable budgets
+defer those dispatches until a later sweep. Native and already dispatched
+workflows can still report results at every position. GitHub can delay the sweep.
+Enqueue and
+scheduled recovery own fallback dispatch. A completion on a live queue ref
+updates CI. A completion on an obsolete
+ref can still trigger cleanup. Completion cleanup uses a separate concurrency
+group per candidate SHA, allowing pending scheduled recovery to retain its place
+in the admission group. Dispatch receipts reserve each candidate/workflow attempt before
 the API call, allow 120 seconds for run registration, and cap dispatch at three
 attempts when no run registers. Existing native or dispatched runs prevent
 duplicate dispatch, including failed/cancelled runs; those require an intentional

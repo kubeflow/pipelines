@@ -28,6 +28,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/metadata"
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
@@ -67,7 +68,14 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 		return
 	}
 
-	err := s.canAccessRun(r.Context(), runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadArtifact})
+	// This route bypasses grpc-gateway, so the caller identity is still in the HTTP
+	// headers. The authenticators read only gRPC metadata, so copy the headers there.
+	md := metadata.MD{}
+	for key, values := range r.Header {
+		md.Set(key, values...)
+	}
+	authCtx := metadata.NewIncomingContext(r.Context(), md)
+	err := s.canAccessRun(authCtx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadArtifact})
 	if err != nil {
 		s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
 		return
@@ -157,8 +165,8 @@ func (s *RunArtifactServer) artifactFileExists(ctx context.Context, runID string
 
 func (s *RunArtifactServer) writeErrorToResponse(response http.ResponseWriter, code int, err error) {
 	glog.Errorf("Failed to read artifact. Error: %+v", err)
-	response.WriteHeader(code)
 	response.Header().Set("Content-Type", "application/json")
+	response.WriteHeader(code)
 	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {

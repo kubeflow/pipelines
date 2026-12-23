@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { Apis } from './Apis';
+import { Apis, RateLimitError } from './Apis';
 import { StorageService } from './StoragePath';
 
 const fetchSpy = (response: string) => {
@@ -74,9 +74,28 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
+
+  it.each(['pod', 'artifact'])(
+    'preserves Retry-After when the %s 429 response body is interrupted',
+    async (source) => {
+      const response = new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+      vi.spyOn(response, 'text').mockRejectedValue(new TypeError('interrupted'));
+      window.fetch = vi.fn().mockResolvedValue(response);
+      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(1000);
+      const result =
+        source === 'pod'
+          ? Apis.getPodLogs('run', 'pod', 'ns', '')
+          : Apis.readFile({ path: { source: StorageService.GCS, key: 'logs', bucket: 'bucket' } });
+      await expect(result).rejects.toBeInstanceOf(RateLimitError);
+      await expect(result).rejects.toMatchObject({ retryAt: 121_000 });
+      now.mockRestore();
+    },
+  );
 
   it('getPodLogs in a specific namespace', async () => {
     const spy = fetchSpy('http://some/address');
@@ -87,6 +106,8 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=some-namespace-name',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
@@ -100,7 +121,19 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns&createdat=2024-08-13',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
+    );
+  });
+
+  it('propagates a rejected fetch without trying another log source', async () => {
+    const failure = new TypeError('Failed to fetch');
+    const fetch = vi.spyOn(window, 'fetch').mockRejectedValue(failure);
+    await expect(Apis.getPodLogs('a-run-id', 'some-pod-name', 'ns', '')).rejects.toBe(failure);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ redirect: 'error' }),
     );
   });
 

@@ -202,12 +202,18 @@ func TestClassifyPodFailure_ContainerPrefixedMessages(t *testing.T) {
 		{"oom without prefix and with exit code", "OOMKilled (exit code 137)", FailureCategoryRuntime},
 		{"crash loop with container prefix", "main: CrashLoopBackOff", FailureCategoryRuntime},
 		{"bare error with container prefix", "wait: Error", FailureCategoryRuntime},
+		{"wait container exit", "wait: Error (exit code 1)", FailureCategoryRuntime},
+		{"wait container exit with forbidden detail", "wait: Error (exit code 1): workflowtaskresults.argoproj.io is forbidden", FailureCategoryAdmission},
+		{"wait container exit with generic detail", "wait: Error (exit code 1): context deadline exceeded", FailureCategoryRuntime},
+		{"init container exit", "init: Error (exit code 1)", FailureCategoryRuntime},
 		{"user exit code with container prefix stays unknown", "main: Error (exit code 1)", FailureCategoryUnknown},
 		{"user exit wrapping forbidden stays unknown", `main: Error (exit code 1): pods "child" is forbidden: User "system:serviceaccount:ns:pipeline-runner" cannot create resource "pods"`, FailureCategoryUnknown},
 		{"user exit wrapping forbidden no prefix stays unknown", `Error (exit code 1): pods "child" is forbidden: User "system:serviceaccount:ns:pipeline-runner" cannot create resource "pods"`, FailureCategoryUnknown},
 		{"user exit wrapping oom text stays unknown", `main: Error (exit code 137): OOMKilled`, FailureCategoryUnknown},
+		{"user exit wrapping oom text no prefix stays unknown", `Error (exit code 137): OOMKilled`, FailureCategoryUnknown},
 		{"unrelated text with prefix stays unknown", "main: something went wrong", FailureCategoryUnknown},
 		{"multi-word prefix is not a container name", "the pod: OOMKilled (exit code 137)", FailureCategoryUnknown},
+		{"empty container prefix before exit code stays unknown", ": Error (exit code 1)", FailureCategoryUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

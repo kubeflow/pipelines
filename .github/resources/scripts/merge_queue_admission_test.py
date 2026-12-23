@@ -193,7 +193,9 @@ function next(name, values) {{
   return value;
 }}
 const github = {{rest: {{
-  actions: {{listWorkflowRunsForRepo:'runs'}},
+  actions: {{listWorkflowRunsForRepo:'runs', listJobsForWorkflowRun:'jobs', listWorkflowRuns:'recent'}},
+  issues: {{createComment: async options => writes.push({{route:'comment',options}})}},
+
   pulls: {{list:'pulls', get: async options => {{
     calls.push({{route:'pr', options}});
     return {{data:next('pr-' + options.pull_number, f.prs[String(options.pull_number)])}};
@@ -202,7 +204,10 @@ const github = {{rest: {{
     calls.push({{route:'repository',options}});
     if (f.repositoryError) throw new Error('Repository unavailable');
     return {{data:{{full_name:'owner/repo',default_branch:f.defaultBranch || f.branch}}}};
-  }}, getCombinedStatusForRef: async options => ({{data:{{statuses:f.diagnosticStatuses || []}}}}),
+  }}, getCombinedStatusForRef: async options => {{
+    calls.push({{route:'diagnostic-read', options}});
+    return {{data:{{statuses:f.diagnosticsByHead?.[options.ref] || f.diagnosticStatuses || []}}}};
+  }},
   listCommitStatusesForRef:'statuses', createCommitStatus: async options => {{
     if (options.context === 'merge-queue-admission') {{
       diagnostics.push(options);
@@ -217,6 +222,11 @@ const github = {{rest: {{
   }}}},
 }}, paginate: async (route, options) => {{
   calls.push({{route,options}});
+  if (route === 'runs' && options.head_sha === f.candidateSha) return f.failedRuns;
+  if (route === 'jobs') return f.failedJobs[options.run_id];
+  if (route === 'recent') return (f.recent || []).filter(run =>
+    options.status === run.status || options.status === run.conclusion);
+  if (route === 'runs' && options.event !== 'pull_request') return [];
   if (route === 'runs') return next('runs',f.runs);
   if (route === 'statuses') {{
     const statuses = next('statuses',f.statuses);
@@ -235,7 +245,7 @@ const github = {{rest: {{
     }}
     if ('enqueueResponse' in f) return f.enqueueResponse;
     enqueued = Number(options.id.split('_')[1]);
-    return {{enqueuePullRequest:{{mergeQueueEntry:{{id:'ENTRY_7',headCommit:f.enqueuedHead ? {{oid:f.enqueuedHead}} : null,enqueuedAt:f.enqueuedAt || '2026-11-13T13:00:00Z'}}}}}};
+    return {{enqueuePullRequest:{{mergeQueueEntry:{{id:f.entryId || 'ENTRY_7',headCommit:f.enqueuedHead ? {{oid:f.enqueuedHead}} : null,enqueuedAt:f.enqueuedAt || '2026-11-13T13:00:00Z'}}}}}};
   }}
   if (query.includes('dequeuePullRequest')) {{
     writes.push({{route:'dequeue',options,query}}); enqueued = false; compensatingRemoval = true; return {{}};
@@ -267,17 +277,27 @@ const github = {{rest: {{
     }}
     return result;
   }}
+  if (query.includes('query AdmissionDiscovery')) {{
+    calls.push({{route:'discovery',query}});
+    if (f.discoveryError) throw new Error('Discovery unavailable');
+    return {{errors:f.discoveryErrors, repository:{{nameWithOwner:'owner/repo', ...f.discoveryCommits}}}};
+  }}
   if (query.includes('query DispatchSnapshot')) {{
     calls.push({{route:'dispatch-snapshot',options,query}});
     return next('dispatch-snapshot', f.dispatchSnapshots);
   }}
   if (query.includes('query QueuePolicies')) {{
     calls.push({{route:'policies',options,query}});
+    if (f.diagnosticQueryError && query.includes('merge-queue-admission')) throw Error('Cannot read status');
     if (f.policyResponse) return f.policyResponse;
     const repository = {{nameWithOwner:'owner/repo'}};
     for (const match of query.matchAll(/pr([0-9]+): pullRequest/g)) {{
       const number = match[1];
       const pr = next('pr-' + number, f.prs[number]);
+      if (query.includes('merge-queue-admission')) repository['diagnostic' + number] =
+        f.batchDiagnostics === true ? {{__typename:'Commit',oid:pr.head.sha,status:{{context:{{
+          context:'merge-queue-admission',state:'SUCCESS',description:'Queued; awaiting merge-group checks.',
+          targetUrl:'https://github.com/owner/repo/pull/' + number}}}}}} : f.batchDiagnostics?.[number];
       repository['pr' + number] = {{id:pr.node_id, number:pr.number,
         state:pr.state.toUpperCase(), isDraft:pr.draft, merged:pr.merged,
         headRefOid:pr.head.sha, baseRefName:pr.base.ref,
@@ -289,6 +309,13 @@ const github = {{rest: {{
   }}
   calls.push({{route:'queue',options}});
   const result = structuredClone(next('queues',f.queues));
+  if (options.number && f.queueGraphQLErrors) {{
+    if (f.graphqlPartial) return {{...result, errors:f.queueGraphQLErrors}};
+    throw Object.assign(new Error('Queue GraphQL error'), {{errors:f.queueGraphQLErrors}});
+  }}
+  if (query.includes('reviewDecision') && options.number && f.reviewSnapshots) {{
+    result.repository.review = next('reviewSnapshot', f.reviewSnapshots);
+  }}
   if (enqueued && !f.queueAdmissionMissing && result?.repository?.mergeQueue?.entries) {{
     const collection = result.repository.mergeQueue.entries;
     if (!collection.nodes.some(e => e.pullRequest.number === enqueued)) {{
@@ -481,7 +508,126 @@ class QueueAdmissionTest(unittest.TestCase):
                 self.assertEqual(routes.count('queue'), 1, result)
                 self.assertEqual(routes.count('policies'), 1, result)
                 self.assertEqual(routes.count('pr'), 0, result)
-                self.assertEqual(routes.count('repository'), 2, result)
+                self.assertEqual(routes.count('repository'), 1, result)
+
+    def test_healthy_queue_skips_each_already_current_diagnostic(self):
+        numbers = range(7, 14)
+        result = run_case(
+            'sweep',
+            queueOnly=True,
+            queues=[
+                queue([entry(n, position=i + 1) for i, n in enumerate(numbers)])
+            ],
+            prs={str(n): [pr(n)] for n in numbers},
+            batchDiagnostics=True,
+        )
+        self.assertNotIn('error', result)
+        reads = [
+            call for call in result['calls'] if call['route'] == 'policies'
+        ]
+        self.assertEqual(len(reads), 1)
+        self.assertIn('merge-queue-admission', reads[0]['query'])
+        self.assertNotIn(
+            'diagnostic-read', [c['route'] for c in result['calls']]
+        )
+        self.assertEqual(result['diagnostics'], [])
+        self.assertEqual(result['writes'], [])
+
+    def test_changed_or_incomplete_queued_diagnostics_use_live_exact_head(self):
+        current = {
+            'context': 'merge-queue-admission',
+            'state': 'SUCCESS',
+            'description': 'Queued; awaiting merge-group checks.',
+            'targetUrl': 'https://github.com/owner/repo/pull/7',
+        }
+        commit = {
+            '__typename': 'Commit',
+            'oid': HEAD,
+            'status': {'context': current},
+        }
+        for hint in (
+            None,
+            {},
+            dict(commit, oid=OTHER),
+            dict(commit, __typename='Tree'),
+            dict(commit, status=None),
+            dict(commit, status={'context': None}),
+            *(
+                dict(commit, status={'context': dict(current, **change)})
+                for change in (
+                    {'context': 'ci-passed'},
+                    {'state': 'PENDING'},
+                    {'description': 'Blocked'},
+                    {'targetUrl': 'https://github.com/owner/repo/pull/8'},
+                )
+            ),
+        ):
+            with self.subTest(hint=hint):
+                result = run_case(
+                    'sweep',
+                    queueOnly=True,
+                    queues=[queue([entry()])],
+                    batchDiagnostics={'7': hint},
+                    diagnosticStatuses=[
+                        {
+                            'context': current['context'],
+                            'state': 'success',
+                            'description': current['description'],
+                            'target_url': current['targetUrl'],
+                        }
+                    ],
+                )
+                self.assertNotIn('error', result)
+                self.assertEqual(
+                    [
+                        c['options']['ref']
+                        for c in result['calls']
+                        if c['route'] == 'diagnostic-read'
+                    ],
+                    [HEAD],
+                )
+                self.assertEqual(result['diagnostics'], [])
+
+    def test_changed_pr_head_cannot_take_healthy_queued_status_shortcut(self):
+        result = run_case(
+            'sweep',
+            queueOnly=True,
+            queues=[queue([entry()])],
+            prs={'7': [pr(head={'sha': OTHER})]},
+            batchDiagnostics=True,
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(
+            [w['route'] for w in result['writes']], ['status', 'dequeue']
+        )
+        self.assertEqual(
+            [(d['sha'], d['state']) for d in result['diagnostics']],
+            [(OTHER, 'pending')],
+        )
+
+    def test_optional_diagnostic_query_cannot_invalidate_a_healthy_queue(self):
+        result = run_case(
+            'sweep', queues=[queue([entry()])], diagnosticQueryError=True
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(
+            [d['state'] for d in result['diagnostics']], ['success']
+        )
+        queries = [
+            c['query'] for c in result['calls'] if c['route'] == 'policies'
+        ]
+        self.assertEqual(
+            ['merge-queue-admission' in q for q in queries], [True, False]
+        )
+        admission = run_case('inspectQueue', queues=[queue([entry()])])
+        self.assertFalse(
+            any(
+                'merge-queue-admission' in c['query']
+                for c in admission['calls']
+                if c['route'] == 'policies'
+            )
+        )
 
     def test_sweep_rechecks_invalid_member_before_dequeue(self):
         result = run_case(
@@ -522,7 +668,12 @@ class QueueAdmissionTest(unittest.TestCase):
                 self.assertNotIn('error', result)
                 self.assertEqual(
                     result['result'],
-                    {'head': CANDIDATE, 'base': BASE, 'policy': old['result']},
+                    {
+                        'head': CANDIDATE,
+                        'base': BASE,
+                        'policy': old['result'],
+                        'speculative': False,
+                    },
                 )
                 self.assertEqual(len(result['calls']), 2, result)
                 self.assertEqual(
@@ -631,6 +782,44 @@ class QueueAdmissionTest(unittest.TestCase):
             result = run_case(method, enabled=[])
             self.assertEqual(result['writes'], [], result)
             self.assertEqual(result['calls'], [], result)
+
+    def test_sweep_reads_discovery_policy_once_for_waiting_prs(self):
+        for branch in ['main', 'release-2.18']:
+            with self.subTest(branch=branch):
+                result = run_case(
+                    'sweep',
+                    branch=branch,
+                    defaultBranch='main',
+                    enabled=['~DEFAULT_BRANCH']
+                    if branch == 'main'
+                    else [branch],
+                    listed=[{'number': 7}, {'number': 8}],
+                    prs={
+                        '7': [pr(branch=branch, labels=[])],
+                        '8': [pr(8, branch=branch, labels=[])],
+                    },
+                )
+                self.assertNotIn('error', result)
+                routes = [call['route'] for call in result['calls']]
+                self.assertEqual(
+                    routes.count('repository'), int(branch == 'main')
+                )
+                self.assertEqual(
+                    sum('/rules/branches/' in r for r in routes), 1
+                )
+                self.assertEqual(result['writes'], [])
+
+    def test_sweep_rechecks_policy_before_enqueue(self):
+        result = run_case(
+            'sweep',
+            enabled=['~DEFAULT_BRANCH'],
+            rules=[[{'type': 'merge_queue'}], [{'type': 'merge_queue'}], []],
+        )
+        self.assertIn('enforced merge_queue rule', result['error'])
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(
+            sum(c['route'] == 'repository' for c in result['calls']), 2
+        )
 
     def test_default_selector_sweep_enqueues_only_resolved_branch(self):
         for branch in ['master', 'main']:
@@ -1781,6 +1970,122 @@ class QueueAdmissionTest(unittest.TestCase):
         self.assertEqual(ambiguous['result'], [])
         self.assertEqual(ambiguous['writes'], [])
 
+    def test_scheduled_unchanged_blockers_share_one_discovery_read(self):
+        prs = [pr(7), pr(8, labels=[], head={'sha': OTHER})]
+        results = {}
+        diagnostics = {}
+        for item, reason in zip(
+            prs,
+            [
+                'Waiting for current-head CI or eligible queue retry.',
+                'Prow lgtm and approved are required',
+            ],
+        ):
+            number = item['number']
+            url = f'https://github.com/owner/repo/pull/{number}'
+            diagnostics[item['head']['sha']] = [
+                {
+                    'context': 'merge-queue-admission',
+                    'state': 'pending',
+                    'description': reason,
+                    'target_url': url,
+                }
+            ]
+            results[f'pr{number}'] = {
+                'oid': item['head']['sha'],
+                'status': {
+                    'ci': {'state': 'PENDING'},
+                    'diagnostic': {
+                        'state': 'PENDING',
+                        'description': reason,
+                        'targetUrl': url,
+                    },
+                },
+            }
+        result = run_case(
+            'sweep',
+            listed=prs,
+            prs={str(item['number']): [item] for item in prs},
+            statuses=[[{'context': 'ci-passed', 'state': 'pending'}]],
+            discoveryCommits=results,
+            diagnosticsByHead=diagnostics,
+        )
+        self.assertNotIn('error', result)
+        routes = [call['route'] for call in result['calls']]
+        self.assertEqual(routes.count('pr'), 0)
+        self.assertEqual(routes.count('diagnostic-read'), 0)
+        self.assertEqual(routes.count('statuses'), 0)
+        self.assertEqual(routes.count('queue'), 1)
+        self.assertEqual(routes.count('discovery'), 1)
+        self.assertEqual(result['diagnostics'], [])
+        self.assertEqual(result['writes'], [])
+
+    def test_scheduled_discovery_rechecks_failures_and_new_heads(self):
+        commit = {
+            'oid': HEAD,
+            'status': {
+                'ci': {'state': 'FAILURE'},
+                'diagnostic': {
+                    'state': 'PENDING',
+                    'description': 'Waiting for current-head CI or eligible queue retry.',
+                    'targetUrl': 'https://github.com/owner/repo/pull/7',
+                },
+            },
+        }
+        result = run_case(
+            'sweep',
+            listed=[pr()],
+            discoveryCommits={'pr7': commit},
+            mockGateRecovery=True,
+            statuses=[[{'context': 'ci-passed', 'state': 'failure'}]],
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual([w['route'] for w in result['writes']], ['gate-rerun'])
+
+        # A hint can trigger a fresh read, but cannot authorize a mutation
+        # on an old head or bypass a hold that appeared after listing.
+        pending = {**commit['status'], 'ci': {'state': 'PENDING'}}
+        for extra in (
+            {
+                'discoveryCommits': {
+                    'pr7': {
+                        'oid': HEAD,
+                        'status': {**pending, 'ci': {'state': 'SUCCESS'}},
+                    }
+                },
+            },
+            {'discoveryCommits': {'pr7': {'oid': OTHER, 'status': pending}}},
+            {
+                'discoveryCommits': {'pr7': {'oid': HEAD, 'status': pending}},
+                'discoveryErrors': [{'message': 'Partial response'}],
+            },
+            {
+                'discoveryCommits': {
+                    'pr7': {
+                        'oid': HEAD,
+                        'status': {'diagnostic': pending['diagnostic']},
+                    }
+                },
+            },
+            {'discoveryCommits': {'pr7': None}},
+            {'discoveryError': True},
+        ):
+            with self.subTest(extra=extra):
+                result = run_case(
+                    'sweep',
+                    listed=[pr()],
+                    prs={'7': [pr(head={'sha': OTHER}, labels=[])]},
+                    **extra,
+                )
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+                self.assertEqual(len(result['diagnostics']), 1)
+                self.assertEqual(result['diagnostics'][0]['sha'], OTHER)
+                self.assertEqual(
+                    result['diagnostics'][0]['description'],
+                    'Prow lgtm and approved are required',
+                )
+
     def test_schedule_sweeps_all_open_prs_and_unsupported_events_fail_closed(
         self,
     ):
@@ -2185,6 +2490,445 @@ class AutomaticRetryTest(unittest.TestCase):
                 any(c['route'] == 'removal' for c in result['calls'])
             )
 
+    def failed_candidate(self, step: str, retries: int = 0) -> dict:
+        run = admitted_run(
+            id=201,
+            workflow_id=51,
+            event='workflow_dispatch',
+            head_sha=CANDIDATE,
+            head_branch=f'gh-readonly-queue/master/pr-7-{BASE}',
+            conclusion='failure',
+        )
+        job = {
+            'id': 301,
+            'name': 'backend-tests',
+            'conclusion': 'failure',
+            'steps': [{'name': step, 'conclusion': 'failure'}],
+        }
+        fixture = self.fixture(
+            candidateSha=CANDIDATE, failedRuns=[run], failedJobs={201: [job]}
+        )
+        history = fixture['statuses'][0]
+        for index in range(retries):
+            previous = history[0] if index else history[-1]
+            bot = {'login': 'github-actions[bot]', 'type': 'Bot'}
+            receipt = dict(
+                previous,
+                context='queue-admission-retry',
+                description=previous['description'].replace(
+                    'Admission', 'Retry'
+                ),
+                creator=bot,
+                id=12 + index * 2,
+            )
+            history[:0] = [
+                dict(previous, id=receipt['id'] + 1, creator=bot),
+                receipt,
+            ]
+        return fixture
+
+    def test_duplicate_admission_writes_keep_the_same_backoff(self) -> None:
+        acknowledged = run_case(
+            **self.fixture(), enqueuedAt='2026-11-13T12:09:00Z'
+        )['writes'][-1]['options']
+        fixture = self.failed_candidate('Set up job', 1)
+        history = fixture['statuses'][0]
+        history[0]['target_url'] = acknowledged['target_url']
+        history.insert(0, dict(history[0], id=14))
+        now = '2026-11-13T13:00:00Z'
+        result = run_case(**fixture, now=now)
+        self.assertEqual(
+            [w['route'] for w in result['writes']],
+            ['status', 'enqueue', 'status'],
+            result,
+        )
+        # A separate queue entry at the same instant consumes a second retry.
+        history[0]['target_url'] = run_case(
+            **self.fixture(), enqueuedAt='2026-11-13T12:09:00Z', entryId='OTHER'
+        )['writes'][-1]['options']['target_url']
+        self.assertEqual(run_case(**fixture, now=now)['writes'], [])
+        # Legacy receipts without an entry identity must also count separately.
+        for item in history[:2]:
+            item['target_url'] = item['target_url'].rsplit(':', 1)[0]
+        self.assertEqual(run_case(**fixture, now=now)['writes'], [])
+
+    def test_transient_backoff_and_limit(self) -> None:
+        for retries, before, minute in [
+            (1, '12:59:59', '13:00'),
+            (2, '13:29:59', '13:30'),
+        ]:
+            fixture = self.failed_candidate('Set up job', retries)
+            early = run_case(**fixture, now=f'2026-11-13T{before}Z')
+            self.assertEqual(early['writes'], [])
+            result = run_case(**fixture, now=f'2026-11-13T{minute}:00Z')
+            self.assertEqual(
+                [w['route'] for w in result['writes']],
+                ['status', 'enqueue', 'status'],
+                result,
+            )
+
+    def test_stop_and_link_failed_job(self) -> None:
+        for step, retries in [('Lint', 0), ('Run tests', 1), ('Set up job', 3)]:
+            result = run_case(
+                **self.failed_candidate(step, retries),
+                now='2026-11-13T14:00:00Z',
+            )
+            self.assertEqual(
+                [w['route'] for w in result['writes']], ['comment'], result
+            )
+            receipt = result['diagnostics'][0]
+            self.assertEqual(receipt['context'], 'merge-queue-admission')
+            self.assertEqual(receipt['state'], 'pending')
+            self.assertIn('retries stopped', receipt['description'])
+            self.assertIn(
+                '/actions/runs/201/job/301',
+                result['writes'][0]['options']['body'],
+            )
+
+    def test_mixed_failures_do_not_extend_budget_or_repeat_comment(
+        self,
+    ) -> None:
+        fixture = self.failed_candidate('Checkout code', 1)
+        fixture['failedJobs'][201].append(
+            {
+                'id': 302,
+                'name': 'integration',
+                'conclusion': 'failure',
+                'steps': [{'name': 'Run tests', 'conclusion': 'failure'}],
+            }
+        )
+        result = run_case(**fixture)
+        receipt = result['diagnostics'][0]
+        (comment,) = result['writes']
+        self.assertIn('/job/302', comment['options']['body'])
+        fixture['statuses'][0].insert(0, receipt)
+        self.assertEqual(run_case(**fixture)['writes'], [])
+
+    def test_wrong_queue_candidate_cannot_grant_extra_attempt(self) -> None:
+        for change in [
+            {'head_sha': OTHER},
+            {'head_branch': f'gh-readonly-queue/master/pr-8-{BASE}'},
+        ]:
+            fixture = self.failed_candidate('Set up job', 1)
+            fixture['failedRuns'][0].update(change)
+            result = run_case(**fixture)
+            self.assertNotIn('error', result)
+            self.assertEqual(result['writes'], [])
+
+    def test_provisioning_only_overrides_lint_job_name(self) -> None:
+        for job, step in [
+            ('Ruff lint', 'Set up job'),
+            ('Ruff formatting', 'Checkout code'),
+            ('Ruff lint', 'Setup Python with uv'),
+            ('Ruff formatting', 'Setup Python with uv'),
+        ]:
+            with self.subTest(job=job, step=step):
+                fixture = self.failed_candidate(step, 1)
+                fixture['failedJobs'][201][0]['name'] = job
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+                fixture = self.failed_candidate('Check sources')
+                fixture['failedJobs'][201][0]['name'] = job
+                result = run_case(**fixture)
+                self.assertEqual(
+                    [w['route'] for w in result['writes']],
+                    ['comment'],
+                )
+
+    def test_pre_commit_provisioning_steps_can_retry(self) -> None:
+        for step in [
+            f'Run actions/checkout@{BASE}',
+            f'Run actions/setup-python@{BASE}',
+            f'Run astral-sh/setup-uv@{BASE}',
+            'Run ./.github/actions/setup-go',
+            'Set up Node.js for viewer assets',
+            'Install viewer build dependencies',
+        ]:
+            with self.subTest(step=step):
+                fixture = self.failed_candidate(step, 1)
+                fixture['failedJobs'][201][0]['name'] = 'pre-commit'
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+        fixture = self.failed_candidate('Run pre-commit on changed files')
+        fixture['failedJobs'][201][0]['name'] = 'pre-commit'
+        self.assertEqual(
+            [w['route'] for w in run_case(**fixture)['writes']], ['comment']
+        )
+
+    def test_broad_failures_pause_then_allow_one_retry(self) -> None:
+        for kind in ['runs', 'jobs']:
+            with self.subTest(kind=kind):
+                fixture = self.outage_fixture()
+                for i in range(1, 7):
+                    job = dict(
+                        fixture['failedJobs'][201][0],
+                        id=301 + i,
+                        name=f'worker-{i}',
+                    )
+                    if kind == 'runs':
+                        fixture['failedRuns'].append(
+                            dict(
+                                fixture['failedRuns'][0],
+                                id=201 + i,
+                                workflow_id=51 + i,
+                            )
+                        )
+                        fixture['failedJobs'][201 + i] = [job]
+                    else:
+                        fixture['failedJobs'][201].append(job)
+                paused = run_case(**fixture)
+                self.assertNotIn('error', paused)
+                self.assertEqual(paused['writes'], [])
+                self.assertFalse(
+                    any(
+                        'retries stopped' in row['description']
+                        for row in paused['diagnostics']
+                    )
+                )
+                fixture['recent'] = []
+                result = run_case(**fixture)
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+                if kind == 'jobs':
+                    self.assertEqual(
+                        sum(c['route'] == 'recent' for c in result['calls']), 2
+                    )
+                else:
+                    self.assertFalse(
+                        any(
+                            c['route'] == 'jobs'
+                            and c['options']['run_id'] == 207
+                            for c in result['calls']
+                        )
+                    )
+                fixture['statuses'] = self.failed_candidate('Set up job', 1)[
+                    'statuses'
+                ]
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertEqual(
+                    [w['route'] for w in result['writes']], ['comment']
+                )
+
+    def test_step_less_jobs_pause_together_and_have_unknown_budget(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture('startup_failure')
+        for jobs in fixture['failedJobs'].values():
+            jobs[0].update(name='pre-commit', steps=[])
+        self.assertEqual(run_case(**fixture)['writes'], [])
+        fixture['failedJobs'][8][0]['steps'] = [
+            {'name': 'Set up job', 'conclusion': 'failure'}
+        ]
+        result = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in result['writes']], result)
+        fixture['statuses'] = self.failed_candidate('Set up job', 1)['statuses']
+        result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+        self.assertEqual([w['route'] for w in result['writes']], ['comment'])
+
+    def outage_fixture(
+        self, conclusion: str = 'failure', retries: int = 0
+    ) -> dict:
+        fixture = self.failed_candidate('Set up job', retries)
+        fixture['failedRuns'][0]['conclusion'] = conclusion
+        job = fixture['failedJobs'][201][0]
+        job['conclusion'] = conclusion
+        job['steps'][0]['conclusion'] = conclusion
+        fixture['recent'] = []
+        for number in (8, 9):
+            fixture['recent'].append(
+                dict(
+                    fixture['failedRuns'][0],
+                    id=number,
+                    head_branch=f'gh-readonly-queue/master/pr-{number}-{BASE}',
+                    created_at='2026-11-13T12:50:00Z',
+                )
+            )
+            fixture['failedJobs'][number] = [dict(job)]
+        return fixture
+
+    def test_shared_outage_does_not_consume_retry(self) -> None:
+        for conclusion in [
+            'failure',
+            'timed_out',
+            'startup_failure',
+            'action_required',
+        ]:
+            with self.subTest(conclusion=conclusion):
+                fixture = self.outage_fixture(conclusion)
+                result = run_case(**fixture)
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+
+                fixture['recent'].pop()
+                resumed = run_case(**fixture)
+                self.assertIn(
+                    'enqueue', [w['route'] for w in resumed['writes']]
+                )
+
+    def test_deterministic_failure_stops_during_shared_outage(self) -> None:
+        fixture = self.outage_fixture()
+        for jobs in fixture['failedJobs'].values():
+            jobs[0]['steps'][0]['name'] = 'Run ruff'
+        result = run_case(**fixture)
+        self.assertEqual([w['route'] for w in result['writes']], ['comment'])
+        self.assertFalse(any(c['route'] == 'recent' for c in result['calls']))
+
+    def pause_marker(self, fixture: dict) -> dict:
+        return dict(
+            run_case(**fixture)['diagnostics'][0],
+            creator={'type': 'Bot', 'login': 'github-actions[bot]'},
+            created_at='2026-11-13T13:00:00Z',
+        )
+
+    def test_pause_requires_trusted_pending_marker_with_bounded_expiry(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        fixture['recent'].clear()
+        expiry = '2026-11-13T13:15:00.000Z'
+        description = marker['description']
+        self.assertIn(expiry, description)
+        for change in [
+            {'creator': {'type': 'Bot', 'login': 'other[bot]'}},
+            {'state': 'success'},
+            {'description': description.replace(expiry, 'invalid')},
+            {
+                'description': description.replace(
+                    expiry, '2026-11-13T13:15:01.000Z'
+                )
+            },
+        ]:
+            with self.subTest(change=change):
+                invalid = dict(marker, **change)
+                passed, consumed = fixture['statuses'][0]
+                result = run_case(
+                    **dict(fixture, statuses=[[invalid, passed, consumed]]),
+                    diagnosticStatuses=[invalid],
+                )
+                self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_new_ci_fingerprint_invalidates_pause(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        fixture['recent'].clear()
+        rerun = admitted_run(run_attempt=2)
+        passed, consumed = fixture['statuses'][0]
+        passed['target_url'] = attempts_url([rerun])
+        stamp = passed['target_url'].split('=')[-1]
+        consumed['description'] = f'Admission master; CI attempts {stamp}.'
+        fixture['statuses'][0].insert(0, marker)
+        result = run_case(
+            **fixture, runs=[[rerun]], diagnosticStatuses=[marker]
+        )
+        self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_legacy_pause_marker_is_honored(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        self.assertLessEqual(len(marker['description']), 140)
+        marker['description'] = marker['description'].replace(
+            'Possible shared CI outage, retries paused until ',
+            'Shared CI outage paused retries until ',
+        )
+        fixture['statuses'][0].insert(0, marker)
+        fixture['recent'].clear()
+        result = run_case(
+            **fixture, diagnosticStatuses=[marker], now='2026-11-13T13:14:59Z'
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+
+    def test_pause_skips_candidate_and_peer_reads_until_expiry(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        self.assertTrue(
+            marker['description'].startswith(
+                'Possible shared CI outage, retries paused until 2026-11-13T13:15:00.000Z'
+            )
+        )
+        fixture['statuses'][0].insert(0, marker)
+        fixture['diagnosticStatuses'] = [marker]
+        fixture['recent'].clear()
+        waiting = run_case(**fixture, now='2026-11-13T13:14:59Z')
+        self.assertNotIn('error', waiting)
+        self.assertEqual(waiting['writes'], [])
+        self.assertEqual(waiting['diagnostics'], [])
+        self.assertFalse(
+            any(
+                c['route'] in ('jobs', 'recent')
+                or c['options'].get('head_sha') == CANDIDATE
+                for c in waiting['calls']
+            )
+        )
+        resumed = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertIn('enqueue', [w['route'] for w in resumed['writes']])
+        event = fixture['removals'][0]['repository']['pullRequest'][
+            'timelineItems'
+        ]['nodes'][0]
+        event['id'] = 'another-removal'
+        fresh = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in fresh['writes']])
+
+    def test_outage_at_retry_limit_defers_stop_without_extra_retry(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture(retries=3)
+        paused = run_case(**fixture)
+        self.assertEqual(paused['writes'], [])
+        self.assertIn('paused', paused['diagnostics'][0]['description'])
+        fixture['recent'].clear()
+        stopped = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertEqual([w['route'] for w in stopped['writes']], ['comment'])
+        self.assertIn('exhausted', stopped['writes'][0]['options']['body'])
+
+    def test_distinct_steps_do_not_combine_into_one_outage(self) -> None:
+        fixture = self.outage_fixture()
+        first, second = (
+            {'name': name, 'conclusion': 'failure'}
+            for name in ['Run tests', 'Collect test results']
+        )
+        fixture['failedJobs'][201][0]['steps'] = [first, second]
+        fixture['failedJobs'][8][0]['steps'] = [first]
+        fixture['failedJobs'][9][0]['steps'] = [second]
+        result = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in result['writes']], result)
+        fixture['failedJobs'][8][0]['steps'].append(second)
+        self.assertEqual(run_case(**fixture)['writes'], [])
+
+    def test_shared_outage_only_probes_six_failed_peers(self) -> None:
+        fixture = self.outage_fixture()
+        fixture['recent'] = [
+            dict(
+                fixture['recent'][0],
+                id=n,
+                head_branch=f'gh-readonly-queue/master/pr-{n}-{BASE}',
+                conclusion='success' if n == 10 else 'failure',
+            )
+            for n in range(10, 18)
+        ]
+        for n in range(11, 18):
+            fixture['failedJobs'][n] = []
+        result = run_case(**fixture)
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertTrue(
+            self.pause_marker(fixture)['description'].startswith(
+                'Possible shared CI outage'
+            )
+        )
+        peers = [
+            call['options']['run_id']
+            for call in result['calls']
+            if call['route'] == 'jobs' and call['options']['run_id'] != 201
+        ]
+        self.assertEqual(peers, list(range(11, 17)))
+
     def test_retry_waits_fifteen_minutes_after_removal(self) -> None:
         result = run_case(**self.fixture(now='2026-11-13T12:44:59Z'))
         self.assertEqual(result['writes'], [], result)
@@ -2377,6 +3121,83 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
                     [write['route'] for write in result['writes']],
                     ['status', 'dequeue'] if queued else [],
                 )
+
+    def test_review_decision_defers_new_admission_before_ci(self):
+        for branch in ('main', 'release-2.18'):
+            requested = {
+                'id': 'PR_7',
+                'headRefOid': HEAD,
+                'baseRefName': branch,
+                'reviewDecision': 'CHANGES_REQUESTED',
+            }
+            with self.subTest(branch=branch):
+                result = run_case(branch=branch, reviewSnapshots=[requested])
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+                self.assertFalse(
+                    {'statuses', 'runs', 'conversations', 'dependency-check'}
+                    & {call['route'] for call in result['calls']}
+                )
+                self.assertIn(
+                    'changes requested',
+                    result['diagnostics'][-1]['description'].lower(),
+                )
+
+    def test_stale_or_unknown_review_decision_uses_normal_admission(self):
+        requested = {
+            'id': 'PR_7',
+            'headRefOid': HEAD,
+            'baseRefName': 'master',
+            'reviewDecision': 'CHANGES_REQUESTED',
+        }
+        for change in (
+            {'headRefOid': OTHER},
+            {'id': 'PR_8'},
+            {'baseRefName': 'release-2.18'},
+            {'reviewDecision': None},
+            {'reviewDecision': 'REVIEW_REQUIRED'},
+            {'reviewDecision': 'APPROVED'},
+        ):
+            with self.subTest(change=change):
+                result = run_case(reviewSnapshots=[{**requested, **change}])
+                self.assertNotIn('error', result)
+                self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_review_changed_during_admission_preserves_retry_budget(self):
+        initial = {
+            'id': 'PR_7',
+            'headRefOid': HEAD,
+            'baseRefName': 'master',
+            'reviewDecision': 'APPROVED',
+        }
+        result = run_case(
+            reviewSnapshots=[
+                initial,
+                {**initial, 'reviewDecision': 'CHANGES_REQUESTED'},
+            ]
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertIn(
+            'changes requested',
+            result['diagnostics'][-1]['description'].lower(),
+        )
+
+    def test_changes_requested_does_not_remove_an_existing_member(self):
+        result = run_case(
+            queues=[queue([entry()])],
+            reviewSnapshots=[
+                {
+                    'id': 'PR_7',
+                    'headRefOid': HEAD,
+                    'baseRefName': 'master',
+                    'reviewDecision': 'CHANGES_REQUESTED',
+                }
+            ],
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(result['diagnostics'][-1]['state'], 'success')
 
     def test_unresolved_conversations_explain_blocker_without_enqueue(self):
         result = run_case(
@@ -2657,6 +3478,155 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
         self.assertFalse(
             any(write['route'] == 'dequeue' for write in result['writes'])
         )
+
+    def test_workflow_permission_refusal_backs_off_with_saturated_diagnostics(
+        self,
+    ):
+        refusal = {
+            'type': 'UNPROCESSABLE',
+            'path': ['enqueuePullRequest'],
+            'message': 'Pull request refusing to allow a GitHub App to create or update '
+            'workflow `.github/workflows/ci.yml` without `workflows` permission',
+        }
+        rejected = run_case(enqueueError=[refusal], diagnosticWriteError=True)
+        self.assertNotIn('error', rejected, rejected)
+        self.assertEqual(
+            [w['route'] for w in rejected['writes']], ['enqueue', 'status']
+        )
+        receipt = rejected['writes'][1]['options']
+        self.assertEqual(receipt['context'], 'queue-admission-workflow-blocker')
+        marker = {
+            'context': receipt['context'],
+            'description': receipt['description'],
+            'targetUrl': receipt['target_url'],
+            'state': receipt['state'].upper(),
+            'createdAt': '2026-11-13T12:01:00Z',
+            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+        }
+        for now, override, base, oid, gate, expected in [
+            ('13:00:59', {}, BASE, HEAD, 'SUCCESS', False),
+            ('13:01:00', {}, BASE, HEAD, 'SUCCESS', True),
+            ('12:11:00', {}, OTHER, HEAD, 'SUCCESS', True),
+            ('12:11:00', {}, BASE, OTHER, 'SUCCESS', True),
+            ('12:11:00', {}, BASE, HEAD, 'FAILURE', True),
+            (
+                '12:11:00',
+                {'creator': {'__typename': 'User', 'login': 'other'}},
+                BASE,
+                HEAD,
+                'SUCCESS',
+                True,
+            ),
+        ]:
+            with self.subTest(
+                now=now, override=override, base=base, oid=oid, gate=gate
+            ):
+                review = {
+                    'id': 'PR_7',
+                    'baseRefName': 'master',
+                    'headRefOid': HEAD,
+                    'commits': {
+                        'nodes': [
+                            {
+                                'commit': {
+                                    'oid': oid,
+                                    'status': {
+                                        'blocker': {**marker, **override},
+                                        'gate': {'state': gate},
+                                    },
+                                }
+                            }
+                        ]
+                    },
+                }
+                later = run_case(
+                    reviewSnapshots=[review],
+                    queues=[queue(base=base)],
+                    diagnosticStatuses=[
+                        {
+                            'context': 'merge-queue-admission',
+                            'state': 'success',
+                            'description': 'Queued; awaiting merge-group checks.',
+                        }
+                    ],
+                    now='2026-11-13T' + now + 'Z',
+                )
+                self.assertNotIn('error', later, later)
+                self.assertEqual(
+                    any(w['route'] == 'enqueue' for w in later['writes']),
+                    expected,
+                )
+                if not expected:
+                    self.assertFalse(
+                        any(
+                            c['route'] in ('statuses', 'runs')
+                            for c in later['calls']
+                        )
+                    )
+                    self.assertEqual(
+                        [d['state'] for d in later['diagnostics']], ['pending']
+                    )
+                    pending = later['diagnostics'][0]
+                    self.assertIn(
+                        'workflows permission', pending['description']
+                    )
+                    commit = review['commits']['nodes'][0]['commit']
+                    commit.update(__typename='Commit')
+                    commit['status']['context'] = {
+                        'context': pending['context'],
+                        'state': 'PENDING',
+                        'description': pending['description'],
+                        'targetUrl': pending['target_url'],
+                    }
+                    repeat = run_case(
+                        reviewSnapshots=[review],
+                        queues=[queue(base=base)],
+                        now='2026-11-13T' + now + 'Z',
+                    )
+                    self.assertNotIn('error', repeat)
+                    self.assertEqual(repeat['writes'], [])
+                    self.assertEqual(repeat['diagnostics'], [])
+                    self.assertNotIn(
+                        'diagnostic-read', [c['route'] for c in repeat['calls']]
+                    )
+
+    def test_optional_receipt_write_failure_still_reports_permission_blocker(
+        self,
+    ):
+        result = run_case(
+            enqueueError=[
+                {
+                    'type': 'FORBIDDEN',
+                    'path': ['enqueuePullRequest'],
+                    'message': 'Pull request refusing to allow a GitHub App to create or update '
+                    'workflow `.github/workflows/ci.yml` without `workflows` permission',
+                }
+            ],
+            statusWriteError=True,
+        )
+        self.assertNotIn('error', result, result)
+        self.assertIn(
+            'workflows permission', result['diagnostics'][-1]['description']
+        )
+
+    def test_partial_queue_snapshot_retries_only_optional_review_fields(self):
+        for partial in [False, True]:
+            for field, expected in [('review', True), ('mergeQueue', False)]:
+                with self.subTest(partial=partial, field=field):
+                    result = run_case(
+                        graphqlPartial=partial,
+                        queueGraphQLErrors=[
+                            {
+                                'path': ['repository', field],
+                                'message': 'unavailable',
+                            },
+                        ],
+                    )
+                    self.assertEqual('error' not in result, expected, result)
+                    self.assertEqual(
+                        any(w['route'] == 'enqueue' for w in result['writes']),
+                        expected,
+                    )
 
     def test_unknown_enqueue_failure_is_not_hidden(self):
         result = run_case(enqueueError=True)

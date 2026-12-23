@@ -15,7 +15,7 @@
 
 import inspect
 import uuid
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from kfp import dsl
 from kfp.compiler import pipeline_spec_builder as builder
@@ -29,6 +29,30 @@ from kfp.dsl import (
     tasks_group,
 )
 from kfp.pipeline_spec import pipeline_spec_pb2
+
+
+def _refers_to_workspace(value: Any) -> bool:
+    """Reports whether a task input value refers to the workspace.
+
+    Args:
+        value: A task input value. Lists and dicts, such as static
+            collections, refer to the workspace when any of their values do.
+
+    Returns:
+        True if a string in value contains the workspace path placeholder
+        or a path under the workspace mount path, False otherwise.
+    """
+    if isinstance(value, str):
+        return (
+            dsl.WORKSPACE_PATH_PLACEHOLDER in value
+            or dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
+            is not None
+        )
+    if isinstance(value, (list, tuple)):
+        return any(_refers_to_workspace(item) for item in value)
+    if isinstance(value, dict):
+        return any(_refers_to_workspace(item) for item in value.values())
+    return False
 
 
 class GraphComponent(base_component.BaseComponent):
@@ -96,6 +120,21 @@ class GraphComponent(base_component.BaseComponent):
         self.component_spec.implementation.graph = pipeline_spec
         self.component_spec.platform_spec = platform_spec
 
+    def _is_nullable_pipeline_input(self, value: Any) -> bool:
+        """Returns whether value is an input of this pipeline that is null when
+        the caller doesn't set it."""
+        if (
+            not isinstance(value, pipeline_channel.PipelineParameterChannel)
+            or value.task_name is not None
+        ):
+            return False
+        input_spec = (self.component_spec.inputs or {}).get(value.name)
+        return (
+            input_spec is not None
+            and input_spec.optional
+            and input_spec.default is None
+        )
+
     def _detect_workspace_usage_in_tasks(
         self, tasks: List[pipeline_task.PipelineTask]
     ) -> bool:
@@ -111,14 +150,19 @@ class GraphComponent(base_component.BaseComponent):
         for task in tasks:
             if hasattr(task, 'inputs') and task.inputs:
                 for input_value in task.inputs.values():
-                    if isinstance(input_value, str):
-                        if (
-                            dsl.WORKSPACE_PATH_PLACEHOLDER in input_value
-                            or input_value.startswith(
-                                dsl.constants.WORKSPACE_MOUNT_PATH
-                            )
-                        ):
-                            return True
+                    if _refers_to_workspace(input_value):
+                        return True
+
+            # An input that the task doesn't set, or binds to an unset
+            # optional pipeline input, takes its default value.
+            for input_name, input_spec in (
+                task.component_spec.inputs or {}
+            ).items():
+                if (
+                    input_name not in task.inputs
+                    or self._is_nullable_pipeline_input(task.inputs[input_name])
+                ) and _refers_to_workspace(input_spec.default):
+                    return True
 
         return False
 

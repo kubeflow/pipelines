@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/run_model"
 )
 
@@ -51,32 +52,32 @@ type RunServiceDeleteRunOK struct {
 	Payload any
 }
 
-// IsSuccess returns true when this run service delete run o k response has a 2xx status code
+// IsSuccess returns true when this run service delete run OK response has a 2xx status code
 func (o *RunServiceDeleteRunOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this run service delete run o k response has a 3xx status code
+// IsRedirect returns true when this run service delete run OK response has a 3xx status code
 func (o *RunServiceDeleteRunOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this run service delete run o k response has a 4xx status code
+// IsClientError returns true when this run service delete run OK response has a 4xx status code
 func (o *RunServiceDeleteRunOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this run service delete run o k response has a 5xx status code
+// IsServerError returns true when this run service delete run OK response has a 5xx status code
 func (o *RunServiceDeleteRunOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this run service delete run o k response a status code equal to that given
+// IsCode returns true when this run service delete run OK response a status code equal to that given
 func (o *RunServiceDeleteRunOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the run service delete run o k response
+// Code gets the status code for the run service delete run OK response
 func (o *RunServiceDeleteRunOK) Code() int {
 	return 200
 }

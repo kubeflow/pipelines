@@ -95,9 +95,11 @@ def unresolved(report: dict) -> list[dict]:
     ]
 
 
-def _fixed_versions(vulnerability, name, ecosystem):
+def _fixed_versions(vulnerability, name, ecosystem, *, comparison_only):
     affected = _list(vulnerability.get('affected'), 'affected packages')
-    matched = False
+    scanned_channel = _ecosystem(ecosystem)
+    matched = []
+    other_alpine_releases = []
     fixed = set()
     support_channels = {}
     for entry in affected:
@@ -109,7 +111,6 @@ def _fixed_versions(vulnerability, name, ecosystem):
         )
         if _name(affected_name, ecosystem) != _name(name, ecosystem):
             continue
-        scanned_channel = _ecosystem(ecosystem)
         affected_channel = _ecosystem(affected_ecosystem)
         same_channel = affected_channel == scanned_channel
         # OSV indexes Pro advisories under the standard release as well:
@@ -120,9 +121,22 @@ def _fixed_versions(vulnerability, name, ecosystem):
         ) and affected_channel == scanned_channel.replace(
             'Ubuntu:', 'Ubuntu:Pro:', 1
         )
-        if not same_channel and not pro_channel:
-            continue
-        matched = True
+        # OSV can return an Alpine advisory with ranges only for another
+        # release of the same package. Validate and retain the advisory,
+        # but only the scanned release can supply a fix.
+        alpine_release = (
+            comparison_only
+            and vulnerability.get('id', '').startswith('ALPINE-')
+            and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', scanned_channel)
+            and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', affected_channel)
+        )
+        if same_channel or pro_channel:
+            matched.append((entry, affected_channel))
+        elif alpine_release:
+            other_alpine_releases.append((entry, affected_channel))
+
+    # Only validate fallback ranges when the scanned release is missing.
+    for entry, affected_channel in matched or other_alpine_releases:
         entry_fixes = set()
         versions = _list(entry.get('versions', []), 'affected versions')
         for version in versions:
@@ -159,13 +173,16 @@ def _fixed_versions(vulnerability, name, ecosystem):
                     entry_fixes.add(value)
             if not introduced:
                 raise ValueError('OSV range is missing its introduction event')
-        if same_channel:
+        if affected_channel == scanned_channel:
             fixed.update(entry_fixes)
-        else:
+        elif matched:
             support_channels.setdefault(affected_channel, set()).update(
                 entry_fixes
             )
     if not matched:
+        if other_alpine_releases:
+            # Unknown fixability is distinct from a validated empty fix list.
+            return None, []
         raise ValueError(
             'OSV advisory does not identify the scanned package and ecosystem'
         )
@@ -179,7 +196,9 @@ def _fixed_versions(vulnerability, name, ecosystem):
     ]
 
 
-def findings(report: dict, *, allow_unresolved=False) -> list[dict]:
+def findings(
+    report: dict, *, allow_unresolved=False, comparison_only: bool = False
+) -> list[dict]:
     """Preserve all advisories; fixes belong only to the scanned package."""
     findings = []
     for path, ecosystem, name, version, item in _packages(
@@ -194,7 +213,7 @@ def findings(report: dict, *, allow_unresolved=False) -> list[dict]:
             for alias in aliases:
                 _text(alias, 'alias')
             fixes, support_channels = _fixed_versions(
-                vulnerability, name, ecosystem
+                vulnerability, name, ecosystem, comparison_only=comparison_only
             )
             findings.append(
                 {
@@ -204,7 +223,12 @@ def findings(report: dict, *, allow_unresolved=False) -> list[dict]:
                     'package': name,
                     'installed_version': version,
                     'fixed_versions': fixes,
-                    'fixable': bool(fixes),
+                    'fixable': bool(fixes) if fixes is not None else None,
+                    **(
+                        {'missing_alpine_release': ecosystem}
+                        if fixes is None
+                        else {}
+                    ),
                     **(
                         {
                             'support_channel_evidence': support_channels,
@@ -216,3 +240,31 @@ def findings(report: dict, *, allow_unresolved=False) -> list[dict]:
                 }
             )
     return findings
+
+
+def image_updates(report: dict) -> list[dict]:
+    """Group advisory fixes by installed package, preserving OS binary
+    names."""
+    updates = []
+    for path, ecosystem, name, version, item in _packages(report):
+        advisories = {}
+        for advisory in item.get('vulnerabilities', []):
+            versions, _ = _fixed_versions(
+                advisory, name, ecosystem, comparison_only=False
+            )
+            advisories.setdefault(advisory['id'], set()).update(versions)
+        if advisories:
+            updates.append(
+                {
+                    'target': path,
+                    'ecosystem': ecosystem,
+                    'package': name,
+                    'installed_version': version,
+                    'binary': item['package'].get('os_package_name'),
+                    'fixed_versions_by_advisory': {
+                        key: sorted(value)
+                        for key, value in sorted(advisories.items())
+                    },
+                }
+            )
+    return updates

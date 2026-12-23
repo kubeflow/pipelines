@@ -89,9 +89,19 @@ and empty-schema tests cannot establish online upgrade behavior.
    Require them to finish before releasing the migration. For example, while
    the first run backfill batch holds locks, create a run with its normal
    resource references and report status on a legacy run outside that batch.
-   For a startup change, also verify that the new pod becomes Ready and the
-   old replica can serve those operations during the upgrade. Record the
-   deadline, latency, errors, row counts and preserved values.
+   For a startup change that supports a rolling upgrade, verify that the new
+   API server Pod becomes Ready and an old API server replica can serve those
+   operations during the upgrade.
+
+   For the [MLMD cutover](../../proposals/12147-mlmd-removal/database-migration-design.md#maintenance-mode),
+   stop the old API server before migration and keep the KFP API Service
+   offline until migration and validation succeed or rollback is complete.
+   In startup-only mode, the new API server Pod runs the migration while
+   unready. Verify database availability during the cutover using independent
+   MySQL connections, as specified in the
+   [production cutover criteria](../../proposals/12147-mlmd-removal/database-migration-design.md#production-cutover-qualification).
+
+   Record the deadline, latency, errors, row counts and preserved values.
 4. Exercise long-running transactions/metadata-lock contention, timeouts,
    cancellation, interrupted builds, repeated startup and competing replicas.
    Verify bounded failure, cleanup and recovery, including invalid indexes.
