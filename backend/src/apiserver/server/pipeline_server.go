@@ -355,7 +355,7 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 	// the standard filter/list options which map keys to DB columns.
 	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to list pipelines due to invalid tag filter in filter spec")
+		return nil, util.Wrapf(err, "Failed to list pipelines due to invalid filter")
 	}
 
 	// Validate list options with the cleaned filter (tag predicates removed)
@@ -400,7 +400,7 @@ func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cle
 		// the current request, so check that its predicates plus the requested
 		// tags stay within filter.MaxPredicates.
 		if opts.Filter.PredicateCount()+len(requested) > filter.MaxPredicates {
-			return nil, util.NewInvalidInputError("filter must have at most %d predicates", filter.MaxPredicates)
+			return nil, filter.NewPredicateLimitError()
 		}
 		opts.TagFilters = requested
 		return requested, nil
@@ -450,7 +450,7 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 	}
 	// Check the predicate limit before removing tag predicates below, since they never reach filter.New.
 	if len(f.GetPredicates()) > filter.MaxPredicates {
-		return "", nil, util.NewInvalidInputError("filter must have at most %d predicates", filter.MaxPredicates)
+		return "", nil, filter.NewPredicateLimitError()
 	}
 
 	var remainingPredicates []*apiv2.Predicate
@@ -770,7 +770,7 @@ func (s *PipelineServer) ListPipelineVersions(ctx context.Context, request *apiv
 	// the standard filter/list options which map keys to DB columns.
 	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to list pipeline versions due to invalid tag filter in filter spec")
+		return nil, util.Wrapf(err, "Failed to list pipeline versions due to invalid filter")
 	}
 
 	// Validate query parameters with the cleaned filter (tag predicates removed)

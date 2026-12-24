@@ -1343,6 +1343,30 @@ func TestNewOptionsFromToken_FilterExceedsLimits(t *testing.T) {
 	assert.Contains(t, err.Error(), "predicates")
 }
 
+// A page token with one predicate but more than filter.MaxInValues list values
+// passes the predicate check, so only CheckLimits can reject it.
+func TestNewOptionsFromToken_ListValuesExceedLimit(t *testing.T) {
+	vals := make([]string, filter.MaxInValues+1)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("v%d", i)
+	}
+	for _, op := range []string{"IN", "EQ"} {
+		t.Run(op, func(t *testing.T) {
+			f, err := json.Marshal(map[string]interface{}{
+				op: map[string]interface{}{"pipelines.Name": []interface{}{vals}},
+			})
+			require.NoError(t, err)
+			raw := fmt.Sprintf(`{"KeyFieldName":"ID","SortByFieldName":"Name","Filter":%s}`, f)
+			token := base64.StdEncoding.EncodeToString([]byte(raw))
+
+			got, err := NewOptionsFromToken(token, 10)
+			require.Error(t, err, "page token with %d %s values was accepted: %+v", len(vals), op, got)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "values")
+		})
+	}
+}
+
 // Tag filters live outside Filter in a page token, so they must count toward MaxPredicates,
 // including when Filter is nil.
 func TestNewOptionsFromToken_TagFiltersExceedLimit(t *testing.T) {

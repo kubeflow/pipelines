@@ -40,6 +40,12 @@ const (
 	MaxInValues = 1000
 )
 
+// NewPredicateLimitError returns the InvalidArgument error for a filter with
+// more than MaxPredicates predicates, tag predicates included.
+func NewPredicateLimitError() error {
+	return util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+}
+
 // CheckLimits rejects filters that exceed MaxPredicates or MaxInValues. Call it
 // on every filter before building SQL, including filters from page tokens.
 func (f *Filter) CheckLimits() error {
@@ -47,7 +53,7 @@ func (f *Filter) CheckLimits() error {
 		return nil
 	}
 	if f.PredicateCount() > MaxPredicates {
-		return util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+		return NewPredicateLimitError()
 	}
 	if f.listValueCount() > MaxInValues {
 		return util.NewInvalidInputError("filter lists must have at most %d values in total", MaxInValues)
@@ -276,7 +282,7 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 	}
 
 	if len(predicates) > MaxPredicates {
-		return nil, util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+		return nil, NewPredicateLimitError()
 	}
 	if err := f.parsePredicates(predicates); err != nil {
 		return nil, err
@@ -668,7 +674,7 @@ func (f *Filter) parsePredicates(preds []*Predicate) error {
 
 func toPredicates(filterProto *apiv2.Filter) ([]*Predicate, error) {
 	if len(filterProto.GetPredicates()) > MaxPredicates {
-		return nil, util.NewInvalidInputError("filter must have at most %d predicates", MaxPredicates)
+		return nil, NewPredicateLimitError()
 	}
 	predicates := make([]*Predicate, 0)
 	for _, p := range filterProto.GetPredicates() {

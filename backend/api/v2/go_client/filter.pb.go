@@ -57,7 +57,8 @@ const (
 	// Less than or equals operation
 	Predicate_LESS_THAN_EQUALS Predicate_Operation = 7
 	// Checks if the value is a member of a given array, which should be one of
-	// |int_values|, |long_values| or |string_values|.
+	// |int_values|, |long_values| or |string_values|. All lists in a filter
+	// can have at most 1000 values in total.
 	Predicate_IN Predicate_Operation = 8
 	// Checks if the value contains |string_value| as a substring match. Only
 	// applies to |string_value|.
@@ -159,9 +160,14 @@ func (Predicate_Operation) EnumDescriptor() ([]byte, []int) {
 //	    }
 //	  }
 //	}
+//
+// Limits: a filter can have at most 100 predicates, counting tag predicates,
+// and at most 1000 list values in total across all predicates. Requests and
+// page tokens over either limit fail with InvalidArgument.
 type Filter struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// All predicates are AND-ed when this filter is applied.
+	// All predicates are AND-ed when this filter is applied. At most 100
+	// predicates are allowed.
 	Predicates    []*Predicate `protobuf:"bytes,1,rep,name=predicates,proto3" json:"predicates,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -367,17 +373,20 @@ type Predicate_TimestampValue struct {
 }
 
 type Predicate_IntValues_ struct {
-	// Array values below are only meant to be used by the IN operator.
+	// Array values below are only meant to be used by the IN operator. All
+	// lists in a filter can have at most 1000 values in total.
 	IntValues *Predicate_IntValues `protobuf:"bytes,7,opt,name=int_values,json=intValues,proto3,oneof"`
 }
 
 type Predicate_LongValues_ struct {
-	// List of long integers.
+	// List of long integers. Each value in the list counts toward the
+	// 1000-value total.
 	LongValues *Predicate_LongValues `protobuf:"bytes,8,opt,name=long_values,json=longValues,proto3,oneof"`
 }
 
 type Predicate_StringValues_ struct {
-	// List of strings.
+	// List of strings. Each value in the list counts toward the 1000-value
+	// total.
 	StringValues *Predicate_StringValues `protobuf:"bytes,9,opt,name=string_values,json=stringValues,proto3,oneof"`
 }
 
