@@ -64,6 +64,7 @@ class ToolImageArchitectureTest(unittest.TestCase):
         for arch, protoc_arch in (
             ('amd64', 'x86_64'),
             ('arm64', 'aarch_64'),
+            ('ppc64le', 'ppcle_64'),
         ):
             downloads = (
                 (
