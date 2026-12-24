@@ -127,7 +127,10 @@ class DockerTaskHandler(task_handler_interface.ITaskHandler):
 
 
 def add_latest_tag_if_not_present(image: str) -> str:
-    if ':' not in image:
+    """Appends ``:latest`` when ``image`` has neither a tag nor a digest."""
+    # Only the segment after the final '/' can contain a tag colon; earlier
+    # colons belong to registry host:port prefixes.
+    if '@' not in image and ':' not in image.rsplit('/', 1)[-1]:
         image = f'{image}:latest'
     return image
 

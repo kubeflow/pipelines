@@ -83,6 +83,30 @@ class TestRunDockerContainer(DockerMockTestCase):
             auto_remove=True,
         )
 
+    def test_registry_with_port_matches_local_latest_image(self):
+        mock_image = mock.Mock()
+        mock_image.tags = ['localhost:5000/my-image:latest']
+        mock_image.attrs = {'RepoDigests': []}
+        self.mocked_docker_client.images.list.return_value = [mock_image]
+
+        docker_task_handler.run_docker_container(
+            client=docker.from_env(),
+            image='localhost:5000/my-image',
+            command=['echo', 'foo'],
+            volumes={},
+        )
+
+        self.mocked_docker_client.images.pull.assert_not_called()
+        self.mocked_docker_client.containers.run.assert_called_once_with(
+            image='localhost:5000/my-image:latest',
+            command=['echo', 'foo'],
+            detach=True,
+            stdout=True,
+            stderr=True,
+            volumes={},
+            auto_remove=True,
+        )
+
 
 class TestDockerTaskHandler(DockerMockTestCase):
     def test_get_volumes_to_mount(self):
@@ -327,12 +351,47 @@ class TestAddLatestTagIfNotPresent(unittest.TestCase):
         expected = 'alpine:latest'
         self.assertEqual(actual, expected)
 
-    def test_no_tag(self):
+    def test_custom_tag(self):
         actual = docker_task_handler.add_latest_tag_if_not_present(
             image='alpine:3.19.0'
         )
         expected = 'alpine:3.19.0'
         self.assertEqual(actual, expected)
+
+    def test_registry_with_port_and_no_tag(self):
+        for image, expected in [
+            ('localhost:5000/my-image', 'localhost:5000/my-image:latest'),
+            (
+                'registry.example.com:5000/team/my-image',
+                'registry.example.com:5000/team/my-image:latest',
+            ),
+        ]:
+            with self.subTest(image=image):
+                self.assertEqual(
+                    docker_task_handler.add_latest_tag_if_not_present(
+                        image=image
+                    ),
+                    expected,
+                )
+
+    def test_registry_with_port_and_tag(self):
+        actual = docker_task_handler.add_latest_tag_if_not_present(
+            image='localhost:5000/my-image:v1'
+        )
+        self.assertEqual(actual, 'localhost:5000/my-image:v1')
+
+    def test_digest_reference_unchanged(self):
+        for image in [
+            'alpine@sha256:abc123',
+            'localhost:5000/my-image@sha256:abc123',
+        ]:
+            with self.subTest(image=image):
+                self.assertEqual(
+                    docker_task_handler.add_latest_tag_if_not_present(
+                        image=image
+                    ),
+                    image,
+                )
 
 
 class TestE2E(
