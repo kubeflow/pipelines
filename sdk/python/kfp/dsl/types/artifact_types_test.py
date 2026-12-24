@@ -170,5 +170,84 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
         self.assertEqual(actual, expected)
 
 
+class TestSlicedClassificationMetrics(unittest.TestCase):
+    def setUp(self):
+        self.metrics = dsl.SlicedClassificationMetrics()
+
+    def slices(self):
+        return {
+            item['slice']: item['sliceClassificationMetrics']
+            for item in self.metrics.metadata['evaluationSlices']
+        }
+
+    def assert_matrix(self, categories, rows):
+        self.assertEqual(
+            self.slices()['a']['confusionMatrix'],
+            {
+                'annotationSpecs': [{'displayName': c} for c in categories],
+                'rows': [{'row': r} for r in rows],
+            },
+        )
+
+    def test_log_roc_reading(self):
+        self.metrics.log_roc_reading('a', threshold=0.5, tpr=0.9, fpr=0.1)
+
+        self.assertEqual(
+            self.slices()['a']['confidenceMetrics'],
+            [
+                {
+                    'confidenceThreshold': 0.5,
+                    'recall': 0.9,
+                    'falsePositiveRate': 0.1,
+                }
+            ],
+        )
+
+    def test_load_roc_readings(self):
+        self.metrics.load_roc_readings('a', [[0.5, 0.9, 0.1], [0.8, 0.6, 0.0]])
+
+        self.assertEqual(
+            self.slices()['a']['confidenceMetrics'],
+            [
+                {
+                    'confidenceThreshold': 0.5,
+                    'recall': 0.9,
+                    'falsePositiveRate': 0.1,
+                },
+                {
+                    'confidenceThreshold': 0.8,
+                    'recall': 0.6,
+                    'falsePositiveRate': 0.0,
+                },
+            ],
+        )
+
+    def test_set_confusion_matrix_categories(self):
+        self.metrics.set_confusion_matrix_categories('a', ['x', 'y'])
+
+        self.assert_matrix(['x', 'y'], [[0, 0], [0, 0]])
+
+    def test_log_confusion_matrix_row_and_cell(self):
+        self.metrics.set_confusion_matrix_categories('a', ['x', 'y'])
+        self.metrics.log_confusion_matrix_row('a', 'x', [1, 2])
+        self.metrics.log_confusion_matrix_cell('a', 'y', 'x', 3)
+
+        self.assert_matrix(['x', 'y'], [[1, 2], [3, 0]])
+
+    def test_load_confusion_matrix(self):
+        self.metrics.load_confusion_matrix('a', ['x', 'y'], [[1, 2], [3, 4]])
+
+        self.assert_matrix(['x', 'y'], [[1, 2], [3, 4]])
+
+    def test_slices_are_independent_and_other_metadata_is_kept(self):
+        self.metrics.metadata['note'] = 'keep'
+        self.metrics.log_roc_reading('a', threshold=0.5, tpr=0.9, fpr=0.1)
+        self.metrics.log_roc_reading('b', threshold=0.5, tpr=0.8, fpr=0.2)
+
+        self.assertEqual(list(self.slices()), ['a', 'b'])
+        self.assertEqual(len(self.slices()['a']['confidenceMetrics']), 1)
+        self.assertEqual(self.metrics.metadata['note'], 'keep')
+
+
 if __name__ == '__main__':
     unittest.main()

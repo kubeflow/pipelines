@@ -428,6 +428,15 @@ class SlicedClassificationMetrics(Artifact):
 
     schema_title = 'system.SlicedClassificationMetrics'
 
+    def __init__(
+        self,
+        name: Optional[str] = None,
+        uri: Optional[str] = None,
+        metadata: Optional[Dict] = None,
+    ) -> None:
+        super().__init__(name=name, uri=uri, metadata=metadata)
+        self._sliced_metrics: Dict[str, ClassificationMetrics] = {}
+
     def _upsert_classification_metrics_for_slice(self, slice: str) -> None:
         """Upserts the classification metrics instance for a slice."""
         if slice not in self._sliced_metrics:
@@ -435,7 +444,7 @@ class SlicedClassificationMetrics(Artifact):
 
     def _update_metadata(self, slice: str) -> None:
         """Updates metadata to adhere to the metrics schema."""
-        self.metadata = {'evaluationSlices': []}
+        self.metadata['evaluationSlices'] = []
         for slice in self._sliced_metrics.keys():
             slice_metrics = {
                 'slice': slice,
@@ -458,7 +467,9 @@ class SlicedClassificationMetrics(Artifact):
         """
 
         self._upsert_classification_metrics_for_slice(slice)
-        self._sliced_metrics[slice].log_roc_reading(threshold, tpr, fpr)
+        self._sliced_metrics[slice].log_roc_data_point(
+            fpr=fpr, tpr=tpr, threshold=threshold
+        )
         self._update_metadata(slice)
 
     def load_roc_readings(
@@ -471,7 +482,10 @@ class SlicedClassificationMetrics(Artifact):
           readings: A 2-dimensional list providing ROC curve data points. The expected order of the data points is: threshold, true positive rate, false positive rate.
         """
         self._upsert_classification_metrics_for_slice(slice)
-        self._sliced_metrics[slice].load_roc_readings(readings)
+        for threshold, tpr, fpr in readings:
+            self._sliced_metrics[slice].log_roc_data_point(
+                fpr=fpr, tpr=tpr, threshold=threshold
+            )
         self._update_metadata(slice)
 
     def set_confusion_matrix_categories(
@@ -538,9 +552,7 @@ class SlicedClassificationMetrics(Artifact):
           matrix: Complete confusion matrix.
         """
         self._upsert_classification_metrics_for_slice(slice)
-        self._sliced_metrics[slice].log_confusion_matrix_cell(
-            categories, matrix
-        )
+        self._sliced_metrics[slice].log_confusion_matrix(categories, matrix)
         self._update_metadata(slice)
 
 

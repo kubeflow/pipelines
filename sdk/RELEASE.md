@@ -122,6 +122,10 @@
 
 ## Bug fixes and other changes
 
+* All `SlicedClassificationMetrics` logging methods now record metrics under
+  their slice in `metadata['evaluationSlices']`. They previously raised an
+  `AttributeError` when the component ran.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
