@@ -119,6 +119,25 @@ def my_pipeline() -> str:
 You should provide task outputs to the `dsl.OneOf` using `.output` or `.outputs[<key>]`, just as you would pass an output to a downstream task. 
 The outputs provided to `dsl.OneOf` must be of the same type and cannot be other instances of `dsl.OneOf` or [`dsl.Collected`][dsl-collected].
 
+### Limits on condition and selector expressions
+
+KFP evaluates conditions, and the selectors that read fields of loop items, as [CEL](https://cel.dev) expressions before the task runs. Each expression is limited to:
+
+- **10,000 characters.**
+- **An evaluation cost of 1,000,000.** CEL cost counts operations such as comparisons, field accesses and loop steps. It is not a measure of CPU time or memory.
+
+Expressions the SDK generates from `dsl.If`, `dsl.Elif`, `dsl.Else` and `dsl.ParallelFor` are usually far below both limits, typically under 200 characters with a cost under 20. Each `dsl.Elif` and `dsl.Else` condition repeats the negated conditions of all earlier branches, so it grows by about 80 characters per branch (more with long task names); a chain needs more than 100 branches to reach the length limit. CEL written by hand, for example in a pipeline spec edited directly or produced by another tool, is more likely to reach the cost limit: a single pass over a 10,000-item list fits within the budget, but nested loops over 1,000-item lists do not.
+
+When an expression exceeds a limit, the task fails rather than being skipped, and the error names the expression. For example:
+
+```text
+trigger condition "...": exceeded the evaluation cost limit of 1000000; simplify the expression or reduce the size of its input: operation cancelled: actual cost limit exceeded
+```
+
+To stay within the limits, avoid nested loops over large lists in an expression, and do heavy processing in a component instead.
+
+The limits are not configurable. They bound repeated work, not every resource. CEL charges an operation after it runs, so a single expensive operation is not stopped: `parseJson` on a very large input is still parsed in full, and comparing deeply nested lists with `==` can take far longer than its cost suggests.
+
 ## Loops
 
 Kubeflow Pipelines supports loops which cause fan-out and fan-in of tasks.
