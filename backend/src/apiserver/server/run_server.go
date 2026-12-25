@@ -123,7 +123,7 @@ func (s *BaseRunServer) createRun(ctx context.Context, run *model.Run) (*model.R
 			Namespace: run.Namespace,
 			Verb:      common.RbacResourceVerbCreate,
 		}); err != nil {
-			return nil, util.Wrapf(err, "Failed to create a run due to authorization error. Check if you have write permissions to namespace %s", run.Namespace)
+			return nil, util.Wrap(err, "Failed to create a run due to authorization error. Check if you have write permission to the requested namespace or experiment")
 		}
 	}
 	experimentID, namespace, err := s.resourceManager.GetValidExperimentNamespacePair(ctx, run.ExperimentId, run.Namespace)
@@ -141,7 +141,7 @@ func (s *BaseRunServer) createRun(ctx context.Context, run *model.Run) (*model.R
 		Verb:      common.RbacResourceVerbCreate,
 	}
 	if err := s.canAccessRun(ctx, "", resourceAttributes); err != nil {
-		return nil, util.Wrapf(err, "Failed to create a run due to authorization error. Check if you have write permissions to namespace %s", run.Namespace)
+		return nil, util.Wrap(err, "Failed to create a run due to authorization error. Check if you have write permission to the requested namespace or experiment")
 	}
 	if err := resolvePipelineNameRef(ctx, s.resourceManager, &run.PipelineSpec, run.Namespace); err != nil {
 		return nil, util.Wrap(err, "Failed to create a run due to an invalid pipeline reference")
@@ -225,7 +225,7 @@ func (s *BaseRunServer) listRunsWithHydration(ctx context.Context, pageToken str
 	}
 	err := s.canAccessRun(ctx, "", resourceAttributes)
 	if err != nil {
-		return nil, 0, "", util.Wrapf(err, "Failed to list runs due to authorization error. Check if you have permission to access namespace %s", namespace)
+		return nil, 0, "", util.Wrap(err, "Failed to list runs due to authorization error. Check if you have permission to access the requested namespace or experiment")
 	}
 
 	filterContext := &model.FilterContext{
@@ -925,7 +925,7 @@ func (s *BaseRunServer) authorizeRunScope(ctx context.Context, runID string, res
 	resourceAttributes.Resource = common.RbacResourceTypeRuns
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrapf(err, "Failed to access run %s. Check if you have access to namespace %s", runID, resourceAttributes.Namespace)
+		return util.Wrap(err, "Failed to access run. Check if you have access to the run's namespace")
 	}
 	if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return util.Wrapf(err, "Failed to access run %s", runID)

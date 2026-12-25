@@ -4194,6 +4194,12 @@ func (r *ResourceManager) IsAuthorized(ctx context.Context, resourceAttributes *
 	return r.isAuthorized(ctx, resourceAttributes, true)
 }
 
+// IsAuthorizedWithoutSharedRead requires a SubjectAccessReview for delegated
+// access checks in multi-user mode, even when API objects are shared.
+func (r *ResourceManager) IsAuthorizedWithoutSharedRead(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	return r.isAuthorized(ctx, resourceAttributes, false)
+}
+
 func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes, allowSharedRead bool) error {
 	if !common.IsMultiUserMode() {
 		// Skip authz if not multi-user mode.
@@ -4265,26 +4271,21 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		},
 		v1.CreateOptions{},
 	)
+	// A by-ID request can resolve a stored name and namespace. Keep the
+	// review attributes, denial reason and service errors out of both gRPC
+	// messages and details, including the error chain exposed by UserError.
 	if err != nil {
-		if netError, ok := err.(net.Error); ok && netError.Timeout() {
-			reportErr := util.NewUnavailableServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v) - try again later",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
-		} else {
-			reportErr := util.NewInternalServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v)",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
+		// Preserve the well-known timeout for run-log diagnostics without
+		// propagating a wrapped service error containing review attributes.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return util.NewUnavailableServerError(context.DeadlineExceeded, "Failed to create SubjectAccessReview. Try again later")
 		}
+		glog.Errorf("Failed to create SubjectAccessReview: %v", err)
+		var netError net.Error
+		if errors.As(err, &netError) && netError.Timeout() {
+			return util.NewUnavailableError("Failed to create SubjectAccessReview. Try again later")
+		}
+		return util.NewPublicStatusError(codes.Internal, "Failed to create SubjectAccessReview")
 	}
 	// KFP deliberately fails closed on incomplete authorization evaluation for
 	// every resource, even when Kubernetes also returns an allow/deny decision.
@@ -4293,15 +4294,12 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		return util.NewInternalServerError(errors.New("SubjectAccessReview evaluation failed"), "Authorization could not be evaluated; retry after restoring the authorization service")
 	}
 	if !result.Status.Allowed {
-		err := util.NewPermissionDeniedError(
+		glog.Infof("Authorization denied for user %q: %s", userIdentity, result.Status.Reason)
+		return util.NewPermissionDeniedError(
 			errors.New("Unauthorized access"),
-			"User '%s' is not authorized with reason: %s (request: %+v)",
-			userIdentity,
-			result.Status.Reason,
-			resourceAttributes,
+			"User '%s' is not authorized (verb: %s, group: %s, resource: %s)",
+			userIdentity, resourceAttributes.Verb, resourceAttributes.Group, resourceAttributes.Resource,
 		)
-		glog.Info(err.Error())
-		return err
 	}
 	glog.Infof("Authorized user '%s': %+v", userIdentity, resourceAttributes)
 	return nil
@@ -4430,7 +4428,7 @@ func (r *ResourceManager) GetValidExperimentNamespacePair(ctx context.Context, e
 			return "", "", util.Wrapf(err, "Failed to fetch namespace for experiment %v", experimentID)
 		}
 		if namespace != "" && namespace != ns {
-			return "", "", util.NewInvalidInputError("Experiment %v belongs to namespace '%v' instead of '%v'", experimentID, ns, namespace)
+			return "", "", util.NewInvalidInputError("Experiment %v does not belong to namespace '%v'", experimentID, namespace)
 		}
 		namespace = ns
 	} else {
@@ -4964,12 +4962,16 @@ func (r *ResourceManager) authorizeExecutionServiceAccounts(ctx context.Context,
 	}
 	audit := mode == "audit"
 	mainServiceAccount := executionSpec.ServiceAccount()
-	if mainServiceAccount == "" {
+	implicitAccount := mainServiceAccount == ""
+	if implicitAccount {
 		mainServiceAccount = "default"
 	}
 	// Main and expanded identity policies remain independent, including when
 	// a dynamic patch prevents additional identity collection.
 	if err := r.authorizeServiceAccount(ctx, mainServiceAccount, namespace); err != nil {
+		if implicitAccount {
+			return util.Wrap(err, "Failed to authorize the implicit default service account")
+		}
 		return err
 	}
 	serviceAccounts, err := executionSpec.ServiceAccounts(allowCompilerPodSpecPatch)

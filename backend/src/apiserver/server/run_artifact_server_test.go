@@ -470,7 +470,8 @@ func TestReadArtifact_Unauthorized(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Contains(t, errorResponse.ErrorMessage, "User 'user@google.com' is not authorized")
-	require.Contains(t, errorResponse.ErrorMessage, "this is not allowed")
+	require.NotContains(t, errorResponse.ErrorMessage, "this is not allowed", "review reasons can contain stored resource details")
+	require.NotContains(t, errorResponse.ErrorMessage, run.K8SName)
 }
 
 // ReadArtifact is registered directly on the HTTP mux, so the caller identity

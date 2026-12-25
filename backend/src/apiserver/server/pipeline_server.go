@@ -689,6 +689,11 @@ func (s *PipelineServer) CreatePipelineVersion(ctx context.Context, request *api
 
 // Fetches a pipeline version for given pipeline id.
 func (s *BasePipelineServer) getPipelineVersion(ctx context.Context, pipelineVersionId string) (*model.PipelineVersion, error) {
+	// Fail fast. An empty version id must not reach authorization, which would
+	// resolve no parent pipeline and treat the request as a shared-pipeline read.
+	if pipelineVersionId == "" {
+		return nil, util.NewInvalidInputError("Failed to get a pipeline version. Pipeline version id cannot be empty")
+	}
 	// Check authorization
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
@@ -734,7 +739,7 @@ func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineI
 		Verb:      common.RbacResourceVerbList,
 	}
 	if err := s.canAccessPipelineVersion(ctx, "", resourceAttributes); err != nil {
-		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions due to authorization error. Check if you have read permission to namespace %v", namespace)
+		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions. Check if you have read permission for pipeline %s", pipelineID)
 	}
 
 	// Get pipeline versions
@@ -1005,7 +1010,7 @@ func authorizePipelineAccessAndGet(ctx context.Context, resourceManager *resourc
 	resourceAttributes.Resource = common.RbacResourceTypePipelines
 	err := resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to namespace %s", pipelineID, resourceAttributes.Namespace)
+		return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to the pipeline's namespace", pipelineID)
 	}
 	return pipeline, nil
 }

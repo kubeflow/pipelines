@@ -21,8 +21,10 @@ import (
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
@@ -119,6 +121,47 @@ func TestAuthorizeRequest_Unauthorized(t *testing.T) {
 		Resource:  common.RbacResourceTypeViewers,
 	}
 	assert.EqualError(t, err, wrapFailedAuthzRequestError(getPermissionDeniedError(userIdentity, resourceAttributes)).Error())
+}
+
+// Shared read mode auto-approves get and list of KFP API objects. The answer of
+// this endpoint gates pod logs, pod specs and viewers served by other
+// components, so it must still be backed by a SubjectAccessReview.
+func TestAuthorizeRequest_SharedReadModeStillDenied(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+	viper.Set(common.MultiUserModeSharedReadAccess, "true")
+	defer viper.Set(common.MultiUserModeSharedReadAccess, "false")
+
+	clients, manager, _ := initWithExperiment_SubjectAccessReview_Unauthorized(t)
+	defer clients.Close()
+	authServer := AuthServer{resourceManager: manager}
+
+	userIdentity := "user@google.com"
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + userIdentity})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	request := &api.AuthorizeRequest{
+		Namespace: "ns1",
+		Resources: api.AuthorizeRequest_VIEWERS,
+		Verb:      api.AuthorizeRequest_GET,
+	}
+
+	_, err := authServer.Authorize(ctx, request)
+	assert.Error(t, err)
+
+	resourceAttributes := &authorizationv1.ResourceAttributes{
+		Namespace: "ns1",
+		Verb:      common.RbacResourceVerbGet,
+		Group:     common.RbacKubeflowGroup,
+		Version:   common.RbacPipelinesVersion,
+		Resource:  common.RbacResourceTypeViewers,
+	}
+	assert.EqualError(t, err, wrapFailedAuthzRequestError(getPermissionDeniedError(userIdentity, resourceAttributes)).Error())
+
+	// A caller without an identity is not approved either.
+	_, err = authServer.Authorize(context.Background(), request)
+	assert.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated), "%v", err)
 }
 
 func TestAuthorizeRequest_EmptyUserIdPrefix(t *testing.T) {
