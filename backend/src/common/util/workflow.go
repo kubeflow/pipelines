@@ -494,7 +494,11 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 		return nil, nil, NewBadRequestError(errors.New("workflow cannot be retried"), "Workflow must be Failed/Error to retry")
 	}
 
-	newWF := w.DeepCopy()
+	// Rebuild the node map below. Copying it here would duplicate every
+	// discarded pod's inputs, outputs and references before dropping them.
+	source := *w.Workflow
+	source.Status.Nodes = nil
+	newWF := source.DeepCopy()
 	// Delete/reset fields which indicate workflow completed
 	delete(newWF.Labels, common.LabelKeyCompleted)
 	// Delete/reset fields which indicate workflow is finished being persisted to the database
@@ -521,7 +525,6 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 	onExitNodeName := w.Name + ".onExit"
 	var podsToDelete []string
 	for _, node := range w.Status.Nodes {
-		oldNodeID := RetrievePodName(*w.Workflow, node)
 		switch node.Phase {
 		case workflowapi.NodeSucceeded, workflowapi.NodeSkipped:
 			if !strings.HasPrefix(node.Name, onExitNodeName) {
@@ -542,10 +545,10 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 			// Do not allow retry of workflows with pods in Running/Pending phase
 			return nil, nil, NewInternalServerError(
 				errors.New("workflow cannot be retried"),
-				"Workflow cannot be retried with node %s in %s phase", oldNodeID, node.Phase)
+				"Workflow cannot be retried with node %s in %s phase", RetrievePodName(*w.Workflow, node), node.Phase)
 		}
 		if node.Type == workflowapi.NodeTypePod {
-			podsToDelete = append(podsToDelete, oldNodeID)
+			podsToDelete = append(podsToDelete, RetrievePodName(*w.Workflow, node))
 		}
 	}
 	for _, node := range newWF.Status.Nodes {

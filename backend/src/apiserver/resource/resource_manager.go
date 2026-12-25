@@ -1432,7 +1432,7 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 
 // Retries a run given its id.
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
-	run, err := r.GetRun(runId)
+	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
@@ -1442,8 +1442,7 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-	// TODO(gkcalat): consider using run.Namespace after migration logic will be available.
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.runNamespace(ctx, run)
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching its namespace", runId)
 	}
@@ -1456,15 +1455,15 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error parsing the workflow manifest", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
-		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
-	}
-
 	if err := execSpec.CanRetry(); err != nil {
 		if util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
 			return util.Wrapf(err, "Failed to retry run %s", runId)
 		}
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
+	}
+
+	if err := execSpec.Decompress(); err != nil {
+		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
 	newExecSpec, podsToDelete, err := execSpec.GenerateRetryExecution()
@@ -1535,6 +1534,13 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.Wrapf(err, "Failed to retry run %s due to service account authorization error", runId)
 	}
 
+	// Only the IDs are needed before the claim. ResetTasksForRetry reads
+	// the affected attempts and their log references under the generation lock.
+	taskIDs, err := r.taskStore.GetRetryTaskIDs(ctx, run.UUID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to get tasks for retry of run %s", runId)
+	}
+
 	// Atomically claim via database-side CAS to prevent ReportWorkflowResource
 	// from overwriting with a stale terminal state. The returned claimGeneration
 	// acts as a unique fence token: UpdateRun checks it to reject stale reports,
@@ -1574,7 +1580,7 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	// Reset attempt-local task state before resuming Argo so a failed DB reset
 	// cannot leave a live workflow against stale task/link rows. Reset is
 	// idempotent if the subsequent workflow write fails.
-	if err := r.resetRetriedTaskState(run); err != nil {
+	if err := r.taskStore.ResetTasksForRetry(run.UUID, run.RetryGeneration, taskIDs); err != nil {
 		if rollbackErr := r.runStore.RollbackRetryClaim(runId, originalState, originalConditions, originalFinishedAtInSec, claimGeneration); rollbackErr != nil {
 			glog.Errorf("Failed to roll back retry claim for run %s after task reset failure: %v", runId, rollbackErr)
 		}
@@ -1725,38 +1731,6 @@ func isTransientWorkflowReconcileError(err error) bool {
 		apierrors.IsServiceUnavailable(err) ||
 		apierrors.IsInternalError(err) ||
 		apierrors.IsUnexpectedServerError(err)
-}
-
-func (r *ResourceManager) resetRetriedTaskState(run *model.Run) error {
-	if run == nil || len(run.Tasks) == 0 {
-		return nil
-	}
-
-	taskIDsToReset := make([]string, 0, len(run.Tasks))
-	for _, task := range run.Tasks {
-		if task == nil || task.UUID == "" || shouldPreserveTaskAcrossRetry(task) {
-			continue
-		}
-		taskIDsToReset = append(taskIDsToReset, task.UUID)
-	}
-	if len(taskIDsToReset) == 0 {
-		return nil
-	}
-
-	// Preserve log references, unlink attempt-local artifacts, and reset state in
-	// one generation-fenced transaction before the workflow resumes.
-	return r.taskStore.ResetTasksForRetry(run.UUID, run.RetryGeneration, taskIDsToReset)
-}
-
-func shouldPreserveTaskAcrossRetry(task *model.Task) bool {
-	switch task.State {
-	case model.TaskStatus(apiv2.PipelineTask_SUCCEEDED),
-		model.TaskStatus(apiv2.PipelineTask_CACHED),
-		model.TaskStatus(apiv2.PipelineTask_SKIPPED):
-		return true
-	default:
-		return false
-	}
 }
 
 // ErrLogSourceUnavailable identifies a missing log source after run authorization.
