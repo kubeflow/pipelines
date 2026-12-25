@@ -4590,6 +4590,124 @@ class TestCrossTasksGroupFanInCollection(unittest.TestCase):
                 t = double(num=1)
                 add(nums=dsl.Collected(t.output))
 
+    def assert_same_ir(self, reused, separate):
+        reused_spec = pipeline_spec_pb2.PipelineSpec()
+        reused_spec.CopyFrom(reused.pipeline_spec)
+        separate_spec = pipeline_spec_pb2.PipelineSpec()
+        separate_spec.CopyFrom(separate.pipeline_spec)
+        reused_spec.ClearField('pipeline_info')
+        separate_spec.ClearField('pipeline_info')
+        self.assertEqual(reused_spec, separate_spec)
+
+    def test_reused_collected_with_two_consumers(self):
+
+        @dsl.component
+        def biggest(nums: List[int]) -> int:
+            return max(nums)
+
+        @dsl.pipeline
+        def reused():
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            doubled = dsl.Collected(t.output)
+            add(nums=doubled)
+            biggest(nums=doubled)
+
+        @dsl.pipeline
+        def separate():
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            add(nums=dsl.Collected(t.output))
+            biggest(nums=dsl.Collected(t.output))
+
+        self.assert_same_ir(reused, separate)
+
+    def test_reused_collected_for_two_arguments_of_one_task(self):
+
+        @dsl.component
+        def add_two(a: List[int], b: List[int]) -> int:
+            return sum(a) + sum(b)
+
+        @dsl.pipeline
+        def reused():
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            doubled = dsl.Collected(t.output)
+            add_two(a=doubled, b=doubled)
+
+        @dsl.pipeline
+        def separate():
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            add_two(a=dsl.Collected(t.output), b=dsl.Collected(t.output))
+
+        self.assert_same_ir(reused, separate)
+
+    def test_reused_collected_for_consumer_and_pipeline_return(self):
+
+        @dsl.pipeline
+        def reused() -> List[int]:
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            doubled = dsl.Collected(t.output)
+            add(nums=doubled)
+            return doubled
+
+        @dsl.pipeline
+        def separate() -> List[int]:
+            with dsl.ParallelFor([1, 2, 3]) as x:
+                t = double(num=x)
+            add(nums=dsl.Collected(t.output))
+            return dsl.Collected(t.output)
+
+        self.assert_same_ir(reused, separate)
+
+    def test_reused_collected_artifacts_from_nested_loops(self):
+
+        @dsl.component
+        def make(out: Output[Dataset]):
+            with open(out.path, 'w') as f:
+                f.write('x')
+
+        @dsl.component
+        def read(datasets: Input[List[Dataset]]):
+            print(datasets)
+
+        @dsl.pipeline
+        def reused():
+            with dsl.ParallelFor([1, 2]):
+                with dsl.ParallelFor([1, 2]):
+                    m = make()
+            datasets = dsl.Collected(m.outputs['out'])
+            read(datasets=datasets)
+            read(datasets=datasets)
+
+        @dsl.pipeline
+        def separate():
+            with dsl.ParallelFor([1, 2]):
+                with dsl.ParallelFor([1, 2]):
+                    m = make()
+            read(datasets=dsl.Collected(m.outputs['out']))
+            read(datasets=dsl.Collected(m.outputs['out']))
+
+        self.assert_same_ir(reused, separate)
+
+    def test_reused_collected_at_different_nesting_levels(self):
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r'The same dsl\.Collected object is consumed at different dsl\.ParallelFor nesting levels, including by task add-2\. Create a separate dsl\.Collected\(\.\.\.\) for each of these consumers\.',
+        ):
+
+            @dsl.pipeline
+            def math_pipeline():
+                with dsl.ParallelFor([1, 2]):
+                    with dsl.ParallelFor([1, 2, 3]) as x:
+                        t = double(num=x)
+                    doubled = dsl.Collected(t.output)
+                    add(nums=doubled)
+                add(nums=doubled)
+
 
 class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
     def test_ignore_upstream_failure_with_unset_default_input(self):

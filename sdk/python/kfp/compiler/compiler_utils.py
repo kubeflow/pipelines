@@ -538,7 +538,10 @@ def get_outputs_for_all_groups(
             # TODO: migrate Collected to OneOfMixin style implementation,
             # then simplify this logic to align with OneOfMixin logic
             if isinstance(channel, dsl.Collected):
-                producer_task = pipeline.tasks[channel.task_name]
+                # the same dsl.Collected object can be consumed more than
+                # once, and it is mutated below, so read the producer from
+                # the unmodified channel.output
+                producer_task = pipeline.tasks[channel.output.task_name]
                 consumer_task = task
 
                 upstream_groups, downstream_groups = _get_uncommon_ancestors(
@@ -556,19 +559,26 @@ def get_outputs_for_all_groups(
                 # producer_task's immediate parent group and the name by which
                 # to surface the channel
                 surfaced_output_name = (
-                    additional_input_name_for_pipeline_channel(channel)
+                    additional_input_name_for_pipeline_channel(channel.output)
+                )
+                # set if an earlier consumer already surfaced this object
+                previous_surfacer = (
+                    channel.task_name
+                    if channel.task_name != channel.output.task_name
+                    else None
                 )
 
                 # the highest-level task group that "consumes" the
                 # collected output
                 parent_consumer = downstream_groups[0]
                 producer_task_name = upstream_groups.pop()
+                producer_channel_name = channel.output.name
 
                 # process from the upstream groups from the inside out
                 for upstream_name in reversed(upstream_groups):
                     outputs[upstream_name][surfaced_output_name] = (
                         make_new_channel_for_collected_outputs(
-                            channel_name=channel.name,
+                            channel_name=producer_channel_name,
                             starting_channel=channel.output,
                             task_name=producer_task_name,
                         )
@@ -582,6 +592,7 @@ def get_outputs_for_all_groups(
                     # for the next iteration, set the consumer to the current
                     # surfacer (parent group)
                     producer_task_name = upstream_name
+                    producer_channel_name = surfaced_output_name
 
                     parent_of_current_surfacer = group_name_to_parent_groups[
                         upstream_name
@@ -591,6 +602,13 @@ def get_outputs_for_all_groups(
                         in group_name_to_children[parent_of_current_surfacer]
                     ):
                         break
+
+                # one object can only reference one surfacing group, so
+                # consumers at different nesting depths need their own
+                if previous_surfacer not in (None, channel.task_name):
+                    raise ValueError(
+                        f'The same dsl.{for_loop.Collected.__name__} object is consumed at different dsl.{tasks_group.ParallelFor.__name__} nesting levels, including by task {consumer_task.name}. Create a separate dsl.{for_loop.Collected.__name__}(...) for each of these consumers.'
+                    )
 
             elif isinstance(channel, pipeline_channel.OneOfMixin):
                 if channel in processed_oneofs:
@@ -650,28 +668,30 @@ def get_outputs_for_all_groups(
     # TODO: consider migrating dsl.Collected returns to pattern used by dsl.OneOf, where the OneOf constructor returns a parameter/artifact channel, which fits in more cleanly into the existing compiler abstractions
     for output_key, channel in pipeline_outputs_dict.items():
         if isinstance(channel, for_loop.Collected):
+            # read from the unmodified channel.output: a task may already
+            # have consumed (and mutated) this same dsl.Collected object
             surfaced_output_name = additional_input_name_for_pipeline_channel(
-                channel
+                channel.output
             )
-            upstream_groups = task_name_to_parent_groups[channel.task_name][1:]
+            upstream_groups = task_name_to_parent_groups[
+                channel.output.task_name
+            ][1:]
             producer_task_name = upstream_groups.pop()
+            producer_channel_name = channel.output.name
             # process upstream groups from the inside out, until getting to the pipeline level
             for upstream_name in reversed(upstream_groups):
-                new_channel = make_new_channel_for_collected_outputs(
-                    channel_name=channel.name,
-                    starting_channel=channel.output,
-                    task_name=producer_task_name,
+                outputs[upstream_name][surfaced_output_name] = (
+                    make_new_channel_for_collected_outputs(
+                        channel_name=producer_channel_name,
+                        starting_channel=channel.output,
+                        task_name=producer_task_name,
+                    )
                 )
-
-                # on each iteration, mutate the channel being consumed so
-                # that it references the last parent group surfacer
-                channel.name = surfaced_output_name
-                channel.task_name = upstream_name
 
                 # for the next iteration, set the consumer to the current
                 # surfacer (parent group)
                 producer_task_name = upstream_name
-                outputs[upstream_name][surfaced_output_name] = new_channel
+                producer_channel_name = surfaced_output_name
 
             # after surfacing from all inner TasksGroup, change the PipelineChannel output to also return from the correct TasksGroup
             pipeline_outputs_dict[output_key] = (
