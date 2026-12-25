@@ -1166,6 +1166,16 @@ func (r *ResourceManager) GetRunWithHydration(runID string, hydrateTasks bool) (
 	return run, nil
 }
 
+// GetRunWithoutTasks reads the run once for authorization. Do not query
+// the task graph or load artifact payloads until access has been granted.
+func (r *ResourceManager) GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error) {
+	return r.runStore.GetRunWithoutTasks(ctx, runID)
+}
+
+func (r *ResourceManager) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
+	return r.runStore.LoadRunTasks(run, hydrateTasks)
+}
+
 // ListRuns fetches runs with full task hydration (backward compatible).
 func (r *ResourceManager) ListRuns(filterContext *model.FilterContext, opts *list.Options) ([]*model.Run, int, string, error) {
 	return r.ListRunsWithHydration(filterContext, opts, true)
@@ -1283,7 +1293,7 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 
 // Creates a task entry.
 func (r *ResourceManager) CreateTask(t *model.Task) (*model.Task, error) {
-	run, err := r.GetRun(t.RunUUID)
+	run, err := r.GetRunWithoutTasks(context.Background(), t.RunUUID)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to create a task for run %v", t.RunUUID)
 	}
@@ -3915,7 +3925,7 @@ func (r *ResourceManager) UpdateTask(new *model.Task) (*model.Task, error) {
 	if new == nil || new.UUID == "" {
 		return r.taskStore.UpdateTask(new)
 	}
-	existing, err := r.taskStore.GetTask(new.UUID)
+	existing, err := r.GetTaskSummary(new.UUID)
 	if err != nil {
 		return nil, err
 	}
@@ -4505,7 +4515,19 @@ func logServiceAccountAuditDenial(reason, serviceAccount, namespace string) {
 	glog.Warningf("security_audit control=service_account mode=audit operation=authorize_service_account reason=%s namespace=%q service_account=%q disposition=allow_policy_violation", reason, namespace, serviceAccount)
 }
 
-// GetTasksByIDs fetches tasks keyed by task ID without hydrating artifacts.
+// GetTaskSummary returns a task's identity and ownership without loading its payload or links.
+func (r *ResourceManager) GetTaskSummary(taskID string) (*model.Task, error) {
+	tasks, err := r.GetTasksByIDs([]string{taskID})
+	if err != nil {
+		return nil, err
+	}
+	if tasks[taskID] == nil {
+		return nil, util.NewResourceNotFoundError("task", taskID)
+	}
+	return tasks[taskID], nil
+}
+
+// GetTasksByIDs returns task ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	tasksByID, err := r.taskStore.GetTasksByIDs(taskIDs)
 	if err != nil {
@@ -4574,7 +4596,7 @@ func (r *ResourceManager) GetArtifact(artifactID string) (*model.Artifact, error
 	return artifact, nil
 }
 
-// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+// GetArtifactsByIDs returns artifact ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
 	artifactsByID, err := r.artifactStore.GetArtifactsByIDs(artifactIDs)
 	if err != nil {
