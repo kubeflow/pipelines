@@ -15,11 +15,14 @@
 package server
 
 import (
+	"encoding/json"
+	"math"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 	"sigs.k8s.io/yaml"
@@ -33,8 +36,31 @@ func loadYaml(t *testing.T, path string) string {
 	return string(res)
 }
 
-// Tests both YamlStringToPipelineSpecStruct and pipelineSpecStructToYamlString.
-func TestPipelineSpecStructToYamlString_DirectSpec(t *testing.T) {
+func TestInlineManifestMatchesProtobufJSON(t *testing.T) {
+	var spec structpb.Struct
+	require.NoError(t, protojson.Unmarshal([]byte(`{
+		"cachingOptions": {}, "empty": [],
+		"values": [null, true, false, 0, -0, 1.25, 1e-9, 1e21, "<>&", "a\n---\nb", "\u2028\u0085"],
+		"nested": [{"name": "train"}]
+	}`), &spec))
+	want, err := json.Marshal(&spec)
+	require.NoError(t, err)
+	got, err := pipelineSpecStructToManifest(&spec)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), got)
+
+	for _, invalid := range []*structpb.Value{
+		nil, {}, structpb.NewNumberValue(math.NaN()), structpb.NewNumberValue(math.Inf(1)),
+		structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{nil}}),
+		structpb.NewStringValue("\xff"),
+	} {
+		spec.Fields["invalid"] = invalid
+		_, err = pipelineSpecStructToManifest(&spec)
+		assert.Error(t, err)
+	}
+}
+
+func TestPipelineSpecStructToManifest_DirectSpec(t *testing.T) {
 	template := loadYaml(t, "test/pipeline_with_volume.yaml")
 
 	var pipeline structpb.Struct
@@ -44,7 +70,7 @@ func TestPipelineSpecStructToYamlString_DirectSpec(t *testing.T) {
 	err := protojson.Unmarshal(pipelineSpecJson, &pipeline)
 	assert.Nil(t, err)
 
-	actualTemplate, err := pipelineSpecStructToYamlString(&pipeline)
+	actualTemplate, err := pipelineSpecStructToManifest(&pipeline)
 	assert.Nil(t, err)
 
 	actualPipeline, err := YamlStringToPipelineSpecStruct(actualTemplate)
@@ -57,8 +83,7 @@ func TestPipelineSpecStructToYamlString_DirectSpec(t *testing.T) {
 	assert.Equal(t, j1, j2)
 }
 
-// Tests both YamlStringToPipelineSpecStruct and pipelineSpecStructToYamlString.
-func TestPipelineSpecStructToYamlString_WithPlatform(t *testing.T) {
+func TestPipelineSpecStructToManifest_WithPlatform(t *testing.T) {
 	template := loadYaml(t, "test/pipeline_with_volume.yaml")
 
 	var pipelineSpec structpb.Struct
@@ -83,7 +108,7 @@ func TestPipelineSpecStructToYamlString_WithPlatform(t *testing.T) {
 			"platform_spec": platformSpecValue,
 		},
 	}
-	actualTemplate, err := pipelineSpecStructToYamlString(&pipeline)
+	actualTemplate, err := pipelineSpecStructToManifest(&pipeline)
 	assert.Nil(t, err)
 
 	actualPipeline, err := YamlStringToPipelineSpecStruct(actualTemplate)
@@ -96,10 +121,9 @@ func TestPipelineSpecStructToYamlString_WithPlatform(t *testing.T) {
 	assert.Equal(t, j1, j2)
 }
 
-// Tests both YamlStringToPipelineSpecStruct and pipelineSpecStructToYamlString.
 // In this case although the received pipeline spec is nested, because platform spec is empty,
 // we return the pipeline spec directly.
-func TestPipelineSpecStructToYamlString_NestedPipelineSpec(t *testing.T) {
+func TestPipelineSpecStructToManifest_NestedPipelineSpec(t *testing.T) {
 	template := loadYaml(t, "test/pipeline_with_volume.yaml")
 
 	var pipelineSpec structpb.Struct
@@ -116,7 +140,7 @@ func TestPipelineSpecStructToYamlString_NestedPipelineSpec(t *testing.T) {
 			"pipeline_spec": pipelineSpecValue,
 		},
 	}
-	actualTemplate, err := pipelineSpecStructToYamlString(&pipeline)
+	actualTemplate, err := pipelineSpecStructToManifest(&pipeline)
 	assert.Nil(t, err)
 
 	actualPipeline, err := YamlStringToPipelineSpecStruct(actualTemplate)
@@ -129,10 +153,34 @@ func TestPipelineSpecStructToYamlString_NestedPipelineSpec(t *testing.T) {
 	assert.Equal(t, j1, j2)
 }
 
-// Tests both YamlStringToPipelineSpecStruct and pipelineSpecStructToYamlString.
+// Deep values must not repeat indentation for every word.
+func TestPipelineSpecStructToManifest_DeeplyNestedValue(t *testing.T) {
+	value := structpb.NewStringValue(strings.Repeat("a ", 2048))
+	for i := 0; i < 90; i++ {
+		value = structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{"a": value}})
+	}
+	spec := &structpb.Struct{Fields: map[string]*structpb.Value{"components": value}}
+	wrapped := &structpb.Struct{Fields: map[string]*structpb.Value{
+		"pipeline_spec": structpb.NewStructValue(spec),
+		"platform_spec": structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{"platforms": value}}),
+	}}
+
+	for _, s := range []*structpb.Struct{spec, wrapped} {
+		rendered, err := pipelineSpecStructToManifest(s)
+		require.NoError(t, err)
+		for document := range strings.SplitSeq(rendered, "\n---\n") {
+			var parsed structpb.Struct
+			require.NoError(t, protojson.Unmarshal([]byte(document), &parsed))
+			expected, err := json.Marshal(&parsed)
+			require.NoError(t, err)
+			assert.Equal(t, string(expected), document)
+		}
+	}
+}
+
 // A null platform spec is stored as a null yaml document, which template.NewV2SpecTemplate
 // skips when validating the manifest, so reading the manifest back has to skip it as well.
-func TestPipelineSpecStructToYamlString_NullPlatformSpec(t *testing.T) {
+func TestPipelineSpecStructToManifest_NullPlatformSpec(t *testing.T) {
 	template := loadYaml(t, "test/pipeline_with_volume.yaml")
 
 	var pipelineSpec structpb.Struct
@@ -148,7 +196,7 @@ func TestPipelineSpecStructToYamlString_NullPlatformSpec(t *testing.T) {
 			"platform_spec": structpb.NewNullValue(),
 		},
 	}
-	actualTemplate, err := pipelineSpecStructToYamlString(&pipeline)
+	actualTemplate, err := pipelineSpecStructToManifest(&pipeline)
 	assert.Nil(t, err)
 
 	actualPipeline, err := YamlStringToPipelineSpecStruct(actualTemplate)
@@ -184,4 +232,13 @@ func TestYamlStringToPipelineSpecStruct_SkipsEmptyDocuments(t *testing.T) {
 	_, err = YamlStringToPipelineSpecStruct("null\n---\nnull\n")
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "No pipeline spec provided in yaml doc")
+}
+
+func TestInlineReadbackIgnoresUnusedPlatform(t *testing.T) {
+	const pipeline = `{"pipelineInfo":{"name":"example","description":"first` + "\u0085" + `second"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
+	for _, extra := range []string{`{}`, `{"platforms":{}}`, `{"platforms":{"other":{}}}`} {
+		got, err := YamlStringToPipelineSpecStruct(pipeline + "\n---\n" + extra)
+		assert.NoError(t, err)
+		assert.Equal(t, "first\u0085second", got.GetFields()["pipelineInfo"].GetStructValue().GetFields()["description"].GetStringValue())
+	}
 }

@@ -15,11 +15,8 @@
 package template
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -29,9 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	scheduledworkflow "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
-	"google.golang.org/protobuf/encoding/protojson"
 	structpb "google.golang.org/protobuf/types/known/structpb"
-	goyaml "gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -46,53 +41,9 @@ const (
 )
 
 var (
-	ErrorInvalidPipelineSpec   = fmt.Errorf("pipeline spec is invalid")
-	ErrorInvalidPlatformSpec   = fmt.Errorf("platform spec is invalid")
-	errUnsupportedArgoWorkflow = errors.New("legacy Argo Workflow pipelines are no longer supported; rewrite the pipeline with the KFP v2 SDK and upload compiled PipelineSpec IR YAML")
+	ErrorInvalidPipelineSpec = fmt.Errorf("pipeline spec is invalid")
+	ErrorInvalidPlatformSpec = fmt.Errorf("platform spec is invalid")
 )
-
-// inferTemplateFormat infers format from pipeline template.
-// There is no guarantee that the template is valid in inferred format, so validation
-// is still needed.
-func inferTemplateFormat(template []byte) (TemplateType, error) {
-	decoder := goyaml.NewDecoder(bytes.NewReader(template))
-	for {
-		var value map[string]interface{}
-
-		err := decoder.Decode(&value)
-		if err != nil {
-			var typeErr *goyaml.TypeError
-			if errors.As(err, &typeErr) {
-				continue
-			}
-			if errors.Is(err, io.EOF) {
-				return Unknown, nil
-			}
-			return Unknown, err
-		}
-		if value == nil {
-			continue
-		}
-		apiVersion, _ := value["apiVersion"].(string)
-		if value["kind"] == "Workflow" && strings.HasPrefix(apiVersion, "argoproj.io/") {
-			return Unknown, errUnsupportedArgoWorkflow
-		}
-		if isPipelineSpec(value) {
-			return V2, nil
-		}
-	}
-}
-
-// isPipelineSpec returns whether template is in KFP api/v2alpha1/PipelineSpec format.
-func isPipelineSpec(value map[string]interface{}) bool {
-	jsonData, err := json.Marshal(value)
-	if err != nil {
-		return false
-	}
-	var spec pipelinespec.PipelineSpec
-	err = protojson.Unmarshal(jsonData, &spec)
-	return err == nil && spec.GetPipelineInfo().GetName() != "" && spec.GetRoot() != nil
-}
 
 // Pipeline template.
 type Template interface {
@@ -134,20 +85,12 @@ type TemplateOptions struct {
 	DefaultPVCStorageClass *string
 }
 
-func New(bytes []byte, opts TemplateOptions) (Template, error) {
-	format, parseErr := inferTemplateFormat(bytes)
-	switch format {
-	case V2:
-		return NewV2SpecTemplate(bytes, opts)
-	default:
-		if errors.Is(parseErr, errUnsupportedArgoWorkflow) {
-			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, parseErr.Error())
-		}
-		if parseErr != nil {
-			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("failed to parse pipeline spec YAML: %v", parseErr))
-		}
-		return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "unknown template format")
+func New(data []byte, opts TemplateOptions) (Template, error) {
+	spec, err := parseTemplate(data, opts, Unknown)
+	if err != nil {
+		return nil, err
 	}
+	return spec, nil
 }
 
 func modelToPipelineJobRuntimeConfig(modelRuntimeConfig *model.RuntimeConfig) (*pipelinespec.PipelineJob_RuntimeConfig, error) {

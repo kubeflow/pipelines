@@ -631,30 +631,28 @@ func toModelRun(apiRunV2 *apiv2.Run) (*model.Run, error) {
 	runId = apiRunV2.GetRunId()
 	recRunId = apiRunV2.GetRecurringRunId()
 
-	specMap := apiRunV2.GetPipelineSpec().AsMap()
-	// The pipeline spec is an arbitrary user-supplied struct, so PipelineInfo and
-	// Name can be of any JSON type. Only an object with a string name is used.
-	if pipelineInfo, ok := specMap["PipelineInfo"].(map[string]interface{}); ok {
-		if pName, ok := pipelineInfo["Name"].(string); ok {
-			resources := common.ParseResourceIdsFromFullName(pName)
-			if namespace == "" {
-				namespace = resources["Namespace"]
-			}
-			if experimentId == "" {
-				experimentId = resources["ExperimentId"]
-			}
-			if pipelineId == "" {
-				pipelineId = resources[common.PipelineIDResourceNameKey]
-			}
-			if pipelineVersionId == "" {
-				pipelineVersionId = resources[common.PipelineVersionIDResourceNameKey]
-			}
-			if runId == "" {
-				runId = resources["RunID"]
-			}
-			if recRunId == "" {
-				recRunId = resources["RecurringRunId"]
-			}
+	// Read the optional full resource name without copying the whole spec.
+	// Protobuf getters return the zero value for absent or mistyped fields.
+	info := apiRunV2.GetPipelineSpec().GetFields()["PipelineInfo"].GetStructValue()
+	if name := info.GetFields()["Name"].GetStringValue(); name != "" {
+		resources := common.ParseResourceIdsFromFullName(name)
+		if namespace == "" {
+			namespace = resources["Namespace"]
+		}
+		if experimentId == "" {
+			experimentId = resources["ExperimentId"]
+		}
+		if pipelineId == "" {
+			pipelineId = resources[common.PipelineIDResourceNameKey]
+		}
+		if pipelineVersionId == "" {
+			pipelineVersionId = resources[common.PipelineVersionIDResourceNameKey]
+		}
+		if runId == "" {
+			runId = resources["RunID"]
+		}
+		if recRunId == "" {
+			recRunId = resources["RecurringRunId"]
 		}
 	}
 	runDesc = apiRunV2.GetDescription()
@@ -674,12 +672,11 @@ func toModelRun(apiRunV2 *apiv2.Run) (*model.Run, error) {
 	cfgParams = string(cfg.Parameters)
 	pipelineRoot = string(cfg.PipelineRoot)
 
-	if apiRunV2.GetPipelineSpec() == nil {
-		pipelineSpec = ""
-	} else if spec, err := pipelineSpecStructToYamlString(apiRunV2.GetPipelineSpec()); err == nil {
-		pipelineSpec = spec
-	} else {
-		pipelineSpec = ""
+	if apiRunV2.GetPipelineSpec() != nil {
+		pipelineSpec, err = pipelineSpecStructToManifest(apiRunV2.GetPipelineSpec())
+		if err != nil {
+			return nil, util.NewInvalidInputError("Failed to convert run pipeline spec: %v", err)
+		}
 	}
 	specParams = ""
 
@@ -946,10 +943,10 @@ func toModelJob(apiJob *apiv2.RecurringRun) (*model.Job, error) {
 	pipelineVersionId = apiJob.GetPipelineVersionReference().GetPipelineVersionId()
 
 	if apiJob.GetPipelineSpec() != nil {
-		if spec, err := pipelineSpecStructToYamlString(apiJob.GetPipelineSpec()); err == nil {
+		if spec, err := pipelineSpecStructToManifest(apiJob.GetPipelineSpec()); err == nil {
 			pipelineSpec = spec
 		} else {
-			return nil, util.Wrap(err, "Failed to convert API recurring run to its internal representation due to pipeline spec conversion error")
+			return nil, util.NewInvalidInputError("Failed to convert recurring run pipeline spec: %v", err)
 		}
 	}
 
