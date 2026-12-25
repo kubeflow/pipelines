@@ -3950,6 +3950,11 @@ func (r *ResourceManager) ResolveArtifactPath(runID string, nodeID string, artif
 		return "", util.NewResourceNotFoundError(
 			"artifact", common.CreateArtifactPath(runID, nodeID, artifactName))
 	}
+	if common.IsMultiUserMode() && run.ImportedFrom != "" {
+		if err := authorizeImportedArtifactKey(run, artifactPath); err != nil {
+			return "", err
+		}
+	}
 	return artifactPath, nil
 }
 

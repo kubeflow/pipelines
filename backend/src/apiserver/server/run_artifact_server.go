@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -83,7 +84,11 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 
 	artifactFileExists, err := s.artifactFileExists(r.Context(), runID, nodeID, artifactName)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusInternalServerError, err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, resource.ErrImportedArtifactKeyUnauthorized) {
+			status = http.StatusForbidden
+		}
+		s.writeErrorToResponse(response, status, err)
 		return
 	} else if !artifactFileExists {
 		s.writeErrorToResponse(response, http.StatusNotFound, fmt.Errorf("artifact not found: %v", err))
@@ -92,7 +97,11 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 
 	artifactPath, err := s.resourceManager.ResolveArtifactPath(runID, nodeID, artifactName)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusInternalServerError, err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, resource.ErrImportedArtifactKeyUnauthorized) {
+			status = http.StatusForbidden
+		}
+		s.writeErrorToResponse(response, status, err)
 		return
 	}
 

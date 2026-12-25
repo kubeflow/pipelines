@@ -513,3 +513,45 @@ func TestReadArtifact_AuthorizedOverPlainHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expectedContent, string(decodedData))
 }
+
+func TestReadArtifact_ImportedHistoryCannotReadForeignNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	clientManager, manager, run := initWithOneTimeRun(t)
+	defer clientManager.Close()
+	foreignKey := "private-artifacts/tenant-b/run/pod/output"
+	require.NoError(t, clientManager.ObjectStore().AddFile(context.Background(), []byte("foreign secret"), foreignKey))
+	workflow := createWorkflowWithArtifact(run.UUID, "node-1", "artifact-1", foreignKey)
+	syncArtifactWorkflowWithFakeCluster(t, clientManager, workflow)
+	_, err := manager.ReportWorkflowResource(context.Background(), workflow)
+	require.NoError(t, err)
+	_, err = clientManager.DB().Exec(`UPDATE run_details SET ImportedFrom = ?, Namespace = ? WHERE UUID = ?`, "source-installation", "tenant-a", run.UUID)
+	require.NoError(t, err)
+
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/apis/v2/runs/"+run.UUID+"/nodes/node-1/artifacts/artifact-1:read", nil)
+		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+		req = mux.SetURLVars(req, map[string]string{"run_id": run.UUID, "node_id": "node-1", "artifact_name": "artifact-1"})
+		response := httptest.NewRecorder()
+		NewRunArtifactServer(manager).ReadArtifact(response, req)
+		return response
+	}
+	foreign := request()
+	require.Equal(t, http.StatusForbidden, foreign.Code, foreign.Body.String())
+	require.NotContains(t, foreign.Body.String(), "foreign secret")
+
+	// Existing shared-storage histories in the destination tenant retain access.
+	ownKey := "private-artifacts/tenant-a/run/pod/output"
+	require.NoError(t, clientManager.ObjectStore().AddFile(context.Background(), []byte("own artifact"), ownKey))
+	ownWorkflow := createWorkflowWithArtifact(run.UUID, "node-1", "artifact-1", ownKey)
+	_, err = clientManager.DB().Exec(`UPDATE run_details SET WorkflowRuntimeManifest = ? WHERE UUID = ?`, ownWorkflow.ToStringForStore(), run.UUID)
+	require.NoError(t, err)
+	own := request()
+	require.Equal(t, http.StatusOK, own.Code, own.Body.String())
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(own.Body.Bytes(), &body))
+	decoded, err := base64.StdEncoding.DecodeString(body["data"])
+	require.NoError(t, err)
+	require.Equal(t, "own artifact", string(decoded))
+}

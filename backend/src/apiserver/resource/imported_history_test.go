@@ -17,13 +17,16 @@ package resource
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/archive"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -61,6 +64,16 @@ type importedHistoryTaskStore struct {
 	task *model.Task
 }
 
+type importArtifactReadTrap struct {
+	storage.ObjectStore
+	reads int
+}
+
+func (s *importArtifactReadTrap) GetFileReader(context.Context, string) (io.ReadCloser, error) {
+	s.reads++
+	return nil, nil
+}
+
 func (s *importedHistoryTaskStore) GetTask(string) (*model.Task, error) {
 	return s.task, nil
 }
@@ -71,6 +84,40 @@ func newImportedHistoryManager() (*ResourceManager, *importedHistoryRunStore) {
 		RunDetails: model.RunDetails{State: model.RuntimeStateSucceeded},
 	}}
 	return &ResourceManager{runStore: store}, store
+}
+
+func TestImportedHistoryArtifactPathStaysInDestinationNamespace(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	manager, store := newImportedHistoryManager()
+	store.run.Namespace = "tenant-a"
+	reader := &importArtifactReadTrap{}
+	manager.objectStore = reader
+	for _, tc := range []struct {
+		key     string
+		allowed bool
+	}{
+		{"private-artifacts/tenant-a/run/pod/output", true},
+		{"private-artifacts/tenant-b/run/pod/output", false},
+	} {
+		workflow := util.NewWorkflow(&v1alpha1.Workflow{Status: v1alpha1.WorkflowStatus{Nodes: map[string]v1alpha1.NodeStatus{
+			"pod": {Outputs: &v1alpha1.Outputs{Artifacts: []v1alpha1.Artifact{{
+				Name: "output", ArtifactLocation: v1alpha1.ArtifactLocation{S3: &v1alpha1.S3Artifact{Key: tc.key}},
+			}}}},
+		}}})
+		store.run.WorkflowRuntimeManifest = model.LargeText(workflow.ToStringForStore())
+		path, err := manager.ResolveArtifactPath(store.run.UUID, "pod", "output")
+		if tc.allowed {
+			require.NoError(t, err)
+			require.Equal(t, tc.key, path)
+		} else {
+			require.ErrorIs(t, err, ErrImportedArtifactKeyUnauthorized)
+			require.Empty(t, path)
+			require.ErrorIs(t, manager.ReadArtifact(context.Background(), store.run.UUID, "pod", "output", io.Discard), ErrImportedArtifactKeyUnauthorized)
+			require.Zero(t, reader.reads, "foreign object must not be fetched")
+		}
+	}
 }
 
 func TestImportedHistoryRejectsRuntimeMutations(t *testing.T) {
