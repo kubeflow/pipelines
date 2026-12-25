@@ -258,8 +258,8 @@ class Executor:
                 f'{type(value)}: {value!r}. Return a str, int, float, bool, '
                 'list or dict.'
             )
-        if isinstance(value, (list, dict)):
-            # Fail on unserializable contents before write_executor_output()
+        if isinstance(value, (int, list, dict)):
+            # Check integer limits and nested values before the executor
             # opens (and truncates) the metadata file.
             json.dumps(value)
 

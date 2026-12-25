@@ -136,6 +136,25 @@ class ExecutorTest(parameterized.TestCase):
     def test_nested_unsupported_value_leaves_metadata_file_unchanged(
         self, return_value: Union[list, dict], return_type: type
     ) -> None:
+        self._assert_metadata_unchanged(
+            return_value, return_type, TypeError, 'set is not JSON serializable'
+        )
+
+    def test_oversized_integer_leaves_metadata_file_unchanged(self) -> None:
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        if not limit:
+            self.skipTest('Integer string conversion limit is disabled')
+        self._assert_metadata_unchanged(
+            10**limit, int, ValueError, 'Exceeds the limit'
+        )
+
+    def _assert_metadata_unchanged(
+        self,
+        return_value: Union[list, dict, int],
+        return_type: type,
+        error: type,
+        message: str,
+    ) -> None:
         metadata_path = os.path.join(self._test_dir, 'output_metadata.json')
         with open(metadata_path, 'w') as f:
             f.write('{"existing": true}')
@@ -151,7 +170,7 @@ class ExecutorTest(parameterized.TestCase):
             function_to_execute=test_func,
         )
 
-        with self.assertRaisesRegex(TypeError, 'set is not JSON serializable'):
+        with self.assertRaisesRegex(error, message):
             test_executor.write_executor_output(test_func())
 
         with open(metadata_path) as f:
