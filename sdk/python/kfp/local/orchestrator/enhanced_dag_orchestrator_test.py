@@ -16,16 +16,77 @@
 import os
 import tempfile
 import unittest
+from typing import NamedTuple
+from unittest import mock
 
+from kfp import dsl, local
 from kfp.compiler import pipeline_spec_builder
 from kfp.dsl import pipeline_channel
-from kfp.local import io
+from kfp.local import config, io
 from kfp.local.orchestrator.enhanced_dag_orchestrator import ConditionEvaluator
+from kfp.pipeline_spec import pipeline_spec_pb2
+
+
+class LocalConditionTest(unittest.TestCase):
+    @mock.patch.object(config.LocalExecutionConfig, 'instance', None)
+    def test_named_task_output_conditions(self):
+        @dsl.component(base_image='python:3.11', install_kfp_package=False)
+        def score_model() -> NamedTuple(
+            'Scores', [('score', int), ('other', int)]
+        ):
+            return 9, 1
+
+        @dsl.component(base_image='python:3.11', install_kfp_package=False)
+        def record(path: str):
+            from pathlib import Path
+
+            Path(path).touch()
+
+        with tempfile.TemporaryDirectory() as root:
+            selected = os.path.join(root, 'selected')
+            skipped = os.path.join(root, 'skipped')
+            other = os.path.join(root, 'other')
+
+            @dsl.pipeline
+            def check():
+                scores = score_model()
+                with dsl.If(scores.outputs['score'] > 5):
+                    record(path=selected)
+                with dsl.If(scores.outputs['score'] > 100):
+                    record(path=skipped)
+                with dsl.If(scores.outputs['other'] > 5):
+                    record(path=other)
+
+            local.init(
+                runner=local.SubprocessRunner(use_venv=False),
+                pipeline_root=root,
+            )
+            # Unresolved inputs also skip a branch, but log a warning.
+            with self.assertNoLogs(level='WARNING'):
+                check()
+            self.assertTrue(os.path.exists(selected))
+            self.assertFalse(os.path.exists(skipped))
+            self.assertFalse(os.path.exists(other))
 
 
 class ConditionEvaluatorTest(unittest.TestCase):
     def setUp(self):
         self.store = io.IOStore()
+
+    def test_component_input_takes_precedence_over_task_output(self):
+        channel = 'pipelinechannel--score-model-Output'
+        inputs = pipeline_spec_pb2.TaskInputsSpec()
+        inputs.parameters[channel].component_input_parameter = channel
+        self.store.put_parent_input(channel, 0)
+        self.store.put_task_output('score-model', 'Output', 9)
+
+        self.assertTrue(
+            ConditionEvaluator.evaluate_condition(
+                f"int(inputs.parameter_values['{channel}']) == 0",
+                self.store,
+                inputs.parameters,
+            )
+        )
 
     def test_task_output_is_data_for_both_reference_forms(self):
         with tempfile.TemporaryDirectory() as directory:

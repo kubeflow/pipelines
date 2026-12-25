@@ -21,7 +21,7 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Mapping, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -56,7 +56,9 @@ class ConditionEvaluator:
 
     @staticmethod
     def _prepare_condition(
-        condition: str, io_store: io.IOStore
+        condition: str,
+        io_store: io.IOStore,
+        parameters: Mapping[str, Any] | None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Bind channel values and preserve compiler-emitted string data."""
         expression = []
@@ -75,7 +77,7 @@ class ConditionEvaluator:
                 else:
                     reference = direct.group(0)
                 value = ConditionEvaluator._resolve_pipeline_channel(
-                    reference, io_store
+                    reference, io_store, parameters
                 )
                 if value is None:
                     raise ValueError(f'Could not resolve channel: {reference}')
@@ -127,13 +129,16 @@ class ConditionEvaluator:
 
     @staticmethod
     def _resolve_pipeline_channel(
-        channel_ref: str, io_store: io.IOStore
+        channel_ref: str,
+        io_store: io.IOStore,
+        parameters: Mapping[str, Any] | None,
     ) -> Any:
         """Resolve a pipeline channel reference to its actual value.
 
         Args:
             channel_ref: The pipeline channel reference string
             io_store: IOStore containing values
+            parameters: Compiled parameter bindings for the conditional task.
 
         Returns:
             The resolved value
@@ -141,8 +146,24 @@ class ConditionEvaluator:
         # Remove the pipelinechannel-- prefix
         actual_ref = channel_ref.replace('pipelinechannel--', '')
 
-        # Check if this is a task output reference
-        if '-Output' in actual_ref or '--' in actual_ref:
+        # Only the compiled binding unambiguously identifies a named output.
+        binding = (
+            parameters.get(channel_ref) if parameters is not None else None
+        )
+        if binding is not None and binding.HasField('task_output_parameter'):
+            output = binding.task_output_parameter
+            output_task_name = output.producer_task
+            output_key = output.output_parameter_key
+        elif binding is not None and binding.HasField(
+            'component_input_parameter'
+        ):
+            key = binding.component_input_parameter
+            try:
+                return io_store.get_parent_input(key)
+            except (ValueError, KeyError):
+                logging.warning(f'Could not resolve parent input: {key}')
+                return None
+        elif '-Output' in actual_ref or '--' in actual_ref:
             # Parse task output reference: task-name-Output or task-name--output-name
             if '--' in actual_ref:
                 parts = actual_ref.split('--')
@@ -152,14 +173,6 @@ class ConditionEvaluator:
                 parts = actual_ref.split('-Output')
                 output_task_name = parts[0]
                 output_key = 'Output'
-
-            try:
-                return io_store.get_task_output(output_task_name, output_key)
-            except Exception:
-                logging.warning(
-                    f'Could not resolve task output: {output_task_name}.{output_key}'
-                )
-                return None
         else:
             # This is a parent input parameter
             # Try both the stripped name and the full pipelinechannel name
@@ -177,8 +190,20 @@ class ConditionEvaluator:
             logging.warning(f'Could not resolve parent input: {actual_ref}')
             return None
 
+        try:
+            return io_store.get_task_output(output_task_name, output_key)
+        except Exception:
+            logging.warning(
+                f'Could not resolve task output: {output_task_name}.{output_key}'
+            )
+            return None
+
     @staticmethod
-    def evaluate_condition(condition: str, io_store: io.IOStore) -> bool:
+    def evaluate_condition(
+        condition: str,
+        io_store: io.IOStore,
+        parameters: Mapping[str, Any] | None = None,
+    ) -> bool:
         """Evaluate a condition without turning task outputs into Python
         code."""
         if not condition or not condition.strip():
@@ -186,7 +211,7 @@ class ConditionEvaluator:
 
         try:
             expression, values = ConditionEvaluator._prepare_condition(
-                condition, io_store
+                condition, io_store, parameters
             )
             tree = ast.parse(expression, mode='eval')
             return bool(ConditionEvaluator._evaluate_node(tree.body, values))
@@ -716,7 +741,7 @@ def run_enhanced_dag(
             elif kind == TaskKind.CONDITION:
                 condition_expr = task_spec.trigger_policy.condition
                 should_execute = condition_evaluator.evaluate_condition(
-                    condition_expr, io_store
+                    condition_expr, io_store, task_spec.inputs.parameters
                 )
 
                 if not should_execute:
