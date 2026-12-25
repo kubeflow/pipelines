@@ -918,3 +918,35 @@ func TestContainer_InterpolatesPipelineChannelsInConstantInputs(t *testing.T) {
 	printOp2, _ := tc.RunContainerDriver("print-op-2", tc.RootTask, nil, true)
 	require.Equal(t, "Hello world, again.", printOp2.ExecutorInput.GetInputs().GetParameterValues()["text"].GetStringValue())
 }
+
+// GH-13977. A dict or list argument that contains pipeline channels compiles to a struct or list constant whose strings
+// hold the channels' placeholders. The driver replaces each one, at any depth, so that the component gets the values
+// however it reads the parameter: a string that is only the channel takes the channel's value and type, and any other
+// string gets the channel's text.
+// The pipeline's optional note input has no value, so its member of the
+// config dict is null.
+func TestContainer_ResolvesPipelineChannelsInStructAndListConstants(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
+		ParameterValues: map[string]*structpb.Value{
+			"volume_name": structpb.NewStringValue("my-pvc"),
+			"workers":     structpb.NewNumberValue(3),
+		},
+	}, "../../../../test_data/sdk_compiled_pipelines/valid/essential/pipeline_with_channels_in_struct_constant.yaml")
+
+	wantConfig := map[string]interface{}{
+		"n_workers": float64(3),
+		"pvc_name":  "my-pvc",
+		"paths":     map[string]interface{}{"data": "/mnt/my-pvc/data"},
+		"tags":      []interface{}{"my-pvc", "fixed"},
+		"note":      nil,
+	}
+	for _, taskName := range []string{"check-config-arg", "check-config"} {
+		execution, _ := tc.RunContainerDriver(taskName, tc.RootTask, nil, true)
+		config := execution.ExecutorInput.GetInputs().GetParameterValues()["config"]
+		assert.Equal(t, wantConfig, config.AsInterface(), "task %s", taskName)
+	}
+
+	execution, _ := tc.RunContainerDriver("check-items", tc.RootTask, nil, true)
+	items := execution.ExecutorInput.GetInputs().GetParameterValues()["items"]
+	assert.Equal(t, []interface{}{map[string]interface{}{"pvc": "my-pvc", "n_workers": float64(3)}}, items.AsInterface())
+}
