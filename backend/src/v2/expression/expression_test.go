@@ -81,6 +81,36 @@ func TestSelect(t *testing.T) {
 		input:      structpb.NewStructValue(struct2),
 		expression: "struct_value.nested.b",
 		output:     structpb.NewStringValue("B"),
+	}, {
+		name:       "select_map_result",
+		input:      structpb.NewStringValue("[1, 2, 3]"),
+		expression: "parseJson(string_value).map(x, x * 2.0)",
+		output:     mustValue(t, []interface{}{2.0, 4.0, 6.0}),
+	}, {
+		name:       "select_filter_result",
+		input:      structpb.NewStringValue("[1, 2, 3]"),
+		expression: "parseJson(string_value).filter(x, x > 1.0)",
+		output:     mustValue(t, []interface{}{2.0, 3.0}),
+	}, {
+		name:       "select_list_literal",
+		input:      structpb.NewStringValue(""),
+		expression: "[1, 'a', true]",
+		output:     mustValue(t, []interface{}{1.0, "a", true}),
+	}, {
+		name:       "select_map_literal_with_nested_list",
+		input:      structpb.NewStringValue("[1, 2]"),
+		expression: "{'items': parseJson(string_value).map(x, {'v': x})}",
+		output: mustValue(t, map[string]interface{}{
+			"items": []interface{}{
+				map[string]interface{}{"v": 1.0},
+				map[string]interface{}{"v": 2.0},
+			},
+		}),
+	}, {
+		name:       "select_map_with_non_string_keys",
+		input:      structpb.NewStringValue(""),
+		expression: "{1: 'a'}",
+		err:        "failed to convert result to protobuf.Value",
 	}}
 	for _, test := range tt {
 		name := test.name
@@ -173,7 +203,7 @@ func TestCondition(t *testing.T) {
 	for _, test := range tt {
 		name := test.name
 		if name == "" {
-			name = fmt.Sprintf("expr.Condition(condition=%q, {%+v})", test.input, test.condition)
+			name = fmt.Sprintf("expr.Condition(condition=%q, {%+v})", test.condition, test.input)
 		}
 		t.Run(name, func(t *testing.T) {
 			expr, err := expression.New()
@@ -198,4 +228,13 @@ func TestCondition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustValue(t *testing.T, v interface{}) *structpb.Value {
+	t.Helper()
+	value, err := structpb.NewValue(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
 }

@@ -17,11 +17,13 @@ package expression
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker/decls"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/common/types/traits"
 	"github.com/google/cel-go/interpreter/functions"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -105,20 +107,21 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	if err != nil {
 		return nil, fmt.Errorf("evaluation error: %w", err)
 	}
-	raw := result.Value()
-	if _, isProtoMessage := raw.(proto.Message); isProtoMessage {
-		switch v := raw.(type) {
-		case *structpb.ListValue:
-			return structpb.NewListValue(v), nil
-		case *structpb.NullValue:
-			return structpb.NewNullValue(), nil
-		case *structpb.Struct:
-			return structpb.NewStructValue(v), nil
-		default:
-			return nil, fmt.Errorf("failed to convert result to protobuf.Value: unsupported type %T", v)
+	// CEL lists and maps can hold CEL values that structpb.NewValue rejects,
+	// e.g. the results of map() and filter(), so let CEL convert them.
+	switch result.(type) {
+	case traits.Lister, traits.Mapper:
+		native, err := result.ConvertToNative(reflect.TypeOf(&structpb.Value{}))
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
 		}
+		value, ok := native.(*structpb.Value)
+		if !ok {
+			return nil, fmt.Errorf("failed to convert result to protobuf.Value: got %T", native)
+		}
+		return value, nil
 	}
-	resultVal, err := structpb.NewValue(raw)
+	resultVal, err := structpb.NewValue(result.Value())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
 	}
