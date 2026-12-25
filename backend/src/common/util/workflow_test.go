@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -2806,6 +2807,67 @@ func TestWorkflow_ServiceAccountsRejectsExternalTemplateReferences(t *testing.T)
 			require.Error(t, err)
 			assert.Nil(t, accounts)
 			assert.Contains(t, err.Error(), "external workflow template references")
+		})
+	}
+}
+
+func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_SharedChildReachedAtDepthLimitFirst(t *testing.T) {
+	// "shared-node" is first reached through the long path, where the depth limit stops the
+	// search before its child. It must still be searched when reached again as a direct child.
+	workflow := NewWorkflow(&workflowapi.Workflow{
+		Status: workflowapi.WorkflowStatus{
+			Nodes: map[string]workflowapi.NodeStatus{
+				"root-node": {
+					ID:       "root-node",
+					Children: []string{"long-path-1", "shared-node"},
+				},
+				"long-path-1": {
+					ID:       "long-path-1",
+					Children: []string{"long-path-2"},
+				},
+				"long-path-2": {
+					ID:       "long-path-2",
+					Children: []string{"shared-node"},
+				},
+				"shared-node": {
+					ID:       "shared-node",
+					Children: []string{"pod-node"},
+				},
+				"pod-node": {
+					ID:   "pod-node",
+					Type: workflowapi.NodeTypePod,
+					Outputs: &workflowapi.Outputs{
+						Artifacts: workflowapi.Artifacts{
+							{
+								Name: "artifact1",
+								ArtifactLocation: workflowapi.ArtifactLocation{
+									S3: &workflowapi.S3Artifact{
+										Key: "bucket/artifacts/shared-child-key",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+	assert.Equal(t, "bucket/artifacts/shared-child-key",
+		workflow.FindObjectStoreArtifactKeyOrEmpty("root-node", "artifact1"))
+}
+
+func BenchmarkArtifactKeyRepeatedChildren(b *testing.B) {
+	for _, count := range []int{4, 16, 32} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			workflow := NewWorkflow(&workflowapi.Workflow{Status: workflowapi.WorkflowStatus{Nodes: workflowapi.Nodes{
+				"root":    {Children: slices.Repeat([]string{"retry"}, count)},
+				"retry":   {Children: slices.Repeat([]string{"attempt"}, count)},
+				"attempt": {Children: slices.Repeat([]string{"pod"}, count)},
+				"pod":     {},
+			}}})
+			for b.Loop() {
+				workflow.FindObjectStoreArtifactKeyOrEmpty("root", "logs")
+			}
 		})
 	}
 }
