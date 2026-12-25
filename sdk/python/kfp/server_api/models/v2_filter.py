@@ -56,7 +56,7 @@ class V2Filter(object):
     def predicates(self):
         """Gets the predicates of this V2Filter.  # noqa: E501
 
-        All predicates are AND-ed when this filter is applied.  # noqa: E501
+        All predicates are AND-ed when this filter is applied. At most 100 predicates are allowed.  # noqa: E501
 
         :return: The predicates of this V2Filter.  # noqa: E501
         :rtype: list[V2Predicate]
@@ -67,7 +67,7 @@ class V2Filter(object):
     def predicates(self, predicates):
         """Sets the predicates of this V2Filter.
 
-        All predicates are AND-ed when this filter is applied.  # noqa: E501
+        All predicates are AND-ed when this filter is applied. At most 100 predicates are allowed.  # noqa: E501
 
         :param predicates: The predicates of this V2Filter.  # noqa: E501
         :type predicates: list[V2Predicate]

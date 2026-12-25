@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,8 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
@@ -35,6 +38,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -434,6 +438,77 @@ func TestRecoverClearTagsIntent(t *testing.T) {
 				assert.NotNil(t, result)
 				assert.Len(t, result, tt.wantLen)
 			}
+		})
+	}
+}
+
+// Tag predicates are removed from the filter before filter.New, so extractTagFiltersFromFilterSpec
+// must count them toward filter.MaxPredicates.
+func TestExtractTagFiltersFromFilterSpec_PredicateLimit(t *testing.T) {
+	makeFilter := func(tags, others int) string {
+		preds := make([]string, 0, tags+others)
+		for i := 0; i < tags; i++ {
+			preds = append(preds, fmt.Sprintf(`{"key":"tags.k%d","operation":"EQUALS","string_value":"v"}`, i))
+		}
+		for i := 0; i < others; i++ {
+			preds = append(preds, fmt.Sprintf(`{"key":"name","operation":"IS_SUBSTRING","string_value":"v%d"}`, i))
+		}
+		return url.QueryEscape(fmt.Sprintf(`{"predicates":[%s]}`, strings.Join(preds, ",")))
+	}
+
+	_, _, err := extractTagFiltersFromFilterSpec(makeFilter(filter.MaxPredicates, 0))
+	assert.NoError(t, err, "tag predicates at the limit must be accepted")
+
+	for name, spec := range map[string]string{
+		"tags only":       makeFilter(filter.MaxPredicates+1, 0),
+		"tags and others": makeFilter(filter.MaxPredicates/2+1, filter.MaxPredicates/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := extractTagFiltersFromFilterSpec(spec)
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "predicates")
+		})
+	}
+}
+
+// A page token issued before tag filters were recorded is not compared with a tag-only
+// request, so applyTagFiltersToListOptions must count the token's predicates and the
+// requested tags together.
+func TestApplyTagFiltersToListOptions_LegacyTokenPredicateLimit(t *testing.T) {
+	legacyToken := func(predicates int) string {
+		vals := make([]string, predicates)
+		for i := range vals {
+			vals[i] = fmt.Sprintf("%q", fmt.Sprintf("v%d", i))
+		}
+		raw := fmt.Sprintf(`{"KeyFieldName":"UUID","SortByFieldName":"CreatedAtInSec","Filter":{"SUBSTRING":{"pipelines.Name":[%s]}}}`,
+			strings.Join(vals, ","))
+		return base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+	tagSpec := url.QueryEscape(`{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml"}]}`)
+	requested := map[string]string{"team": "ml"}
+
+	for name, tc := range map[string]struct {
+		tokenPredicates int
+		wantErr         bool
+	}{
+		"at the limit":   {tokenPredicates: filter.MaxPredicates - 1},
+		"over the limit": {tokenPredicates: filter.MaxPredicates, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := legacyToken(tc.tokenPredicates)
+			opts, err := list.NewOptionsFromToken(token, 10)
+			require.NoError(t, err)
+			require.False(t, opts.TagFiltersRecorded)
+
+			_, err = applyTagFiltersToListOptions(opts, token, tagSpec, "", requested)
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "predicates")
 		})
 	}
 }

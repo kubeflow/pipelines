@@ -188,6 +188,14 @@ func (t *token) unmarshal(pageToken string) error {
 		}); err != nil {
 			return err
 		}
+		// Page-token filters are client-controlled and skip filter.New, so check their limits here.
+		if err := t.Filter.CheckLimits(); err != nil {
+			return err
+		}
+	}
+	// Each tag filter adds a SQL subquery, so tags count toward the predicate limit.
+	if t.Filter.PredicateCount()+len(t.TagFilters) > filter.MaxPredicates {
+		return filter.NewPredicateLimitError()
 	}
 
 	if envelope != "" && envelope != orderingTokenPrefix(t.OrderingVersion) {
