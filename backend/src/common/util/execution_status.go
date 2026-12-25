@@ -39,6 +39,15 @@ type NodeStatus struct {
 	// template nesting, so it is the field to use for containment checks. Empty for a node with no
 	// enclosing template, such as the workflow's own root.
 	BoundaryID string
+	// TemplateName is the name of the template the node executes, as recorded by the execution
+	// engine. The KFP compiler gives its generated boundaries recognizable template names (the
+	// "entrypoint" DAG, "exit-hook-<dag>-<task>" hook DAGs), which structure alone cannot tell
+	// from a real task's nodes. May be empty.
+	TemplateName string
+	// Hooked is true when the execution engine recorded the node as started by a lifecycle hook or
+	// exit handler (Argo's NodeStatus.NodeFlag.Hooked). A name alone cannot say so: an ordinary
+	// component can be named like the compiler's generated hook templates.
+	Hooked bool
 }
 
 // Abstract interface to encapsulate the resources of the execution runtime specifically
