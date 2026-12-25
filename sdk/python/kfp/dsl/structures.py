@@ -1001,10 +1001,10 @@ def normalize_time_string(duration: str) -> str:
 
     normalized_unit = _DURATION_UNIT_ALIASES.get(unit)
     if normalized_unit is None:
+        supported_units = ', '.join(map(repr, _DURATION_UNIT_ALIASES))
         raise ValueError(
-            f"Unsupported duration unit: '{unit}' in '{duration}'. Use seconds "
-            f"('s', 'sec', 'second'), minutes ('m', 'min', 'minute'), hours "
-            f"('h', 'hr', 'hour'), days ('d', 'day') or weeks ('w', 'week')."
+            f"Unsupported duration unit: '{unit}' in '{duration}'. "
+            f'Use one of: {supported_units}.'
         )
     return value + normalized_unit
 

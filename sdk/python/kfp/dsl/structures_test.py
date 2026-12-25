@@ -704,8 +704,12 @@ class TestConvertDurationToSeconds(parameterized.TestCase):
         )
 
     def test_unsupported_duration_unit(self):
-        with self.assertRaisesRegex(ValueError, 'Unsupported duration unit:'):
+        with self.assertRaisesRegex(
+            ValueError, 'Unsupported duration unit:'
+        ) as ctx:
             structures.convert_duration_to_seconds('1 year')
+        for alias in structures._DURATION_UNIT_ALIASES:
+            self.assertIn(repr(alias), str(ctx.exception))
 
     @parameterized.parameters(
         ['1 ms', '500 milliseconds', '1 month', '2 months', '1 hourz', '1 H']
