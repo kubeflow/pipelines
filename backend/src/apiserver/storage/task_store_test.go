@@ -1323,6 +1323,54 @@ func TestHydrateArtifactsForTask_GetAndList(t *testing.T) {
 	}
 }
 
+func TestHydrateArtifactsForTasksSharesLinkedArtifactsWithinSnapshot(t *testing.T) {
+	db, tasks, _ := initializeTaskStore()
+	defer db.Close()
+	artifacts := NewArtifactStore(db, tasks.time, util.NewUUIDGenerator(), tasks.dbDialect)
+	links := NewArtifactTaskStore(db, util.NewUUIDGenerator(), tasks.dbDialect)
+	artifact, err := artifacts.CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"), Metadata: model.JSONData{"note": "shared"},
+	})
+	require.NoError(t, err)
+	tasks.uuid = util.NewUUIDGenerator()
+	var batch []*model.Task
+	for _, name := range []string{"first", "second"} {
+		task, err := tasks.CreateTask(&model.Task{RunUUID: "run-1", Namespace: "ns1", Name: name})
+		require.NoError(t, err)
+		batch = append(batch, task)
+		for _, key := range []string{"b", "a"} {
+			_, err = links.CreateArtifactTask(&model.ArtifactTask{
+				ArtifactID: artifact.UUID, TaskID: task.UUID, RunUUID: task.RunUUID,
+				Type: model.IOType(apiv2.IOType_OUTPUT), ArtifactKey: key,
+			})
+			require.NoError(t, err)
+		}
+	}
+
+	// SQLite accepts all three builders' placeholder and quoting styles.
+	// Also cover legacy nullable artifact types.
+	_, err = db.Exec("UPDATE artifacts SET Type = NULL WHERE UUID = ?", artifact.UUID)
+	require.NoError(t, err)
+	var previous *model.Artifact
+	for _, name := range []string{"sqlite", "mysql", "pgx"} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, hydrateArtifactsForTasks(db, batch, dialect.NewDBDialect(name)))
+			for _, task := range batch {
+				require.Len(t, task.OutputArtifactsHydrated, 2)
+				for index, key := range []string{"a", "b"} {
+					link := task.OutputArtifactsHydrated[index]
+					require.Equal(t, key, link.Key)
+					require.Equal(t, artifact.Metadata, link.Value.Metadata)
+					require.Same(t, batch[0].OutputArtifactsHydrated[0].Value, link.Value)
+				}
+			}
+			current := batch[0].OutputArtifactsHydrated[0].Value
+			require.NotSame(t, previous, current, "a new hydration must read a fresh snapshot")
+			previous = current
+		})
+	}
+}
+
 func TestHydrateArtifactsForTasks_ClearsExistingSlicesAndOrdersByKey(t *testing.T) {
 	db, taskStore, _ := initializeTaskStore()
 	defer db.Close()

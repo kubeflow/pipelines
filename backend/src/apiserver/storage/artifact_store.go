@@ -1552,7 +1552,7 @@ func (s *reqIDRowScanner) Scan(dest ...any) error {
 func scanArtifactRow(scanner rowScanner) (*model.Artifact, error) {
 	var uuid, namespace string
 	var name, uri, uriHash, description, identityKey sql.NullString
-	var artifactType int32
+	var artifactType sql.NullInt32
 	var createdAtInSec, lastUpdateInSec int64
 	var metadataBytes []byte
 	var numberValue sql.NullFloat64
@@ -1587,7 +1587,7 @@ func scanArtifactRow(scanner rowScanner) (*model.Artifact, error) {
 	artifact := &model.Artifact{
 		UUID:            uuid,
 		Namespace:       namespace,
-		Type:            model.ArtifactType(artifactType),
+		Type:            model.ArtifactType(artifactType.Int32),
 		URIHash:         uriHash.String,
 		Name:            name.String,
 		Description:     description.String,

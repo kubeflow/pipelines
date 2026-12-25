@@ -749,11 +749,12 @@ func (s *RunServer) ListTasks(ctx context.Context, request *apiv2.ListTasksReque
 		return nil, util.Wrap(err, "Failed to get task children")
 	}
 
+	cache := make(taskArtifactCache)
 	apiTasks := make([]*apiv2.PipelineTask, len(tasks))
 	for i, task := range tasks {
 		taskChildren := childTasksByParent[task.UUID]
 		taskChildren = filterTaskChildrenByRun(taskChildren, task.RunUUID)
-		apiTasks[i], err = toAPITask(task, taskChildren)
+		apiTasks[i], err = cache.toAPITask(task, taskChildren)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to convert task to API")
 		}

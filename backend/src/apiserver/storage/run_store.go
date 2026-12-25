@@ -596,18 +596,15 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 	}
 	defer rows.Close()
 
-	// Map tasks by ID for later artifact hydration
-	taskByID := make(map[string]*model.Task)
+	// The query returns each task once. The hydration helper indexes them by ID.
+	var allTasks []*model.Task
 	for rows.Next() {
 		task, err := scanTaskRow(rows)
 		if err != nil {
 			return err
 		}
-		taskByID[task.UUID] = task
+		allTasks = append(allTasks, task)
 		if run, ok := index[task.RunUUID]; ok {
-			if run.Tasks == nil {
-				run.Tasks = []*model.Task{}
-			}
 			run.Tasks = append(run.Tasks, task)
 		}
 	}
@@ -615,15 +612,6 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 		return err
 	}
 
-	if len(taskByID) == 0 {
-		return nil
-	}
-
-	// Hydrate artifacts for these tasks using generalized helper
-	allTasks := make([]*model.Task, 0, len(taskByID))
-	for _, t := range taskByID {
-		allTasks = append(allTasks, t)
-	}
 	if err := hydrateArtifactsForTasks(tx, allTasks, s.dbDialect); err != nil {
 		return err
 	}
