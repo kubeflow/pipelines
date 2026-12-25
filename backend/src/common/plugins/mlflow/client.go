@@ -48,6 +48,12 @@ const (
 	// request for the same KFP run ID.
 	CreateRequestTagKey = "mlflow.kfp.createRequestId"
 
+	// TaskLogicalKeyTagKey stores the canonical KFP logical task key (matching
+	// TaskStore's idx_tasks_logical_key) so CreateRunWithTaskIdentity can
+	// recover an existing nested run across sequential driver restarts without
+	// reusing CreateRequestTagKey.
+	TaskLogicalKeyTagKey = "mlflow.kfp.taskLogicalKey"
+
 	// MaxIdempotentAttempts bounds the retries for any idempotent MLflow call
 	// (reads, set/last-write-wins writes, and the dedup-protected creates). The
 	// MLflow operation context budget is sized to this many per-call timeouts so
@@ -378,6 +384,115 @@ func (c *Client) CreateRun(ctx context.Context, experimentID, runName string, ta
 		}
 	}
 	return "", fmt.Errorf("CreateRun in experiment %q failed after %d attempts: %w", experimentID, MaxIdempotentAttempts, lastErr)
+}
+
+// CreateRunWithTaskIdentity creates or recovers a nested MLflow run identified
+// by (experimentID, parentRunID, taskLogicalKey).
+//
+// Before issuing POST /runs/create, it performs a pre-create SearchRuns lookup
+// scoped to experimentID, ParentRunTagKey, and TaskLogicalKeyTagKey:
+//   - 0 matches: proceeds to create with a fresh CreateRequestTagKey per call.
+//   - 1 match:   returns the existing run ID without modifying its status
+//     (preserving RUNNING, FINISHED, FAILED, and KILLED runs as-is).
+//   - >1 matches or inconclusive search: fails closed without creating a run.
+//
+// Limitations: MLflow tags are non-unique searchable metadata, so concurrent
+// replays for the same task identity or MLflow search-indexing lag can still
+// produce duplicate runs. This method does not provide distributed locking.
+func (c *Client) CreateRunWithTaskIdentity(
+	ctx context.Context,
+	experimentID, runName, parentRunID, taskLogicalKey string,
+	tags []Tag,
+) (string, error) {
+	if experimentID == "" || parentRunID == "" || taskLogicalKey == "" {
+		return "", fmt.Errorf("experimentID, parentRunID, and taskLogicalKey are required")
+	}
+
+	existing, err := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+	if err != nil {
+		return "", err
+	}
+	if existing != "" {
+		return existing, nil
+	}
+
+	requestID := uuid.NewString()
+	callTags := make([]Tag, 0, len(tags)+4)
+	for _, t := range tags {
+		if t.Key == ParentRunTagKey || t.Key == TaskLogicalKeyTagKey || t.Key == IdempotencyTagKey || t.Key == CreateRequestTagKey {
+			continue
+		}
+		callTags = append(callTags, t)
+	}
+	callTags = append(callTags,
+		Tag{Key: ParentRunTagKey, Value: parentRunID},
+		Tag{Key: TaskLogicalKeyTagKey, Value: taskLogicalKey},
+		Tag{Key: IdempotencyTagKey, Value: taskLogicalKey},
+		Tag{Key: CreateRequestTagKey, Value: requestID},
+	)
+
+	var lastErr error
+	for attempt := 0; attempt < MaxIdempotentAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		runID, err := c.createRunOnce(ctx, experimentID, runName, callTags)
+		if err == nil {
+			return runID, nil
+		}
+		if !isRetryableTransientError(err) {
+			return "", err
+		}
+		lastErr = err
+		recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+		if searchErr != nil {
+			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, lastErr, searchErr)
+		}
+		if recovered != "" {
+			return recovered, nil
+		}
+		if attempt < MaxIdempotentAttempts-1 {
+			if !sleepWithContext(ctx, idempotentRetryBackoff(attempt)) {
+				return "", ctx.Err()
+			}
+		}
+	}
+	return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed after %d attempts: %w", experimentID, MaxIdempotentAttempts, lastErr)
+}
+
+// findRunByTaskIdentity searches for runs in experimentID carrying both
+// ParentRunTagKey and TaskLogicalKeyTagKey. It requests up to 2 results so it
+// can distinguish 0 (absent), 1 (reusable), and >1 (ambiguous -> fail closed).
+func (c *Client) findRunByTaskIdentity(ctx context.Context, experimentID, parentRunID, taskLogicalKey string) (string, error) {
+	filter := fmt.Sprintf("tags.`%s` = '%s' AND tags.`%s` = '%s'",
+		ParentRunTagKey, strings.ReplaceAll(parentRunID, "'", "''"),
+		TaskLogicalKeyTagKey, strings.ReplaceAll(taskLogicalKey, "'", "''"))
+	resp, searchErr := c.SearchRuns(ctx, []string{experimentID}, filter, 2, "")
+	if searchErr != nil {
+		return "", fmt.Errorf("task identity search failed in experiment %q: %w", experimentID, searchErr)
+	}
+	if resp.NextPageToken != "" {
+		return "", fmt.Errorf("task identity search returned incomplete page (non-empty next_page_token) for parent %q and logical key %q in experiment %q; failing closed", parentRunID, taskLogicalKey, experimentID)
+	}
+	switch len(resp.Runs) {
+	case 0:
+		return "", nil
+	case 1:
+		var run struct {
+			Info struct {
+				RunID string `json:"run_id"`
+			} `json:"info"`
+		}
+		if err := json.Unmarshal(resp.Runs[0], &run); err != nil {
+			return "", fmt.Errorf("failed to parse searched run: %w", err)
+		}
+		if run.Info.RunID == "" {
+			return "", fmt.Errorf("task identity search matched a run with empty run_id in experiment %q", experimentID)
+		}
+		return run.Info.RunID, nil
+	default:
+		return "", fmt.Errorf("task identity search matched %d runs for parent %q and logical key %q in experiment %q; failing closed", len(resp.Runs), parentRunID, taskLogicalKey, experimentID)
+	}
 }
 
 func (c *Client) createRunOnce(ctx context.Context, experimentID, runName string, tags []Tag) (string, error) {

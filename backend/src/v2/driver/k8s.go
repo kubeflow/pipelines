@@ -69,7 +69,7 @@ func kubernetesPlatformOps(ctx context.Context, clientManager client_manager.Cli
 		dispatcher = plugins.NoOpDispatcher{}
 	}
 	applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-	taskPluginInfo := &plugins.TaskInfo{Name: opts.TaskName}
+	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate)
 	pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 	if dispatchErr != nil {
 		log.Errorf("Failed to dispatch task start: %v", dispatchErr)

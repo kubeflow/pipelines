@@ -81,6 +81,28 @@ func structValuesToStringMap(properties map[string]*structpb.Value) map[string]s
 	return values
 }
 
+// taskInfoFromPipelineTask builds a plugins.TaskInfo carrying the canonical
+// logical task identity fields already populated on taskToCreate. It preserves
+// the distinction between an absent IterationIndex (nil) and an explicit 0.
+func taskInfoFromPipelineTask(task *apiV2.PipelineTask) *plugins.TaskInfo {
+	if task == nil {
+		return &plugins.TaskInfo{}
+	}
+	var iterIdx *int64
+	if attrs := task.GetTypeAttributes(); attrs != nil && attrs.IterationIndex != nil {
+		idx := *attrs.IterationIndex
+		iterIdx = &idx
+	}
+	return &plugins.TaskInfo{
+		Name:           task.GetName(),
+		RunID:          task.GetRunId(),
+		ParentTaskID:   task.GetParentTaskId(),
+		ScopePath:      task.GetScopePath(),
+		TaskType:       task.GetType(),
+		IterationIndex: iterIdx,
+	}
+}
+
 // applyParentPluginCustomProperties propagates the parent task's plugin custom
 // properties to the dispatcher so handlers can recover state (e.g. nested run IDs).
 // This is a no-op when parentTask is nil or has no custom properties.

@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/golang/glog"
+	"github.com/google/uuid"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	commonmlflow "github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -67,10 +69,39 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 		return nil, fmt.Errorf("MLflow request context and client must be non-nil")
 	}
 
-	parentRunTag := commonmlflow.Tag{Key: commonmlflow.ParentRunTagKey, Value: h.runtimeCfg.ParentRunID}
-	nestedRunID, err := requestCtx.Client.CreateRun(ctx, h.runtimeCfg.ExperimentID, taskInfo.Name, []commonmlflow.Tag{parentRunTag})
+	logicalKey, keyErr := util.TaskLogicalKey(
+		taskInfo.RunID,
+		taskInfo.ParentTaskID,
+		taskInfo.ScopePath,
+		taskInfo.Name,
+		int32(taskInfo.TaskType),
+		taskInfo.IterationIndex,
+	)
+	if keyErr != nil {
+		return nil, fmt.Errorf("failed to derive task logical key: %w", keyErr)
+	}
+
+	var nestedRunID string
+	if logicalKey != nil && *logicalKey != "" {
+		nestedRunID, err = requestCtx.Client.CreateRunWithTaskIdentity(
+			ctx,
+			h.runtimeCfg.ExperimentID,
+			taskInfo.Name,
+			h.runtimeCfg.ParentRunID,
+			*logicalKey,
+			nil,
+		)
+	} else {
+		// Fallback when canonical task identity is unavailable: opt into
+		// Client.CreateRun's existing per-invocation recovery path.
+		tags := []commonmlflow.Tag{
+			{Key: commonmlflow.ParentRunTagKey, Value: h.runtimeCfg.ParentRunID},
+			{Key: commonmlflow.IdempotencyTagKey, Value: uuid.NewString()},
+		}
+		nestedRunID, err = requestCtx.Client.CreateRun(ctx, h.runtimeCfg.ExperimentID, taskInfo.Name, tags)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to create task-level MLflow run: %v", err)
+		return nil, fmt.Errorf("failed to create task-level MLflow run: %w", err)
 	}
 	h.nestedRunID = nestedRunID
 	return &MLflowStartResult{RunID: nestedRunID}, nil

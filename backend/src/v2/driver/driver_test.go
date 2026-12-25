@@ -2567,6 +2567,35 @@ func TestUpdateTaskAttemptLocalFieldsAfterCreate_PreservesStatusMetadata(t *test
 	require.Equal(t, apiv2.PipelineTask_RUNNING, updated.GetState())
 }
 
+func TestTaskInfoFromPipelineTask_PreservesIterationIndexPresence(t *testing.T) {
+	parentID := "parent-task-1"
+	absent := taskInfoFromPipelineTask(&apiv2.PipelineTask{
+		Name:         "train",
+		RunId:        "run-1",
+		ParentTaskId: &parentID,
+		ScopePath:    "root.train",
+		Type:         apiv2.PipelineTask_RUNTIME,
+	})
+	assert.Equal(t, "train", absent.Name)
+	assert.Equal(t, "run-1", absent.RunID)
+	assert.Equal(t, "parent-task-1", absent.ParentTaskID)
+	assert.Equal(t, "root.train", absent.ScopePath)
+	assert.Equal(t, apiv2.PipelineTask_RUNTIME, absent.TaskType)
+	assert.Nil(t, absent.IterationIndex)
+
+	zero := int64(0)
+	explicitZero := taskInfoFromPipelineTask(&apiv2.PipelineTask{
+		Name:           "train",
+		RunId:          "run-1",
+		ParentTaskId:   &parentID,
+		ScopePath:      "root.train",
+		Type:           apiv2.PipelineTask_RUNTIME,
+		TypeAttributes: &apiv2.PipelineTask_TypeAttributes{IterationIndex: &zero},
+	})
+	require.NotNil(t, explicitZero.IterationIndex)
+	assert.Equal(t, int64(0), *explicitZero.IterationIndex)
+}
+
 // A $(VAR) reference in a value expands from the entries before it, so the pod
 // has to get user env in spec order. The cache key hashes that same order.
 func Test_initPodSpecPatch_keepsUserEnvOrder(t *testing.T) {

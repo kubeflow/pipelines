@@ -8,7 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sync"
 	"testing"
+	"time"
 
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
@@ -202,20 +205,21 @@ func TestOnTaskStart_MLflowFailure_ReturnsEmptyNestedRunID(t *testing.T) {
 	cleanup := setupSAToken(t)
 	defer cleanup()
 
+	// Return 500 on create (transient) and 400 on search (non-retryable) so the
+	// test exercises CreateRun's fail-closed error path without multi-second
+	// search retry backoff.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/2.0/mlflow/runs/search" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error_code":"BAD_REQUEST","message":"search failed"}`))
+			return
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error_code":"INTERNAL_ERROR","message":"server down"}`))
 	}))
 	defer server.Close()
 
-	runtimeCfg := &commonmlflow.MLflowRuntimeConfig{
-		Endpoint:     server.URL,
-		ParentRunID:  "test-parent-run-id",
-		ExperimentID: "test-exp",
-		AuthType:     "kubernetes",
-		Timeout:      "10s",
-	}
-	handler, _ := NewMLflowTaskHandler(runtimeCfg)
+	handler := newTestMLflowHandler(t, server.URL, "10s")
 
 	nestedRunID, err := handler.OnTaskStart(context.Background(), taskInfoStart)
 	require.Error(t, err)
@@ -986,4 +990,714 @@ func testFormattedTags() []interface{} {
 			"value": "tag-value",
 		},
 	}
+}
+
+type mockMLflowRunRecord struct {
+	id   string
+	tags map[string]string
+}
+
+type mockMLflowSearchRequest struct {
+	experimentIDs []string
+	filter        string
+}
+
+var mlflowTagCondition = regexp.MustCompile("tags\\.`([^`]+)` = '([^']*)'")
+
+func parseMLflowTagFilter(filter string) map[string]string {
+	parsed := make(map[string]string)
+	for _, match := range mlflowTagCondition.FindAllStringSubmatch(filter, -1) {
+		parsed[match[1]] = match[2]
+	}
+	return parsed
+}
+
+func decodeMLflowCreateTags(r *http.Request) (map[string]string, error) {
+	var body struct {
+		Tags []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"tags"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	tags := make(map[string]string, len(body.Tags))
+	for _, tag := range body.Tags {
+		tags[tag.Key] = tag.Value
+	}
+	return tags, nil
+}
+
+func decodeMLflowSearchRequest(r *http.Request) (mockMLflowSearchRequest, error) {
+	var body struct {
+		ExperimentIDs []string `json:"experiment_ids"`
+		Filter        string   `json:"filter"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return mockMLflowSearchRequest{}, err
+	}
+	return mockMLflowSearchRequest{
+		experimentIDs: body.ExperimentIDs,
+		filter:        body.Filter,
+	}, nil
+}
+
+func filterMatchesRun(filter string, tags map[string]string) bool {
+	parsed := parseMLflowTagFilter(filter)
+	idem := parsed[commonmlflow.IdempotencyTagKey]
+	reqID := parsed[commonmlflow.CreateRequestTagKey]
+	return idem != "" && reqID != "" &&
+		tags[commonmlflow.IdempotencyTagKey] == idem &&
+		tags[commonmlflow.CreateRequestTagKey] == reqID
+}
+
+func newTestMLflowHandler(t *testing.T, serverURL, timeout string) *MLflowHandler {
+	t.Helper()
+	handler, err := NewMLflowTaskHandler(&commonmlflow.MLflowRuntimeConfig{
+		Endpoint:     serverURL,
+		ParentRunID:  "test-parent-run-id",
+		ExperimentID: "test-exp",
+		AuthType:     "kubernetes",
+		Timeout:      timeout,
+	})
+	require.NoError(t, err)
+	return handler
+}
+
+func hijackClose(w http.ResponseWriter) error {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		return fmt.Errorf("test server does not support hijacking")
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func TestOnTaskStart_TransientCreateFailure_RecoversCommittedRun(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	var committed []mockMLflowRunRecord
+	var searches []mockMLflowSearchRequest
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			tags, err := decodeMLflowCreateTags(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			id := fmt.Sprintf("nested-run-%d", len(committed)+1)
+			committed = append(committed, mockMLflowRunRecord{id: id, tags: tags})
+			firstAttempt := len(committed) == 1
+			mu.Unlock()
+
+			if firstAttempt {
+				// Simulate a lost response after the server commits the run.
+				if err := hijackClose(w); err != nil {
+					recordErr(err)
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"run":{"info":{"run_id":%q}}}`, id)
+		case "/api/2.0/mlflow/runs/search":
+			req, err := decodeMLflowSearchRequest(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			searches = append(searches, req)
+			var matches []map[string]interface{}
+			for _, run := range committed {
+				if filterMatchesRun(req.filter, run.tags) {
+					matches = append(matches, map[string]interface{}{
+						"info": map[string]interface{}{"run_id": run.id},
+					})
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]interface{}{"runs": matches}); err != nil {
+				recordErr(err)
+			}
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	handler := newTestMLflowHandler(t, server.URL, "5s")
+
+	res, err := handler.OnTaskStart(context.Background(), taskInfoStart)
+	require.NoError(t, err)
+	require.Equal(t, &MLflowStartResult{RunID: "nested-run-1"}, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	require.Len(t, committed, 1, "expected exactly one committed run after recovery")
+	assert.Equal(t, "test-parent-run-id", committed[0].tags[commonmlflow.ParentRunTagKey])
+	idem := committed[0].tags[commonmlflow.IdempotencyTagKey]
+	reqID := committed[0].tags[commonmlflow.CreateRequestTagKey]
+	assert.NotEmpty(t, idem)
+	assert.NotEmpty(t, reqID)
+	assert.NotContains(t, committed[0].tags, commonmlflow.TaskLogicalKeyTagKey, "legacy identity fallback must not attach TaskLogicalKeyTagKey")
+	require.NotEmpty(t, searches, "expected recovery search after transient create failure")
+	for _, s := range searches {
+		assert.Equal(t, []string{"test-exp"}, s.experimentIDs)
+		assert.Equal(t, map[string]string{
+			commonmlflow.IdempotencyTagKey:   idem,
+			commonmlflow.CreateRequestTagKey: reqID,
+		}, parseMLflowTagFilter(s.filter))
+	}
+}
+
+func TestOnTaskStart_SeparateInvocations_UseDistinctIdempotencyKeys(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	var committed []mockMLflowRunRecord
+	var searches []mockMLflowSearchRequest
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			tags, err := decodeMLflowCreateTags(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			id := fmt.Sprintf("nested-run-%d", len(committed)+1)
+			committed = append(committed, mockMLflowRunRecord{id: id, tags: tags})
+			// Drop the second invocation's first create response to force its
+			// recovery search while the first invocation's run is committed.
+			dropSecond := len(committed) == 2
+			mu.Unlock()
+			if dropSecond {
+				if err := hijackClose(w); err != nil {
+					recordErr(err)
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"run":{"info":{"run_id":%q}}}`, id)
+		case "/api/2.0/mlflow/runs/search":
+			req, err := decodeMLflowSearchRequest(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			searches = append(searches, req)
+			var matches []map[string]interface{}
+			for _, run := range committed {
+				if filterMatchesRun(req.filter, run.tags) {
+					matches = append(matches, map[string]interface{}{
+						"info": map[string]interface{}{"run_id": run.id},
+					})
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]interface{}{"runs": matches}); err != nil {
+				recordErr(err)
+			}
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	handler1 := newTestMLflowHandler(t, server.URL, "5s")
+	handler2 := newTestMLflowHandler(t, server.URL, "5s")
+
+	res1, err := handler1.OnTaskStart(context.Background(), taskInfoStart)
+	require.NoError(t, err)
+	res2, err := handler2.OnTaskStart(context.Background(), taskInfoStart)
+	require.NoError(t, err)
+
+	require.Equal(t, &MLflowStartResult{RunID: "nested-run-1"}, res1)
+	require.Equal(t, &MLflowStartResult{RunID: "nested-run-2"}, res2)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	require.Len(t, committed, 2)
+	idem1 := committed[0].tags[commonmlflow.IdempotencyTagKey]
+	req1 := committed[0].tags[commonmlflow.CreateRequestTagKey]
+	idem2 := committed[1].tags[commonmlflow.IdempotencyTagKey]
+	req2 := committed[1].tags[commonmlflow.CreateRequestTagKey]
+	assert.NotEqual(t, idem1, idem2)
+	assert.NotEqual(t, req1, req2)
+	require.NotEmpty(t, searches, "expected recovery search for second invocation")
+	for _, s := range searches {
+		assert.Equal(t, []string{"test-exp"}, s.experimentIDs)
+		assert.Equal(t, map[string]string{
+			commonmlflow.IdempotencyTagKey:   idem2,
+			commonmlflow.CreateRequestTagKey: req2,
+		}, parseMLflowTagFilter(s.filter))
+	}
+}
+
+func TestOnTaskStart_RecoverySearchFailure_FailsClosed(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	createCalls := 0
+	searchCalls := 0
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			mu.Lock()
+			createCalls++
+			mu.Unlock()
+			if err := hijackClose(w); err != nil {
+				recordErr(err)
+			}
+		case "/api/2.0/mlflow/runs/search":
+			mu.Lock()
+			searchCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	handler := newTestMLflowHandler(t, server.URL, "1s")
+
+	res, err := handler.OnTaskStart(context.Background(), taskInfoStart)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "idempotency search could not confirm the run's state")
+	assert.Contains(t, err.Error(), "503")
+	assert.Nil(t, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	assert.Equal(t, 1, createCalls, "must fail closed and not issue another create when search cannot confirm state")
+	assert.GreaterOrEqual(t, searchCalls, 1)
+}
+
+func TestOnTaskStart_ContextDeadlineStopsRetry(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	unblockSearch := make(chan struct{})
+	searchStarted := make(chan struct{})
+	var searchStartedOnce sync.Once
+	var mu sync.Mutex
+	createCalls := 0
+	searchCalls := 0
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			mu.Lock()
+			createCalls++
+			mu.Unlock()
+			if err := hijackClose(w); err != nil {
+				recordErr(err)
+			}
+		case "/api/2.0/mlflow/runs/search":
+			mu.Lock()
+			searchCalls++
+			mu.Unlock()
+			searchStartedOnce.Do(func() { close(searchStarted) })
+			select {
+			case <-unblockSearch:
+			case <-r.Context().Done():
+			}
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	// Close after registering server.Close so LIFO defer unblocks active
+	// search handlers before httptest.Server waits for them to finish.
+	defer close(unblockSearch)
+
+	handler := newTestMLflowHandler(t, server.URL, "5s")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	res, err := handler.OnTaskStart(ctx, taskInfoStart)
+
+	select {
+	case <-searchStarted:
+	default:
+		t.Fatal("expected recovery search to start before context deadline")
+	}
+	require.Error(t, err)
+	// client.go:371 formats searchErr with %v rather than %w, so errors.Is
+	// does not match context.DeadlineExceeded when the deadline expires during
+	// the recovery search.
+	assert.Contains(t, err.Error(), context.DeadlineExceeded.Error())
+	assert.Nil(t, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	assert.Equal(t, 1, createCalls, "must not issue an additional create after context deadline")
+	assert.GreaterOrEqual(t, searchCalls, 1)
+}
+
+func TestOnTaskStart_SequentialReplay_RecoversExistingRun(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	var committed []mockMLflowRunRecord
+	var searches []mockMLflowSearchRequest
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			tags, err := decodeMLflowCreateTags(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			id := fmt.Sprintf("nested-run-%d", len(committed)+1)
+			committed = append(committed, mockMLflowRunRecord{id: id, tags: tags})
+			mu.Unlock()
+			// Simulate process death after MLflow commits R1.
+			if err := hijackClose(w); err != nil {
+				recordErr(err)
+			}
+		case "/api/2.0/mlflow/runs/search":
+			req, err := decodeMLflowSearchRequest(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			searches = append(searches, req)
+			searchNum := len(searches)
+			// Fail the first handler's post-create recovery search (non-retryable
+			// 400) so it exits without learning R1, forcing a fresh handler replay.
+			failPostCreate := searchNum == 2
+			parsed := parseMLflowTagFilter(req.filter)
+			var matches []map[string]interface{}
+			for _, run := range committed {
+				if run.tags[commonmlflow.ParentRunTagKey] == parsed[commonmlflow.ParentRunTagKey] &&
+					run.tags[commonmlflow.TaskLogicalKeyTagKey] == parsed[commonmlflow.TaskLogicalKeyTagKey] {
+					matches = append(matches, map[string]interface{}{
+						"info": map[string]interface{}{"run_id": run.id, "status": "RUNNING"},
+					})
+				}
+			}
+			mu.Unlock()
+			if failPostCreate {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]interface{}{"runs": matches}); err != nil {
+				recordErr(err)
+			}
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	iter0 := int64(0)
+	taskInfo := &plugins.TaskInfo{
+		Name:           "train",
+		RunID:          "kfp-run-1",
+		ParentTaskID:   "parent-task-1",
+		ScopePath:      "root.train",
+		TaskType:       apiV2.PipelineTask_RUNTIME,
+		IterationIndex: &iter0,
+	}
+
+	// First driver process fails after MLflow commits nested-run-1.
+	handler1 := newTestMLflowHandler(t, server.URL, "5s")
+	res1, err := handler1.OnTaskStart(context.Background(), taskInfo)
+	require.Error(t, err)
+	assert.Nil(t, res1)
+
+	// Fresh driver process replays the exact same logical task identity.
+	handler2 := newTestMLflowHandler(t, server.URL, "5s")
+	res2, err := handler2.OnTaskStart(context.Background(), taskInfo)
+	require.NoError(t, err)
+	require.Equal(t, &MLflowStartResult{RunID: "nested-run-1"}, res2)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	require.Len(t, committed, 1, "fresh handler replay must recover nested-run-1 instead of creating a duplicate")
+	assert.NotEmpty(t, committed[0].tags[commonmlflow.TaskLogicalKeyTagKey])
+	assert.NotEmpty(t, committed[0].tags[commonmlflow.CreateRequestTagKey])
+	require.Len(t, searches, 3)
+	for _, s := range searches {
+		assert.Equal(t, []string{"test-exp"}, s.experimentIDs)
+	}
+}
+
+func TestOnTaskStart_SequentialReplay_IsolatesParallelForAndNestedOuter(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	type storedRun struct {
+		experimentID string
+		record       mockMLflowRunRecord
+	}
+	var committed []storedRun
+	var handlerErrs []error
+	recordErr := func(err error) {
+		mu.Lock()
+		handlerErrs = append(handlerErrs, err)
+		mu.Unlock()
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			var body struct {
+				ExperimentID string `json:"experiment_id"`
+				Tags         []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"tags"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			tags := make(map[string]string, len(body.Tags))
+			for _, tag := range body.Tags {
+				tags[tag.Key] = tag.Value
+			}
+			mu.Lock()
+			id := fmt.Sprintf("nested-run-%d", len(committed)+1)
+			committed = append(committed, storedRun{experimentID: body.ExperimentID, record: mockMLflowRunRecord{id: id, tags: tags}})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"run":{"info":{"run_id":%q}}}`, id)
+		case "/api/2.0/mlflow/runs/search":
+			req, err := decodeMLflowSearchRequest(r)
+			if err != nil {
+				recordErr(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			parsed := parseMLflowTagFilter(req.filter)
+			mu.Lock()
+			var matches []map[string]interface{}
+			for _, run := range committed {
+				if len(req.experimentIDs) == 1 && run.experimentID == req.experimentIDs[0] &&
+					run.record.tags[commonmlflow.ParentRunTagKey] == parsed[commonmlflow.ParentRunTagKey] &&
+					run.record.tags[commonmlflow.TaskLogicalKeyTagKey] == parsed[commonmlflow.TaskLogicalKeyTagKey] {
+					matches = append(matches, map[string]interface{}{
+						"info": map[string]interface{}{"run_id": run.record.id, "status": "RUNNING"},
+					})
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]interface{}{"runs": matches}); err != nil {
+				recordErr(err)
+			}
+		default:
+			recordErr(fmt.Errorf("unexpected request path: %s", r.URL.Path))
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	iter0 := int64(0)
+	iter1 := int64(1)
+	cases := []struct {
+		name         string
+		parentRunID  string
+		experimentID string
+		taskInfo     *plugins.TaskInfo
+	}{
+		{
+			name: "no iteration", parentRunID: "p1", experimentID: "exp-1",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: nil},
+		},
+		{
+			name: "explicit zero iteration", parentRunID: "p1", experimentID: "exp-1",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+		},
+		{
+			name: "iteration one", parentRunID: "p1", experimentID: "exp-1",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter1},
+		},
+		{
+			name: "different nested outer parent task", parentRunID: "p1", experimentID: "exp-1",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-1", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+		},
+		{
+			name: "different parent MLflow run", parentRunID: "p2", experimentID: "exp-1",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+		},
+		{
+			name: "different experiment", parentRunID: "p1", experimentID: "exp-2",
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+		},
+	}
+
+	seenIDs := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		h, err := NewMLflowTaskHandler(&commonmlflow.MLflowRuntimeConfig{
+			Endpoint:     server.URL,
+			ParentRunID:  tc.parentRunID,
+			ExperimentID: tc.experimentID,
+			AuthType:     "kubernetes",
+			Timeout:      "5s",
+		})
+		require.NoError(t, err)
+		res, err := h.OnTaskStart(context.Background(), tc.taskInfo)
+		require.NoError(t, err, tc.name)
+		id := res.(*MLflowStartResult).RunID
+		if prev, exists := seenIDs[id]; exists {
+			t.Fatalf("%s unexpectedly reused run %s from %s", tc.name, id, prev)
+		}
+		seenIDs[id] = tc.name
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, handlerErrs)
+	assert.Len(t, committed, len(cases))
+}
+
+func TestOnTaskStart_SequentialReplay_MultipleMatchesFailsClosed(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	createCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/search":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1","status":"RUNNING"}},{"info":{"run_id":"r2","status":"RUNNING"}}]}`))
+		case "/api/2.0/mlflow/runs/create":
+			mu.Lock()
+			createCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	handler := newTestMLflowHandler(t, server.URL, "5s")
+	res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
+		Name:         "train",
+		RunID:        "kfp-run-1",
+		ParentTaskID: "parent-task-1",
+		ScopePath:    "root.train",
+		TaskType:     apiV2.PipelineTask_RUNTIME,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "matched 2 runs")
+	assert.Nil(t, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 0, createCalls)
+}
+
+func TestOnTaskStart_SequentialReplay_PreCreateSearchFailureFailsClosed(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	createCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/search":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error_code":"BAD_REQUEST","message":"search failed"}`))
+		case "/api/2.0/mlflow/runs/create":
+			mu.Lock()
+			createCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	handler := newTestMLflowHandler(t, server.URL, "5s")
+	res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
+		Name:         "train",
+		RunID:        "kfp-run-1",
+		ParentTaskID: "parent-task-1",
+		ScopePath:    "root.train",
+		TaskType:     apiV2.PipelineTask_RUNTIME,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "task identity search failed")
+	assert.Nil(t, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 0, createCalls)
 }

@@ -221,7 +221,7 @@ func DAG(ctx context.Context, opts common.Options, clientManager client_manager.
 	}
 	if opts.IterationIndex < 0 || opts.Task.GetParameterIterator() != nil {
 		applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-		taskPluginInfo = &plugins.TaskInfo{Name: taskName}
+		taskPluginInfo = taskInfoFromPipelineTask(taskToCreate)
 		pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 		if dispatchErr != nil {
 			log.Errorf("Failed to dispatch task start: %v", dispatchErr)
