@@ -35,6 +35,60 @@ type ClonedRuntimeConfig = {
   pipeline_root?: string;
 };
 
+/**
+ * Builds parameter values for a newly selected pipeline version.
+ * Only explicitly edited values are carried forward, and only when the
+ * parameter name and declared type are unchanged. Defaults always come from
+ * the newly selected template.
+ */
+export function getParameterStateForTemplate(
+  specParameters: SpecParameters,
+  previousSpecParameters: SpecParameters,
+  previousUpdatedParameters: RuntimeParameters,
+  editedParameterNames: string[],
+): InitialParameterState {
+  const initialState = getInitialParameterState(specParameters);
+  const updatedParameters: RuntimeParameters = { ...initialState.updatedParameters };
+  const runtimeParameters: RuntimeParameters = { ...initialState.runtimeParameters };
+  const errorMessages: ParameterErrorMessages = { ...initialState.errorMessages };
+  const editedNames = new Set(editedParameterNames);
+
+  Object.entries(specParameters).forEach(([key, parameter]) => {
+    const previousParameter = previousSpecParameters[key];
+    if (
+      !editedNames.has(key) ||
+      !previousParameter ||
+      previousParameter.parameterType !== parameter.parameterType ||
+      !Object.prototype.hasOwnProperty.call(previousUpdatedParameters, key)
+    ) {
+      return;
+    }
+
+    const value = previousUpdatedParameters[key];
+    const parsedValue = convertInput(value, parameter.parameterType);
+    const errorMessage = generateInputValidationErrMsg(
+      parsedValue,
+      parameter.parameterType,
+      parameter.isOptional,
+    );
+
+    updatedParameters[key] = value;
+    runtimeParameters[key] = parsedValue;
+    if (errorMessage) {
+      errorMessages[key] = errorMessage;
+    } else {
+      delete errorMessages[key];
+    }
+  });
+
+  return {
+    errorMessages,
+    isValid: Object.values(errorMessages).every((message) => !message),
+    runtimeParameters,
+    updatedParameters,
+  };
+}
+
 export const protoMap = new Map<string, string>([
   ['NUMBER_DOUBLE', 'double'],
   ['NUMBER_INTEGER', 'integer'],
