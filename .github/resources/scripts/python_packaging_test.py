@@ -82,6 +82,42 @@ class PythonPackagingTest(unittest.TestCase):
         )
         self.assertEqual(versions['protobuf'].split('.')[0], '6')
 
+    def test_status_proto_offline(self) -> None:
+        source = Path('backend/api/v2/google/rpc/status.proto')
+        for directory, command in (
+            ('api', ['make', 'fetch-googleapis']),
+            ('frontend', ['bash', 'scripts/pipelinespec.sh']),
+        ):
+            with (
+                self.subTest(directory=directory),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                for path in (
+                    source,
+                    Path('api/Makefile'),
+                    Path('frontend/scripts/pipelinespec.sh'),
+                ):
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / path, root / path)
+                for tool in ('wget', 'curl', 'protoc'):
+                    stub = root / tool
+                    code = 0 if tool == 'protoc' else 22
+                    stub.write_text(f'#!/bin/sh\nexit {code}\n')
+                    stub.chmod(0o755)
+                target = root / 'api/v2alpha1/google/rpc/status.proto'
+                target.parent.mkdir(parents=True)
+                target.write_text('partial download')
+                subprocess.run(
+                    command,
+                    cwd=root / directory,
+                    env={'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'},
+                    check=True,
+                )
+                self.assertEqual(
+                    target.read_bytes(), (ROOT / source).read_bytes()
+                )
+
     def test_backend_compiler_reuses_proto_downloader(self) -> None:
         """Keep compiler dependencies and retry behavior in the API
         Makefile."""
@@ -92,6 +128,8 @@ class PythonPackagingTest(unittest.TestCase):
             .split('# 3. Start', 1)[0]
         )
         self.assertIn('COPY api/Makefile ./api/Makefile', compiler)
+        source = 'backend/api/v2/google/rpc/status.proto'
+        self.assertIn(f'COPY {source} ./{source}', compiler)
         self.assertIn(
             'RUN make -C api fetch-protos && \\\n'
             '    python3 /workspace/api/v2alpha1/python/generate_proto.py',
