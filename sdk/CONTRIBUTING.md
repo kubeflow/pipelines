@@ -133,5 +133,16 @@ Note: `kfp` is not currently fully mypy-compliant. Consider substituting the pat
 #### Pre-commit [Recommended]
 Consider using [`pre-commit`](https://github.com/pre-commit/pre-commit) with the provided [`.pre-commit-config.yaml`](https://github.com/kubeflow/pipelines/blob/master/.pre-commit-config.yaml) to implement the above changes:
 ```sh
+# Install the hook once
 uv run pre-commit install
+
+# Check staged files
+uv run pre-commit run
+
+# Check a specific file
+uv run pre-commit run --files sdk/python/kfp/dsl/pipeline_task.py
+
+# Check all tracked files in the repository
+uv run pre-commit run --all-files
+
 ```
