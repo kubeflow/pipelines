@@ -23,8 +23,8 @@ set -ex
 
 GCR_IMAGE_TAG=${GCR_IMAGE_TAG:-latest}
 
-KFP_MANIFEST_DIR="${DIR}/manifests"
-pushd ${KFP_MANIFEST_DIR}
+KFP_MANIFEST_DIR="${DIR}/manifests/kustomize"
+pushd "${KFP_MANIFEST_DIR}"
 
 if ! which kustomize; then
   # Download kustomize cli tool
@@ -42,40 +42,45 @@ fi
 
 if [ -z "$KFP_DEPLOY_RELEASE" ]; then
   echo "Deploying KFP in working directory..."
-  KFP_MANIFEST_DIR=${DIR}/manifests
 
-  pushd ${KFP_MANIFEST_DIR}/cluster-scoped-resources
+  pushd "${KFP_MANIFEST_DIR}/cluster-scoped-resources"
   kustomize build | kubectl apply -f -
-  kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+  kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
   popd
 
-  pushd ${KFP_MANIFEST_DIR}/dev
+  pushd "${KFP_MANIFEST_DIR}/env/dev"
   # This is the recommended approach to do this.
   # reference: https://github.com/kubernetes-sigs/kustomize/blob/master/docs/eschewedFeatures.md#build-time-side-effects-from-cli-args-or-env-variables
-  kustomize edit set image gcr.io/ml-pipeline/api-server=${GCR_IMAGE_BASE_DIR}/api-server:${GCR_IMAGE_TAG}
-  kustomize edit set image gcr.io/ml-pipeline/persistenceagent=${GCR_IMAGE_BASE_DIR}/persistenceagent:${GCR_IMAGE_TAG}
-  kustomize edit set image gcr.io/ml-pipeline/scheduledworkflow=${GCR_IMAGE_BASE_DIR}/scheduledworkflow:${GCR_IMAGE_TAG}
-  kustomize edit set image gcr.io/ml-pipeline/frontend=${GCR_IMAGE_BASE_DIR}/frontend:${GCR_IMAGE_TAG}
-  kustomize edit set image gcr.io/ml-pipeline/viewer-crd-controller=${GCR_IMAGE_BASE_DIR}/viewer-crd-controller:${GCR_IMAGE_TAG}
+  kustomize edit set image ghcr.io/kubeflow/kfp-api-server=${GCR_IMAGE_BASE_DIR}/api-server:${GCR_IMAGE_TAG}
+  kustomize edit set image ghcr.io/kubeflow/kfp-persistence-agent=${GCR_IMAGE_BASE_DIR}/persistenceagent:${GCR_IMAGE_TAG}
+  kustomize edit set image ghcr.io/kubeflow/kfp-scheduled-workflow-controller=${GCR_IMAGE_BASE_DIR}/scheduledworkflow:${GCR_IMAGE_TAG}
+  kustomize edit set image ghcr.io/kubeflow/kfp-frontend=${GCR_IMAGE_BASE_DIR}/frontend:${GCR_IMAGE_TAG}
+  kustomize edit set image ghcr.io/kubeflow/kfp-viewer-crd-controller=${GCR_IMAGE_BASE_DIR}/viewer-crd-controller:${GCR_IMAGE_TAG}
   cat kustomization.yaml
 
   kustomize build | kubectl apply -f -
   popd
 else
-  # exclude SDK release tags
-  KFP_LATEST_RELEASE=$(git tag --sort=v:refname | grep -v "sdk-" | tail -1)
+  # Exclude SDK, prerelease and unrelated tags.
+  KFP_LATEST_RELEASE=$(git tag --sort=v:refname | grep -E '^[0-9]+[.][0-9]+[.][0-9]+$' | tail -1)
+  : "${KFP_LATEST_RELEASE:?No stable backend release tag found}"
   echo "Deploying KFP release $KFP_LATEST_RELEASE"
 
   # temporarily checkout last release tag
-  git checkout $KFP_LATEST_RELEASE
+  git checkout "$KFP_LATEST_RELEASE"
 
-  pushd ${KFP_MANIFEST_DIR}/cluster-scoped-resources
+  pushd "${KFP_MANIFEST_DIR}/cluster-scoped-resources"
   kustomize build | kubectl apply -f -
 
-  kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+  kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
+  case "$KFP_LATEST_RELEASE" in
+    2.*)
+      kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+      ;;
+  esac
   popd
 
-  pushd ${KFP_MANIFEST_DIR}/dev
+  pushd "${KFP_MANIFEST_DIR}/env/dev"
   kustomize build | kubectl apply -f -
   popd
 
