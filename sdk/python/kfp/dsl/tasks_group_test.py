@@ -192,13 +192,21 @@ class ExitHandlerTest(unittest.TestCase):
 
 class TestConditionValidation(unittest.TestCase):
 
+    def setUp(self):
+
+        @dsl.component
+        def noop():
+            pass
+
+        self.noop = noop
+
     def test_if_rejects_channel(self):
         with self.assertRaisesRegex(TypeError, 'Expected a condition'):
 
             @dsl.pipeline
             def my_pipeline(flag: bool):
                 with dsl.If(flag):
-                    pass
+                    self.noop()
 
     def test_elif_rejects_channel(self):
         with self.assertRaisesRegex(TypeError, 'Expected a condition'):
@@ -206,6 +214,6 @@ class TestConditionValidation(unittest.TestCase):
             @dsl.pipeline
             def my_pipeline(flag: bool):
                 with dsl.If(flag == True):
-                    pass
+                    self.noop()
                 with dsl.Elif(flag):
-                    pass
+                    self.noop()
