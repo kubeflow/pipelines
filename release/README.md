@@ -418,6 +418,27 @@ package-path Go builds before using this qualification path.
 
 ## Qualification and publication gates
 
+### Downstream SDK compatibility
+
+For releases that include the Python SDK, `preflight` checks the proposed KFP
+version against the declared requirements for `kubeflow[pipelines]` in the
+[latest PyPI release](https://pypi.org/project/kubeflow/) and on
+[SDK main](https://github.com/kubeflow/sdk/blob/main/pyproject.toml).
+For example, a requirement of `kfp[kubernetes]>=2.17,<2.18` excludes 2.18.0.
+This check covers declared version ranges only. It does not install packages
+or establish runtime compatibility.
+
+If either source excludes the version or cannot be verified, coordinate with
+[SDK maintainers](https://github.com/kubeflow/sdk/issues) and document the
+limitation in the SDK release notes. Preflight warns without prompting.
+`create-sdk-tag`, `publish-sdks` and `create-sdk-release` each refresh the
+check before publishing. Enter `y` to acknowledge the warning and continue.
+The default stops the step. An unchanged warning needs one acknowledgment
+per invocation. Changed warnings and resumed invocations prompt again, even
+with `--force`. Dry runs and backend-only releases skip the lookup.
+
+### Release qualification
+
 Preparation creates the version PR without creating or pushing release tags.
 The explicitly recorded `version_pr_url` may identify a follow-up fixes PR on a
 differently named branch. It must still belong to `kubeflow/pipelines`, be merged
