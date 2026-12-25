@@ -129,6 +129,20 @@ class ForLoopTest(parameterized.TestCase):
             ),
             'expected_serialization_value': '{{channel:task=task1;name=output2-loop-item;type=Dict;}}',
         },
+        {
+            'channel': pipeline_channel.PipelineParameterChannel(
+                name='param_nullable',
+                channel_type='List[str | None]',
+            ),
+            'expected_serialization_value': '{{channel:task=;name=param_nullable-loop-item;type=str;}}',
+        },
+        {
+            'channel': pipeline_channel.PipelineParameterChannel(
+                name='param_optional',
+                channel_type='List[typing.Optional[str]]',
+            ),
+            'expected_serialization_value': '{{channel:task=;name=param_optional-loop-item;type=str;}}',
+        },
     )
     def test_loop_parameter_argument_from_pipeline_channel(
         self, channel, expected_serialization_value
@@ -242,6 +256,25 @@ class ForLoopTest(parameterized.TestCase):
     )
     def test_name_is_loop_argument(self, name, expected_result):
         self.assertEqual(name_is_loop_argument(name), expected_result)
+
+    @parameterized.parameters(
+        {'dict_type': 'Dict[str, str | None]'},
+        {'dict_type': 'Dict[str, typing.Optional[str]]'},
+    )
+    def test_loop_argument_variable_normalizes_nullable_value_type(
+        self, dict_type: str
+    ) -> None:
+        loop_argument = for_loop.LoopParameterArgument.from_pipeline_channel(
+            pipeline_channel.PipelineParameterChannel(
+                name='param1',
+                channel_type=f'List[{dict_type}]',
+            )
+        )
+        loop_arg_var = for_loop.LoopArgumentVariable(
+            loop_argument=loop_argument,
+            subvar_name='a',
+        )
+        self.assertEqual(loop_arg_var.channel_type, 'str')
 
     @parameterized.parameters(
         {'subvar_name': 'a', 'valid': True},

@@ -5824,6 +5824,71 @@ class TestFanInTaskOutputs(unittest.TestCase):
             def my_pipeline():
                 consume(models=[produce().output])
 
+    def test_nullable_loop_item_types_compile(self) -> None:
+
+        @dsl.component
+        def consume(value: str) -> None:
+            print(value)
+
+        @dsl.pipeline
+        def input_loop(values: List[Optional[str]]) -> None:
+            with dsl.ParallelFor(values) as value:
+                consume(value=value)
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, Optional[str]]]:
+            return [{'label': 'a'}]
+
+        @dsl.pipeline
+        def dict_loop() -> None:
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(value=record.label)
+
+        input_loop_parameters = input_loop.pipeline_spec.components[
+            'comp-for-loop-1'
+        ].input_definitions.parameters
+        self.assertEqual(
+            input_loop_parameters[
+                'pipelinechannel--values-loop-item'
+            ].parameter_type,
+            type_utils.STRING,
+        )
+
+        dict_loop_parameters = dict_loop.pipeline_spec.components[
+            'comp-for-loop-1'
+        ].input_definitions.parameters
+        self.assertEqual(
+            dict_loop_parameters[
+                'pipelinechannel--produce-records-Output-loop-item'
+            ].parameter_type,
+            type_utils.STRUCT,
+        )
+
+    def test_nullable_loop_record_field_list_compiles(self) -> None:
+
+        @dsl.component
+        def consume(values: List[int]) -> None:
+            print(values)
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, Optional[int]]]:
+            return [{'score': 1}]
+
+        @dsl.pipeline
+        def my_pipeline() -> None:
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(values=[record.score])
+
+        loop_component = my_pipeline.pipeline_spec.components['comp-for-loop-1']
+        consume_input = loop_component.dag.tasks['consume'].inputs.parameters[
+            'values'
+        ]
+        self.assertEqual(consume_input.WhichOneof('kind'), 'parameter_list')
+        self.assertEqual(
+            consume_input.parameter_list.items[0].parameter_expression_selector,
+            'parseJson(string_value)["score"]',
+        )
+
     def test_channel_list_requires_list_typed_destination(self):
 
         @dsl.component

@@ -61,7 +61,8 @@ jobs:
       matrix:
         python: [
           { 'version': '3.11' },
-          { 'version': '3.13' }
+          { 'version': '3.13' },
+          { 'version': '3.14' }
         ]
     steps:
       - name: Checkout code
@@ -73,6 +74,7 @@ jobs:
         uses: ./.github/actions/setup-python
         with:
           python-version: ${{matrix.python.version}}
+          extra: test
 
       - name: Install protobuf dependencies & generate proto files
         id: install-protobuf-deps

@@ -112,7 +112,7 @@ def _has_guessed_type(
     declared_type = for_loop._get_subvar_type(member.loop_argument.channel_type)
     return (
         declared_type is None
-        or type_utils.get_parameter_type(declared_type) is None
+        or type_utils.get_parameter_type(member.channel_type) is None
     )
 
 

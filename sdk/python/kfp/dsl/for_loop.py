@@ -237,7 +237,9 @@ class LoopParameterArgument(pipeline_channel.PipelineParameterChannel):
             items=channel,
             name_override=channel.name + '-' + LOOP_ITEM_NAME_BASE,
             task_name=channel.task_name,
-            channel_type=_get_loop_item_type(channel.channel_type) or 'String',
+            channel_type=type_annotations.maybe_strip_optional_from_annotation_string(
+                _get_loop_item_type(channel.channel_type) or 'String'
+            ),
         )
 
     @classmethod
@@ -385,8 +387,9 @@ class LoopArgumentVariable(pipeline_channel.PipelineParameterChannel):
                 subvar_name=subvar_name,
             ),
             task_name=loop_argument.task_name,
-            channel_type=_get_subvar_type(loop_argument.channel_type)
-            or 'String',
+            channel_type=type_annotations.maybe_strip_optional_from_annotation_string(
+                _get_subvar_type(loop_argument.channel_type) or 'String'
+            ),
         )
 
     @property
