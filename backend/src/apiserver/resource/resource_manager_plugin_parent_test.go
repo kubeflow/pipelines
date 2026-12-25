@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -62,9 +63,20 @@ type fakeMLflow struct {
 	runs     map[string]*fakeMLflowRun
 	updates  int
 	requests int
-	getFails bool
+	// getStatus makes runs/get answer with this HTTP status; 0 means success.
+	getStatus int
+	// getDelay holds every runs/get answer back for this long.
+	getDelay time.Duration
 	// gets lists the workspace header of every runs/get request.
 	gets []string
+	url  string
+}
+
+// useTimeout sets the MLflow client timeout. A 5xx is retried until it passes,
+// so a short one ends the lookup with a deadline while MLflow keeps answering.
+func (f *fakeMLflow) useTimeout(t *testing.T, timeout string) {
+	t.Helper()
+	setupMLflowViperConfigWithTimeout(t, f.url, timeout)
 }
 
 func startFakeMLflow(t *testing.T) *fakeMLflow {
@@ -72,12 +84,19 @@ func startFakeMLflow(t *testing.T) *fakeMLflow {
 	fake := &fakeMLflow{runs: map[string]*fakeMLflowRun{}}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
+	fake.url = server.URL
 	setupTestSAToken(t, "test-sa-token")
 	setupMLflowViperConfig(t, server.URL)
 	return fake
 }
 
 func (f *fakeMLflow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	delay := f.getDelay
+	f.mu.Unlock()
+	if r.URL.Path == "/api/2.0/mlflow/runs/get" {
+		time.Sleep(delay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests++
@@ -96,6 +115,8 @@ func (f *fakeMLflow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/2.0/mlflow/experiments/get-by-name":
 		reply(map[string]any{"experiment": map[string]string{"experiment_id": "mlflow-exp-1", "name": "Default"}})
+	case "/api/2.0/mlflow/experiments/get":
+		reply(map[string]any{"experiment": map[string]string{"experiment_id": "mlflow-exp-1", "name": "Default"}})
 	case "/api/2.0/mlflow/runs/create":
 		id := fmt.Sprintf("parent-%d", len(f.runs)+1)
 		f.runs[id] = &fakeMLflowRun{status: "RUNNING", tags: body.Tags}
@@ -103,8 +124,12 @@ func (f *fakeMLflow) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/2.0/mlflow/runs/get":
 		f.gets = append(f.gets, r.Header.Get("X-MLflow-Workspace"))
 		run := f.runs[r.URL.Query().Get("run_id")]
-		if f.getFails || run == nil {
-			http.Error(w, "unavailable", http.StatusInternalServerError)
+		if f.getStatus != 0 {
+			http.Error(w, "unavailable", f.getStatus)
+			return
+		}
+		if run == nil {
+			http.Error(w, "unknown run", http.StatusInternalServerError)
 			return
 		}
 		reply(map[string]any{"run": map[string]any{
@@ -225,8 +250,11 @@ func TestReportWorkflowResource_AdoptedRecurringRunClosesPluginParent(t *testing
 	row, err := fixture.manager.GetRun(fixture.run.UUID)
 	require.NoError(t, err)
 	require.NotNil(t, row.PluginsOutputString)
-	assert.Contains(t, string(*row.PluginsOutputString), "parent-1")
-	assert.Contains(t, string(*row.PluginsOutputString), "mlflow-exp-1")
+	outputs, err := apiserverPlugins.DeserializePluginsOutput(row.PluginsOutputString)
+	require.NoError(t, err)
+	assert.Equal(t, "parent-1", apiserverPlugins.GetStringEntry(outputs["mlflow"], "root_run_id"))
+	assert.Equal(t, "mlflow-exp-1", apiserverPlugins.GetStringEntry(outputs["mlflow"], "experiment_id"))
+	assert.Equal(t, "Default", apiserverPlugins.GetStringEntry(outputs["mlflow"], "experiment_name"))
 	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
 	// The lookup is scoped to the Workflow's namespace.
 	assert.Equal(t, []string{fixture.run.Namespace}, mlflow.gets)
@@ -265,10 +293,12 @@ func TestReportWorkflowResource_LeavesUnconfirmedPluginParentAlone(t *testing.T)
 	}
 }
 
-func TestReportWorkflowResource_AdoptionSurvivesMLflowOutage(t *testing.T) {
+// A status that is not retried keeps the test fast; the retried case is
+// covered by TestReportWorkflowResource_MLflowOutageDoesNotHoldReport.
+func TestReportWorkflowResource_AdoptionSurvivesMLflowError(t *testing.T) {
 	mlflow := startFakeMLflow(t)
 	fixture := loseRunRow(t, true)
-	mlflow.getFails = true
+	mlflow.getStatus = http.StatusForbidden
 
 	require.NoError(t, fixture.report(t, nil))
 
@@ -312,4 +342,279 @@ func TestReportWorkflowResource_AdoptionWithoutPluginParentsSkipsMLflow(t *testi
 			assert.Equal(t, before, after)
 		})
 	}
+}
+
+// The terminal report gets another chance when MLflow was unavailable while
+// the run was adopted.
+func TestReportWorkflowResource_TerminalReportRecoversParentMissedDuringAdoption(t *testing.T) {
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusForbidden
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	require.Nil(t, row.PluginsOutputString)
+	mlflow.getStatus = 0
+
+	require.NoError(t, fixture.report(t, nil))
+
+	row, err = fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	require.NotNil(t, row.PluginsOutputString)
+	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
+}
+
+// If MLflow is still unreachable at the terminal report, the report is retried
+// like one for a run whose row holds the parent. Labeling it final would leave
+// the parent open for good.
+func TestReportWorkflowResource_TerminalReportDefersWhileMLflowIsUnavailable(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	mlflow.useTimeout(t, "1s")
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusServiceUnavailable
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+
+	err := fixture.report(t, nil)
+
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable), "unexpected report result: %v", err)
+	row, getErr := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, getErr)
+	assert.Nil(t, row.PluginsOutputString)
+	assert.Equal(t, "RUNNING", mlflow.status("parent-1"))
+	live, getErr := fixture.store.ExecClient().Execution(fixture.run.Namespace).Get(
+		context.Background(), fixture.run.K8SName, v1.GetOptions{})
+	require.NoError(t, getErr)
+	assert.False(t, live.PersistedFinalState())
+
+	mlflow.getStatus = 0
+	require.NoError(t, fixture.report(t, nil))
+
+	row, getErr = fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, getErr)
+	assert.NotNil(t, row.PluginsOutputString)
+	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
+}
+
+// A run first seen at its terminal report has no later report to adopt it, so
+// an unavailable plugin backend defers the report before any row is stored.
+func TestReportWorkflowResource_AdoptionAtTerminalReportDefersWhileMLflowIsUnavailable(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	mlflow.useTimeout(t, "1s")
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusServiceUnavailable
+
+	err := fixture.report(t, nil)
+
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable), "unexpected report result: %v", err)
+	_, getErr := fixture.manager.GetRun(fixture.run.UUID)
+	require.True(t, util.IsUserErrorCodeMatch(getErr, codes.NotFound), "the run row must not be stored: %v", getErr)
+	assert.Equal(t, "RUNNING", mlflow.status("parent-1"))
+
+	mlflow.getStatus = 0
+	require.NoError(t, fixture.report(t, nil))
+
+	row, getErr := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, getErr)
+	assert.NotNil(t, row.PluginsOutputString)
+	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
+}
+
+// A definitive answer such as 403 will not change on a retry, and a deferred
+// terminal report is requeued without limit, so the report goes on.
+func TestReportWorkflowResource_TerminalReportDoesNotDeferOnPermanentLookupError(t *testing.T) {
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusForbidden
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+
+	require.NoError(t, fixture.report(t, nil))
+
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, row.PluginsOutputString)
+	assert.Equal(t, "RUNNING", mlflow.status("parent-1"))
+	live, err := fixture.store.ExecClient().Execution(fixture.run.Namespace).Get(
+		context.Background(), fixture.run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	assert.True(t, live.PersistedFinalState())
+}
+
+// A 500 can be the permanent answer for one run, so it is not deferred even
+// when the final budget runs out while MLflow keeps answering.
+func TestReportWorkflowResource_TerminalReportDoesNotDeferOnInternalServerError(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 500*time.Millisecond)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusInternalServerError
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+
+	require.NoError(t, fixture.report(t, nil))
+
+	live, err := fixture.store.ExecClient().Execution(fixture.run.Namespace).Get(
+		context.Background(), fixture.run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	assert.True(t, live.PersistedFinalState())
+}
+
+// The adoption attempt just failed, so the terminal block of the same report
+// does not repeat it.
+func TestReportWorkflowResource_AdoptionAtTerminalReportLooksUpParentOnce(t *testing.T) {
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusForbidden
+
+	require.NoError(t, fixture.report(t, nil))
+
+	assert.Len(t, mlflow.gets, 1)
+}
+
+// No plugin call that a later report can repeat may hold a report for more
+// than 10 s.
+func TestPluginParentTimeoutIsAtMostTenSeconds(t *testing.T) {
+	assert.LessOrEqual(t, pluginParentTimeout, 10*time.Second)
+}
+
+func shortenPluginParentTimeouts(t *testing.T, repeatable, final time.Duration) {
+	t.Helper()
+	previousRepeatable, previousFinal := pluginParentTimeout, pluginParentFinalTimeout
+	pluginParentTimeout, pluginParentFinalTimeout = repeatable, final
+	t.Cleanup(func() { pluginParentTimeout, pluginParentFinalTimeout = previousRepeatable, previousFinal })
+}
+
+// A run adopted from a terminal report has no later report to retry from, so
+// its lookup may take the longer budget.
+func TestReportWorkflowResource_AdoptionAtTerminalReportWaitsForASlowLookup(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getDelay = 600 * time.Millisecond
+
+	require.NoError(t, fixture.report(t, nil))
+
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	require.NotNil(t, row.PluginsOutputString)
+	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
+}
+
+// A later report can look the parent up again, so the first lookup of a
+// running workflow stays short.
+func TestReportWorkflowResource_AdoptionOfRunningWorkflowKeepsTheShortBudget(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getDelay = 2 * time.Second
+
+	started := time.Now()
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+
+	assert.Less(t, time.Since(started), 1500*time.Millisecond)
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, row.PluginsOutputString)
+}
+
+// The terminal report is the last chance to find a parent that the adoption
+// missed, so it may wait as long as a first terminal report does.
+func TestReportWorkflowResource_TerminalReportWaitsForASlowLookup(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusForbidden
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+	mlflow.getStatus = 0
+	mlflow.getDelay = 600 * time.Millisecond
+
+	require.NoError(t, fixture.report(t, nil))
+
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	require.NotNil(t, row.PluginsOutputString)
+	assert.Equal(t, "FINISHED", mlflow.status("parent-1"))
+}
+
+// A removed orphan is never reported again, so finding its parents may wait
+// as long as a first terminal report does.
+func TestReportWorkflowResource_OrphanRemovalWaitsForASlowLookup(t *testing.T) {
+	shortenPluginParentTimeouts(t, 200*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, false)
+	mlflow.getDelay = 600 * time.Millisecond
+
+	requireOrphanRemoved(t, fixture, fixture.report(t, nil))
+
+	assert.Equal(t, "FAILED", mlflow.status("parent-1"))
+}
+
+// MLflow answering 5xx makes the client retry for about 20 seconds, which must
+// not be held against the persistence agent's report.
+func TestReportWorkflowResource_MLflowOutageDoesNotHoldReport(t *testing.T) {
+	shortenPluginParentTimeouts(t, 300*time.Millisecond, 5*time.Second)
+	mlflow := startFakeMLflow(t)
+	fixture := loseRunRow(t, true)
+	mlflow.getStatus = http.StatusServiceUnavailable
+
+	started := time.Now()
+	require.NoError(t, fixture.report(t, func(workflow *util.Workflow) {
+		workflow.Status.Phase = v1alpha1.WorkflowRunning
+	}))
+
+	assert.Less(t, time.Since(started), 5*time.Second)
+	assert.NotEmpty(t, mlflow.gets)
+	row, err := fixture.manager.GetRun(fixture.run.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, row.PluginsOutputString)
+}
+
+// A one-off run stores its plugin output when it is created, so an annotation
+// that someone with edit rights puts on its Workflow must not end any parent.
+func TestReportWorkflowResource_TerminalReportIgnoresPluginParentsOfStoredOneOffRun(t *testing.T) {
+	mlflow := startFakeMLflow(t)
+	store, manager, experiment := initWithExperiment(t)
+	t.Cleanup(func() { store.Close() })
+	run, err := manager.CreateRun(context.Background(), &model.Run{
+		DisplayName:  "stored-one-off",
+		ExperimentId: experiment.UUID,
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, manager.runStore.UpdateRunPluginsOutput(run.UUID, nil))
+	stored, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Nil(t, stored.PluginsOutputString)
+	mlflow.runs["foreign-parent"] = &fakeMLflowRun{
+		status: "RUNNING",
+		tags:   []commonmlflow.Tag{{Key: "kfp.pipeline_run_id", Value: run.UUID}},
+	}
+	executions := store.ExecClient().Execution(run.Namespace)
+	live, err := executions.Get(context.Background(), run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	workflow := live.(*util.Workflow)
+	workflow.Annotations[apiserverPlugins.AnnotationKeyPluginParents] = `{"mlflow":"foreign-parent"}`
+	workflow.Status.Phase = v1alpha1.WorkflowSucceeded
+	_, err = executions.Update(context.Background(), workflow, v1.UpdateOptions{})
+	require.NoError(t, err)
+
+	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
+
+	require.NoError(t, err)
+	assert.Empty(t, mlflow.gets)
+	assert.Equal(t, "RUNNING", mlflow.status("foreign-parent"))
 }

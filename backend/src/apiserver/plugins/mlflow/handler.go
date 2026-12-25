@@ -18,7 +18,10 @@ package mlflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -209,6 +212,10 @@ func (h *Handler) syncOnRunTerminal(ctx context.Context, run *apiserverPlugins.P
 	return h.syncMLflowRuns(ctx, run, runCfg, apiserverPlugins.RunSyncModeTerminal, terminalStatus, endTimeRef, "terminal")
 }
 
+// experimentNameTimeout bounds the experiment name lookup in RecoverParent. It
+// is a variable so that tests can shorten it.
+var experimentNameTimeout = 2 * time.Second
+
 // RecoverParent confirms with MLflow that parentID is tagged with runID and is
 // still running.
 func (h *Handler) RecoverParent(ctx context.Context, runID, namespace, parentID string, runCfg interface{}) (*apiv2.PluginOutput, error) {
@@ -222,14 +229,46 @@ func (h *Handler) RecoverParent(ctx context.Context, runID, namespace, parentID 
 	}
 	parent, err := requestCtx.Client.GetRun(ctx, parentID)
 	if err != nil {
+		if isUnavailableAnswer(err) || isClosedConnection(err) {
+			return nil, apiserverPlugins.TransientRecoveryError(err)
+		}
 		return nil, err
 	}
 	ownedByRun := slices.Contains(parent.Data.Tags, commonmlflow.Tag{Key: TagKFPRunID, Value: runID})
 	if !ownedByRun || parent.Info.Status != "RUNNING" {
 		return nil, nil
 	}
+	// The name is display-only: a slow or failed lookup must neither hold the
+	// caller nor keep the parent open.
+	nameCtx, cancel := context.WithTimeout(ctx, experimentNameTimeout)
+	defer cancel()
+	experimentName := ""
+	if experiment, err := requestCtx.Client.GetExperiment(nameCtx, parent.Info.ExperimentID); err == nil {
+		experimentName = experiment.Name
+	}
 	runURL := BuildRunURL(requestCtx, parent.Info.ExperimentID, parentID, cfg.Config.Settings)
-	return SuccessfulPluginOutput(parent.Info.ExperimentID, "", parentID, runURL), nil
+	return SuccessfulPluginOutput(parent.Info.ExperimentID, experimentName, parentID, runURL), nil
+}
+
+// isUnavailableAnswer reports whether MLflow answered that it cannot serve the
+// request now. A 500 is not one: it can be the permanent answer for one run,
+// and a deferred terminal report is requeued without limit.
+func isUnavailableAnswer(err error) bool {
+	var apiErr *commonmlflow.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// isClosedConnection reports whether MLflow dropped the connection without
+// finishing its answer, as it does while restarting.
+func isClosedConnection(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // HandleRetry reopens the MLflow parent run and any failed/killed nested runs.
