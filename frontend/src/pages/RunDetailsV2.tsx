@@ -26,11 +26,9 @@ import {
   useState,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { isEqual } from 'lodash';
 import { V2Experiment } from 'src/apisv2/experiment';
 import { PipelineSpec } from 'src/generated/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
-import { preserveDeepEqualData } from 'src/lib/v2/QueryUtils';
 import {
   PipelineTaskTaskType,
   V2PipelineTask,
@@ -61,9 +59,8 @@ import {
   getTaskRuntimeLayers,
   reconcileRuntimeFlowElements,
 } from 'src/lib/v2/DynamicFlow';
-import { isTaskFinished } from 'src/lib/v2/RuntimeArtifactUtils';
 import type { LayerFlowElement, PipelineFlowElement } from 'src/lib/v2/FlowTypes';
-import { getTaskDisplayName, listAllRunTasks } from 'src/lib/v2/RunTaskUtils';
+import { getTaskDisplayName } from 'src/lib/v2/RunTaskUtils';
 import {
   convertFlowElements,
   getNodeName,
@@ -76,10 +73,17 @@ import { classes } from 'typestyle';
 import { PageProps } from './Page';
 import { statusToIcon } from './StatusV2';
 import DagCanvas from './v2/DagCanvas';
+import {
+  captureTerminalTaskReconciliation,
+  evaluateTerminalTaskReconciliation,
+  getRunTasksRefetchInterval,
+  isTerminalTaskReconciliationComplete,
+  runTasksQueryKey,
+  runTasksQueryOptions,
+  type TaskReconciliationQueryState,
+  type TerminalTaskReconciliation,
+} from 'src/lib/v2/RunTaskQueryPolicy';
 
-const QUERY_STALE_TIME = 10000; // 10000 milliseconds == 10 seconds.
-const QUERY_REFETCH_INTERVAL = 10000; // 10000 milliseconds == 10 seconds.
-const MAX_TERMINAL_TASK_RECONCILIATION_ATTEMPTS = 3;
 const TAB_NAMES = ['Graph', 'Timeline', 'Detail', 'Pipeline Spec'];
 const RunTimeline = lazy(() => import('./v2/RunTimeline'));
 const ROOT_LAYERS = ['root'];
@@ -101,56 +105,6 @@ export interface RunTaskRetryState {
 interface SelectedNodeState extends LayerFlowElement {
   linkedTaskId?: string;
   navigationError?: string;
-}
-
-interface TerminalTaskReconciliation {
-  dataUpdateBaseline: number;
-  errorUpdateBaseline: number;
-  retryRefreshVersion: number;
-  runId: string;
-}
-
-interface TaskReconciliationQueryState {
-  data?: V2PipelineTask[];
-  dataUpdateCount: number;
-  error: unknown | null;
-  errorUpdateCount: number;
-}
-
-function evaluateTerminalTaskReconciliation(
-  queryState: TaskReconciliationQueryState,
-  reconciliation: TerminalTaskReconciliation | null,
-  runId: string,
-  retryRefreshVersion: number,
-  preRetryTasks: V2PipelineTask[] | undefined,
-): { completedAttemptCount: number; hasBaseline: boolean; needsReconciliation: boolean } {
-  const reconciliationMatchesCurrentQuery =
-    reconciliation?.runId === runId && reconciliation.retryRefreshVersion === retryRefreshVersion;
-  const dataUpdateBaseline = reconciliationMatchesCurrentQuery
-    ? reconciliation.dataUpdateBaseline
-    : retryRefreshVersion > 0
-      ? 0
-      : undefined;
-  const errorUpdateBaseline = reconciliationMatchesCurrentQuery
-    ? reconciliation.errorUpdateBaseline
-    : retryRefreshVersion > 0
-      ? 0
-      : undefined;
-  if (dataUpdateBaseline === undefined || errorUpdateBaseline === undefined) {
-    return { completedAttemptCount: 0, hasBaseline: false, needsReconciliation: true };
-  }
-  return {
-    completedAttemptCount:
-      Math.max(0, queryState.dataUpdateCount - dataUpdateBaseline) +
-      Math.max(0, queryState.errorUpdateCount - errorUpdateBaseline),
-    hasBaseline: true,
-    needsReconciliation:
-      queryState.error !== null ||
-      queryState.data === undefined ||
-      queryState.data.some((task) => !isTaskFinished(task.state)) ||
-      (retryRefreshVersion > 0 &&
-        (preRetryTasks === undefined || isEqual(queryState.data, preRetryTasks))),
-  };
 }
 
 export type RunDetailsV2Params = {
@@ -198,17 +152,12 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
   } | null>(null);
   const queryClient = useQueryClient();
   const taskQueryKey = useMemo(
-    () => queryKeys.runTasks(runId, retryRefreshVersion || undefined),
+    () => runTasksQueryKey(runId, retryRefreshVersion),
     [retryRefreshVersion, runId],
   );
   const terminalTaskReconciliation = useRef<TerminalTaskReconciliation | null>(
     runIsTerminal
-      ? {
-          dataUpdateBaseline: queryClient.getQueryState(taskQueryKey)?.dataUpdateCount || 0,
-          errorUpdateBaseline: queryClient.getQueryState(taskQueryKey)?.errorUpdateCount || 0,
-          retryRefreshVersion,
-          runId,
-        }
+      ? captureTerminalTaskReconciliation(queryClient, runId, retryRefreshVersion)
       : null,
   );
 
@@ -219,35 +168,17 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
     data: tasks,
     refetch: refetchTasks,
   } = useQuery<V2PipelineTask[], Error>({
-    queryKey: taskQueryKey,
-    queryFn: () => listAllRunTasks(runId),
+    ...runTasksQueryOptions(runId, retryRefreshVersion),
     placeholderData: (previousTasks) => previousTasks,
-    structuralSharing: preserveDeepEqualData,
-    staleTime: QUERY_STALE_TIME,
-    refetchInterval: (query) => {
-      if (!runIsTerminal) {
-        return QUERY_REFETCH_INTERVAL;
-      }
-      const evaluation = evaluateTerminalTaskReconciliation(
+    refetchInterval: (query) =>
+      getRunTasksRefetchInterval(
         query.state,
+        runIsTerminal,
         terminalTaskReconciliation.current,
         runId,
         retryRefreshVersion,
         preRetryTasks,
-      );
-      if (!evaluation.hasBaseline) {
-        return false;
-      }
-      // Count accepted data and terminal errors. Cancelled requests update neither counter, while
-      // persistent failures must still consume this bounded reconciliation budget.
-      if (evaluation.completedAttemptCount === 0) {
-        return QUERY_REFETCH_INTERVAL;
-      }
-      return evaluation.completedAttemptCount < MAX_TERMINAL_TASK_RECONCILIATION_ATTEMPTS &&
-        evaluation.needsReconciliation
-        ? QUERY_REFETCH_INTERVAL
-        : false;
-    },
+      ),
     // Terminal run data can arrive while the cached task snapshot is still fresh. Always verify
     // task state on a terminal mount instead of preserving a potentially running graph forever.
     refetchOnMount: retryRefreshVersion > 0 || runIsTerminal ? 'always' : true,
@@ -278,10 +209,7 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
       if (!evaluation.hasBaseline) {
         return;
       }
-      const reconciliationComplete =
-        evaluation.completedAttemptCount > 0 &&
-        (evaluation.completedAttemptCount >= MAX_TERMINAL_TASK_RECONCILIATION_ATTEMPTS ||
-          !evaluation.needsReconciliation);
+      const reconciliationComplete = isTerminalTaskReconciliationComplete(evaluation);
       setTerminalTaskSnapshot(reconciliationComplete ? { retryRefreshVersion, runId } : null);
     });
   }, [preRetryTasks, queryClient, retryRefreshVersion, runId, runIsTerminal, taskQueryKey]);
@@ -301,17 +229,16 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
     previousRunStatus.current = { runId, isTerminal: runIsTerminal };
 
     if (previousStatus.runId === runId && !previousStatus.isTerminal && runIsTerminal) {
-      terminalTaskReconciliation.current = {
-        dataUpdateBaseline: queryClient.getQueryState(taskQueryKey)?.dataUpdateCount || 0,
-        errorUpdateBaseline: queryClient.getQueryState(taskQueryKey)?.errorUpdateCount || 0,
-        retryRefreshVersion,
+      terminalTaskReconciliation.current = captureTerminalTaskReconciliation(
+        queryClient,
         runId,
-      };
+        retryRefreshVersion,
+      );
       void refetchTasks();
     } else if (!runIsTerminal) {
       terminalTaskReconciliation.current = null;
     }
-  }, [queryClient, refetchTasks, retryRefreshVersion, runId, runIsTerminal, taskQueryKey]);
+  }, [queryClient, refetchTasks, retryRefreshVersion, runId, runIsTerminal]);
 
   // Retrieves experiment detail.
   const experimentId = run.experiment_id || null;
