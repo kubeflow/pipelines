@@ -19,6 +19,7 @@ import { createProxyMiddleware } from 'http-proxy-middleware';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import { UIConfigs, legacyApiVersion2Prefix } from './configs.js';
+import { createCsrfGuard } from './csrf.js';
 import { getAddress } from './utils.js';
 import { getBuildMetadata, getHealthzEndpoint, getHealthzHandler } from './handlers/healthz.js';
 import {
@@ -204,6 +205,8 @@ function createUIServer(options: UIConfigs) {
     console.info(req.method + ' ' + req.originalUrl);
     next();
   });
+
+  app.use(createCsrfGuard(options.server));
 
   // Normalize legacy API paths before health, deny-list, and proxy handlers.
   // Rewriting only req.url preserves the method, stream, headers, query, and
