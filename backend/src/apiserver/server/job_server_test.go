@@ -133,6 +133,27 @@ func TestListRecurringRuns_MultiUser(t *testing.T) {
 	assert.Equal(t, expectedRecurringRunsList, actualRecurringRunsList2.RecurringRuns)
 }
 
+func TestCreateRecurringRun_MultiuserAuthenticatesBeforeConversion(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+	clients, manager, _ := initWithExperiment(t)
+	defer clients.Close()
+	server := createJobServer(manager)
+
+	// The recurring run has no name, so converting it fails. A caller without an
+	// identity must be refused before the conversion is attempted.
+	request := &apiv2.CreateRecurringRunRequest{RecurringRun: &apiv2.RecurringRun{Namespace: "ns1"}}
+	_, err := server.CreateRecurringRun(context.Background(), request)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+	_, err = server.CreateRecurringRun(ctx, request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Recurring run's name cannot be empty")
+}
+
 func TestCreateJob_PrivatePipelineVersionUnauthorized(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })

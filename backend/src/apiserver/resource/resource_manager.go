@@ -990,6 +990,8 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		run.RunDetails.ScheduledAtInSec = run.RunDetails.CreatedAtInSec
 	}
 	run.State = model.RuntimeStatePending
+	// State history is output only. The run store seeds the first transition.
+	run.StateHistory = nil
 	run.Conditions = string(run.State.ToExecutionPhase())
 
 	newRun, err := r.runStore.CreateRun(run)
@@ -4184,6 +4186,16 @@ func (r *ResourceManager) GetPipelineVersionTemplate(pipelineVersionId string) (
 	} else {
 		return bytes, nil
 	}
+}
+
+// IsAuthenticated checks identity before a costly request conversion. It does
+// not grant access to any resource or replace the subsequent access review.
+func (r *ResourceManager) IsAuthenticated(ctx context.Context) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	_, err := r.authenticate(ctx)
+	return err
 }
 
 // Verifies whether the user identity, which is contained in the context object,
