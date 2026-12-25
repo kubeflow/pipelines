@@ -35,26 +35,42 @@ const (
 	maxRecurringRunSnapshotBytes = 16 * 1024
 )
 
+// recurringRunExecutionName names a scheduled run's workflow after its run ID,
+// so a retried tick finds the workflow it already created.
+func recurringRunExecutionName(runID string) string {
+	return "run-" + util.NewDeterministicUUID(runID)
+}
+
+// prepareRecurringRunExecution names a scheduled run's workflow and records
+// the inputs its recovery needs. Other runs are left unchanged.
+func prepareRecurringRunExecution(run *model.Run, execution util.ExecutionSpec) error {
+	if run.RecurringRunId == "" {
+		return nil
+	}
+	execution.SetExecutionName(recurringRunExecutionName(run.UUID))
+	// The first workflow report can precede the run insert. Record the
+	// selected version so recovery never resolves a newer default version.
+	execution.SetAnnotations(recurringRunPipelineVersionAnnotation, run.PipelineVersionId)
+	if !common.IsMultiUserMode() {
+		config, err := json.Marshal(run.RuntimeConfig)
+		if err != nil {
+			return util.Wrap(err, "Failed to preserve recurring-run runtime config")
+		}
+		// Arguments avoid the annotation size limit; base64 keeps template
+		// substitution from modifying the submitted parameter strings.
+		if base64.StdEncoding.EncodedLen(len(config)) <= maxRecurringRunSnapshotBytes {
+			execution.SetSpecParameter(recurringRunRuntimeConfigParameter, base64.StdEncoding.EncodeToString(config))
+		}
+	}
+	return nil
+}
+
 // createRunExecution uses Kubernetes name uniqueness to arbitrate concurrent
 // recurring-run submissions before either request has persisted its run.
 // The boolean reports whether this request created the execution.
 func (r *ResourceManager) createRunExecution(ctx context.Context, run *model.Run, execution util.ExecutionSpec) (util.ExecutionSpec, bool, error) {
-	if run.RecurringRunId != "" {
-		execution.SetExecutionName("run-" + util.NewDeterministicUUID(run.UUID))
-		// The first workflow report can precede the run insert. Record the
-		// selected version so recovery never resolves a newer default version.
-		execution.SetAnnotations(recurringRunPipelineVersionAnnotation, run.PipelineVersionId)
-		if !common.IsMultiUserMode() {
-			config, err := json.Marshal(run.RuntimeConfig)
-			if err != nil {
-				return nil, false, util.Wrap(err, "Failed to preserve recurring-run runtime config")
-			}
-			// Arguments avoid the annotation size limit; base64 keeps template
-			// substitution from modifying the submitted parameter strings.
-			if base64.StdEncoding.EncodedLen(len(config)) <= maxRecurringRunSnapshotBytes {
-				execution.SetSpecParameter(recurringRunRuntimeConfigParameter, base64.StdEncoding.EncodeToString(config))
-			}
-		}
+	if err := prepareRecurringRunExecution(run, execution); err != nil {
+		return nil, false, err
 	}
 	client := r.getWorkflowClient(execution.ExecutionNamespace())
 	created, err := client.Create(ctx, execution, metav1.CreateOptions{})
