@@ -114,7 +114,8 @@ components:
         resource; 409 conflict; 413 size limit; 415 unsupported content type;
         429 another transfer is active (Retry-After header); 500 internal failure;
         503 service unavailable. Retry an interrupted apply with the same archive
-        and options. Only one transfer is active per API-server process.
+        and options. Each API server buffers one archive at a time. A timeout
+        while reading export options or the import archive returns HTTP 408.
       content:
         application/json:
           schema:

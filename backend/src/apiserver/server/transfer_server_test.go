@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -195,4 +196,96 @@ func TestTransferRejectsMethodsAndMediaTypes(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.Import(w, r)
 	require.Equal(t, 415, w.Code)
+}
+
+type transferRecorder struct {
+	*httptest.ResponseRecorder
+	readDeadline, writeDeadline bool
+	beforeWrite                 func()
+}
+
+func (w *transferRecorder) SetReadDeadline(time.Time) error {
+	w.readDeadline = true
+	return nil
+}
+
+func (w *transferRecorder) SetWriteDeadline(time.Time) error {
+	w.writeDeadline = true
+	return nil
+}
+
+func (w *transferRecorder) Write(p []byte) (int, error) {
+	if w.beforeWrite != nil {
+		w.beforeWrite()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+type transferReaderFunc func([]byte) (int, error)
+
+func (f transferReaderFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestTransferWaitsForExportOptionsBeforeTakingSlot(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		export: func(context.Context, string, transfer.ExportOptions) ([]byte, error) {
+			return []byte("{}"), nil
+		},
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	req := transferRequest("/export", "")
+	body := strings.NewReader("{}")
+	req.Body = io.NopCloser(transferReaderFunc(func(p []byte) (int, error) {
+		// A second request can use the slot while the first awaits its options.
+		if body.Len() != 0 {
+			w := httptest.NewRecorder()
+			s.Import(w, transferRequest("/import", "{}"))
+			require.Equal(t, http.StatusOK, w.Code)
+		}
+		return body.Read(p)
+	}))
+	w := &transferRecorder{ResponseRecorder: httptest.NewRecorder()}
+	s.Export(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.False(t, w.readDeadline, "do not override the HTTP server's deadlines")
+	require.False(t, w.writeDeadline)
+}
+
+func TestTransferImportReleasesSlotBeforeSummary(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	w := &transferRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w.beforeWrite = func() {
+		// The archive has been processed. A client still reading the summary
+		// should not delay the next transfer.
+		next := httptest.NewRecorder()
+		s.Import(next, transferRequest("/import", "{}"))
+		require.Equal(t, http.StatusOK, next.Code)
+	}
+	s.Import(w, transferRequest("/import", "{}"))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.False(t, w.readDeadline)
+	require.False(t, w.writeDeadline)
+}
+
+func TestTransferReleasesSlotAfterUploadTimeout(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	w := httptest.NewRecorder()
+	req := transferRequest("/import", "")
+	req.Body = io.NopCloser(transferReaderFunc(func([]byte) (int, error) {
+		return 0, context.DeadlineExceeded
+	}))
+	s.Import(w, req)
+	require.Equal(t, http.StatusRequestTimeout, w.Code)
+	w = httptest.NewRecorder()
+	s.Import(w, transferRequest("/import", "{}"))
+	require.Equal(t, http.StatusOK, w.Code)
 }
