@@ -15,8 +15,6 @@
 package argocompiler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -28,7 +26,6 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
 	"github.com/kubeflow/pipelines/kubernetes_platform/go/kubernetesplatform"
-	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	k8score "k8s.io/api/core/v1"
@@ -356,6 +353,9 @@ type workflowCompiler struct {
 	defaultPVCStorageClass *string
 	tokenReviewAudience    string
 	kubernetesConfigs      map[string]*kubernetesplatform.KubernetesExecutorConfig
+	executorOwners         map[string]string
+	argumentNames          map[string]bool
+	metadataCalls          map[metadataVariant]metadataCall
 }
 
 func (c *workflowCompiler) Resolver(name string, component *pipelinespec.ComponentSpec, resolver *pipelinespec.PipelineDeploymentConfig_ResolverSpec) error {
@@ -407,24 +407,49 @@ const (
 	argumentsKubernetesSpec = "kubernetes-"
 )
 
-func (c *workflowCompiler) saveComponentImpl(name string, msg proto.Message) error {
-	hashedComponent := c.hashComponentContainer(name)
+// Components are visited in deterministic order. Use the first component's
+// name for a shared executor to retain existing workflow parameter names.
+func (c *workflowCompiler) executorOwner(component string) string {
+	label := c.spec.GetComponents()[component].GetExecutorLabel()
+	if label == "" {
+		return component
+	}
+	if owner, ok := c.executorOwners[label]; ok {
+		return owner
+	}
+	if c.executorOwners == nil {
+		c.executorOwners = make(map[string]string)
+	}
+	c.executorOwners[label] = component
+	return component
+}
 
-	return c.saveProtoToArguments(argumentsContainers+hashedComponent, msg)
+func (c *workflowCompiler) saveComponentImpl(name string, msg proto.Message) error {
+	return c.saveProtoToArguments(argumentsContainers+c.executorOwner(name), msg)
 }
 
 func (c *workflowCompiler) useComponentImpl(name string) (string, error) {
-	hashedComponent := c.hashComponentContainer(name)
-
-	return c.argumentsPlaceholder(argumentsContainers + hashedComponent)
+	return c.argumentsPlaceholder(argumentsContainers + c.executorOwner(name))
 }
 
 func (c *workflowCompiler) saveKubernetesSpec(name string, spec *structpb.Struct) error {
-	return c.saveProtoToArguments(argumentsKubernetesSpec+name, spec)
+	return c.saveProtoToArguments(argumentsKubernetesSpec+c.executorOwner(name), spec)
 }
 
 func (c *workflowCompiler) useKubernetesImpl(name string) (string, error) {
-	return c.argumentsPlaceholder(argumentsKubernetesSpec + name)
+	return c.argumentsPlaceholder(argumentsKubernetesSpec + c.executorOwner(name))
+}
+
+// Only saveProtoToArguments adds parameters. Index them once so each task
+// can look up a reference without rescanning the workflow's arguments.
+func (c *workflowCompiler) hasArgument(name string) bool {
+	if c.argumentNames == nil {
+		c.argumentNames = make(map[string]bool, len(c.wf.Spec.Arguments.Parameters))
+		for _, param := range c.wf.Spec.Arguments.Parameters {
+			c.argumentNames[param.Name] = true
+		}
+	}
+	return c.argumentNames[name]
 }
 
 // saveProtoToArguments saves a proto message to the workflow arguments. The
@@ -438,10 +463,7 @@ func (c *workflowCompiler) saveProtoToArguments(componentName string, msg proto.
 	if c == nil {
 		return fmt.Errorf("compiler is nil")
 	}
-	if c.wf.Spec.Arguments.Parameters == nil {
-		c.wf.Spec.Arguments = wfapi.Arguments{Parameters: []wfapi.Parameter{}}
-	}
-	if c.wf.Spec.Arguments.GetParameterByName(componentName) != nil {
+	if c.hasArgument(componentName) {
 		return nil
 	}
 	json, err := stablyMarshalJSON(msg)
@@ -452,6 +474,7 @@ func (c *workflowCompiler) saveProtoToArguments(componentName string, msg proto.
 		Name:  componentName,
 		Value: wfapi.AnyStringPtr(json),
 	})
+	c.argumentNames[componentName] = true
 	return nil
 }
 
@@ -462,59 +485,11 @@ func (c *workflowCompiler) argumentsPlaceholder(componentName string) (string, e
 	if c == nil {
 		return "", fmt.Errorf("compiler is nil")
 	}
-	if c.wf.Spec.Arguments.GetParameterByName(componentName) == nil {
+	if !c.hasArgument(componentName) {
 		return "", fmt.Errorf("using component spec: failed to find workflow parameter %q", componentName)
 	}
 
 	return workflowParameter(componentName), nil
-}
-
-// hashComponentContainer serializes and hashes the container field of a given
-// component.
-func (c *workflowCompiler) hashComponentContainer(componentName string) string {
-	log.Debug("componentName: ", componentName)
-	// Return early for root component since it has no command and args.
-	if componentName == "root" {
-		return componentName
-	}
-	if c.executors != nil { // Don't bother if there are no executors in the pipeline spec.
-		// Look up the executorLabel for the component in question.
-		executorLabel := c.spec.Components[componentName].GetExecutorLabel()
-		log.Debug("executorLabel: ", executorLabel)
-		// Iterate through the list of executors.
-		for executorName, executorValue := range c.executors {
-			log.Debug("executorName: ", executorName)
-			// If one of them matches the executorLabel we extracted earlier...
-			if executorName == executorLabel {
-				// Get the corresponding container.
-				container := executorValue.GetContainer()
-				if container != nil {
-					containerHash, err := hashValue(container)
-					if err != nil {
-						// Do not bubble up since this is not a breaking error
-						// and we can just return the componentName in full.
-						log.Debug("Error hashing container: ", err)
-					}
-
-					return containerHash
-				}
-			}
-		}
-	}
-
-	return componentName
-}
-
-// hashValue serializes and hashes a provided value.
-func hashValue(value interface{}) (string, error) {
-	bytes, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	h.Write([]byte(bytes))
-
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 const (

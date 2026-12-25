@@ -15,6 +15,7 @@
 package util
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,4 +151,53 @@ func TestFormat_DisabledScheduledTime(t *testing.T) {
 	// Strftime scheduledTime should not be substituted when disabled
 	result = formatter.Format("{{$.scheduledTime.strftime('%Y')}}")
 	assert.Equal(t, "{{$.scheduledTime.strftime('%Y')}}", result)
+}
+
+func TestParameterFormatter_Format_SpecialStringBounds(t *testing.T) {
+	formatter := NewSWFParameterFormatter(
+		"some-run-uuid",
+		25, /* scheduled time */
+		26, /* current time */
+		27 /* index */)
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"adjacent", "[[Index]][[Index]]", "2727"},
+		{"ends at the first closing", "[[Index]]]] {{$.currentTime.strftime('%S')}}}}", "27]] 26}}"},
+		{"starts at the first opening", "[[ [[Index]] {{$. {{$.currentTime.strftime('%S')}}", "[[ [[Index]] {{$. {{$.currentTime.strftime('%S')}}"},
+		{"unclosed [[ before a special string", "[[ {{$.currentTime.strftime('%S')}}", "[[ 26"},
+		{"unclosed {{$. before a special string", "{{$. [[Index]]", "{{$. 27"},
+		{"closing without opening", "]] }} [[Index]]", "]] }} 27"},
+		{"does not span lines", "[[Index\n]] {{$.\n}} [[Index]]\n[[Index]]", "[[Index\n]] {{$.\n}} 27\n27"},
+		{"substituted where it stands", "{{$.currentTime.strftime('[[RunUUID]]')}} [[RunUUID]]", "[[RunUUID]] some-run-uuid"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.expected, formatter.Format(test.input))
+		})
+	}
+}
+
+// Mixed, incomplete delimiters must not obscure later valid substitutions.
+func TestParameterFormatter_Format_LargeValue(t *testing.T) {
+	formatter := NewSWFParameterFormatter(
+		"some-run-uuid",
+		25, /* scheduled time */
+		26, /* current time */
+		27 /* index */)
+
+	const repeats = 256
+
+	assert.Equal(t,
+		strings.Repeat("some-run-uuid", repeats),
+		formatter.Format(strings.Repeat("[[RunUUID]]", repeats)))
+	assert.Equal(t,
+		strings.Repeat("{{$.27", repeats),
+		formatter.Format(strings.Repeat("{{$.[[Index]]", repeats)))
+	assert.Equal(t,
+		strings.Repeat("[[26", repeats),
+		formatter.Format(strings.Repeat("[[{{$.currentTime.strftime('%S')}}", repeats)))
 }
