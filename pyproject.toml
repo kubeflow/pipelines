@@ -42,6 +42,7 @@ kfp = { workspace = true }
 [tool.uv]
 # Shared constraints applied during resolution for ALL workspace members
 constraint-dependencies = [
+  "docutils>=0.23.1",
   # Keep every Python resolution on a patched Soup Sieve release.
   "soupsieve>=4",
   # GCPC's supported Vertex AI dependency does not support protobuf 7 yet.
@@ -94,19 +95,20 @@ dev = [
 ]
 
 # Documentation building
+# Sphinx 9.2 supports patched Docutils and requires Python 3.13+.
 docs = [
-  "autodocsumm",
-  "m2r2",
-  "sphinx>=7.2.0,<8.0.0",
-  "sphinx-click",
-  "sphinx-immaterial>=0.13.12,<1",
-  "sphinx-rtd-theme",
-  "furo>=2024.8.6",
-  "myst-parser>=3.0.0,<4.0.0",
-  "sphinxcontrib-mermaid>=2.1.1,<3.0.0",
-  "sphinx-copybutton>=0.5.2,<1.0.0",
-  "sphinx-design>=0.8.0,<1.0.0",
-  "sphinx-autobuild>=2024.10.3",
+  "autodocsumm; python_version >= '3.13'",
+  "m2r2; python_version >= '3.13'",
+  "sphinx>=9.2.0,<10.0.0; python_version >= '3.13'",
+  "sphinx-click; python_version >= '3.13'",
+  "sphinx-immaterial>=0.13.12,<1; python_version >= '3.13'",
+  "sphinx-rtd-theme; python_version >= '3.13'",
+  "furo>=2024.8.6; python_version >= '3.13'",
+  "myst-parser>=5.2.0,<6.0.0; python_version >= '3.13'",
+  "sphinxcontrib-mermaid>=2.1.1,<3.0.0; python_version >= '3.13'",
+  "sphinx-copybutton>=0.5.2,<1.0.0; python_version >= '3.13'",
+  "sphinx-design>=0.8.0,<1.0.0; python_version >= '3.13'",
+  "sphinx-autobuild>=2024.10.3; python_version >= '3.13'",
 ]
 
 # CI-specific tools (includes lint, test, and docs)
