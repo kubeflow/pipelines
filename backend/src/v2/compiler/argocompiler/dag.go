@@ -65,7 +65,7 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 			return fmt.Errorf("artifact iterator not implemented yet")
 		}
 
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() != "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if !isExitTask(kfpTask) {
 			// Skip tasks that aren't exit tasks.
 			continue
 		}
@@ -133,7 +133,7 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 
 	for _, taskName := range keys {
 		kfpTask := dagSpec.GetTasks()[taskName]
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if isExitTask(kfpTask) {
 			// Skip already processed exit tasks.
 			continue
 		}
@@ -260,7 +260,14 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 	isIteratorTask := inputs.iterationIndex == "" &&
 		(task.GetParameterIterator() != nil || task.GetArtifactIterator() != nil)
 	if isIteratorTask {
-		return c.iteratorTask(name, task, inputs.parentDagID)
+		tasks, err := c.iteratorTask(name, task, inputs.parentDagID)
+		if err != nil {
+			return nil, err
+		}
+		// The loop's one task in this DAG finishes after every iteration, so
+		// an exit task waiting for the loop hangs off it.
+		addExitTask(&tasks[0], inputs.exitTemplate, inputs.parentDagID)
+		return tasks, nil
 	}
 	switch impl := componentSpec.GetImplementation().(type) {
 	case *pipelinespec.ComponentSpec_Dag:
@@ -321,6 +328,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			// In this case skip executor(launcher).
 			if dummyImages[e.Container.GetImage()] {
 				driver.Name = name
+				addExitTask(driver, inputs.exitTemplate, inputs.parentDagID)
 				return []wfapi.DAGTask{*driver}, nil
 			}
 			executor, err := c.containerExecutorTask(name, containerExecutorInputs{
@@ -345,6 +353,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			if err != nil {
 				return nil, err
 			}
+			addExitTask(importer, inputs.exitTemplate, inputs.parentDagID)
 			return []wfapi.DAGTask{*importer}, nil
 		case *pipelinespec.PipelineDeploymentConfig_ExecutorSpec_Resolver:
 			return nil, fmt.Errorf("resolver executors not implemented")
@@ -746,6 +755,15 @@ func depends(deps []string) string {
 	return builder.String()
 }
 
+// isExitTask reports whether task runs as the exit hook of its upstream
+// tasks: it ignores their failure, and it has some. A task that ignores
+// upstream failure but has no upstream task has nothing to hang a hook off,
+// so it compiles as an ordinary task of its DAG.
+func isExitTask(task *pipelinespec.PipelineTaskSpec) bool {
+	return task.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" &&
+		len(task.GetDependentTasks()) > 0
+}
+
 // dagLocalDeps drops the dependencies that are exit tasks of dagSpec, keeping
 // the ones that become tasks of the DAG being compiled. Only those can be
 // named from that DAG's depends expressions.
@@ -758,7 +776,7 @@ func dagLocalDeps(dagSpec *pipelinespec.DagSpec, deps []string) []string {
 	local := make([]string, 0, len(deps))
 	for _, dep := range deps {
 		depTask, ok := dagSpec.GetTasks()[dep]
-		if ok && depTask.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
+		if ok && isExitTask(depTask) {
 			continue
 		}
 		local = append(local, dep)
