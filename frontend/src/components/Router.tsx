@@ -325,10 +325,18 @@ function RoutePageElement({ route }: { route?: RouteConfig }) {
       }
     }),
   );
+  const searchParams = new URLSearchParams(location.search);
   const routeIdentity =
     route?.path === RoutePage.RUN_DETAILS
       ? location.pathname
-      : location.key || `${location.pathname}${location.search}${location.hash}`;
+      : route?.path === RoutePage.NEW_RUN
+        ? `${location.pathname}:${(() => {
+            const stableParams = new URLSearchParams(searchParams);
+            stableParams.delete(QUERY_PARAMS.pipelineId);
+            stableParams.delete(QUERY_PARAMS.pipelineVersionId);
+            return stableParams.toString();
+          })()}`
+        : location.key || `${location.pathname}${location.search}${location.hash}`;
   return (
     <RoutedPage
       key={`${route?.path}:${routeIdentity}`}

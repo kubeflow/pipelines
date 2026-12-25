@@ -47,6 +47,7 @@ import { Apis, ExperimentSortKeys, PipelineSortKeys, PipelineVersionSortKeys } f
 import { useKeyedState } from 'src/hooks/useKeyedState';
 import {
   getInitialParameterState,
+  getParameterStateForTemplate,
   type RuntimeParameters,
   type SpecParameters,
 } from 'src/lib/NewRunParametersUtils';
@@ -323,22 +324,64 @@ function NewRunV2(props: NewRunV2Props) {
     () => JSON.stringify(clonedRuntimeConfig ?? null),
     [clonedRuntimeConfig],
   );
+  const selectionKey = `${existingPipeline?.pipeline_id ?? ''}:${
+    existingPipelineVersion?.pipeline_version_id ?? ''
+  }`;
   const parameterStateKey = useMemo(
     () =>
-      `${(templateString ?? '').length}:${hashString64(
+      `${selectionKey}:${(templateString ?? '').length}:${hashString64(
         templateString ?? '',
       )}:${clonedRuntimeConfigKey.length}:${hashString64(clonedRuntimeConfigKey)}`,
-    [clonedRuntimeConfigKey, templateString],
+    [clonedRuntimeConfigKey, selectionKey, templateString],
   );
   const initialParameterState = useMemo(
     () => getInitialParameterState(specParameters, clonedRuntimeConfig),
     [clonedRuntimeConfig, specParameters],
   );
   /* eslint-enable react-hooks/preserve-manual-memoization */
-  const initialPipelineRoot = clonedRuntimeConfig?.pipeline_root ?? defaultPipelineRoot;
+
+  const [previousParameterState, setPreviousParameterState] = useState<{
+    specParameters: SpecParameters;
+    updatedParameters: RuntimeParameters;
+    editedParameterNames: string[];
+    parameterStateKey: string;
+    pipelineId?: string;
+    pipelineRoot?: string;
+  } | null>(null);
+  const isSamePipeline =
+    !!previousParameterState &&
+    previousParameterState.pipelineId === existingPipeline?.pipeline_id;
+  const effectiveParameterState =
+    !previousParameterState ||
+    previousParameterState.parameterStateKey === parameterStateKey ||
+    clonedRuntimeConfig ||
+    !isSamePipeline
+      ? initialParameterState
+      : getParameterStateForTemplate(
+          specParameters,
+          previousParameterState.specParameters,
+          previousParameterState.updatedParameters,
+          previousParameterState.editedParameterNames,
+        );
+  const effectiveEditedParameterNames =
+    isSamePipeline && previousParameterState
+      ? previousParameterState.editedParameterNames
+      : [];
+  const initialPipelineRoot =
+    clonedRuntimeConfig?.pipeline_root ??
+    (isSamePipeline ? previousParameterState?.pipelineRoot : undefined) ??
+    defaultPipelineRoot;
   const [runtimeParameters, handleParameterChange] = useKeyedState<RuntimeParameters>(
     parameterStateKey,
-    initialParameterState.runtimeParameters,
+    effectiveParameterState.runtimeParameters,
+  );
+  const [parameterEditorState, setParameterEditorState] = useKeyedState<RuntimeParameters>(
+    parameterStateKey,
+    effectiveParameterState.updatedParameters,
+  );
+  const [editedParameterNames, setEditedParameterNames] = useKeyedState<string[]>(
+    parameterStateKey,
+    effectiveEditedParameterNames,
   );
   const [pipelineRoot, handlePipelineRootChange] = useKeyedState<string | undefined>(
     parameterStateKey,
@@ -346,8 +389,26 @@ function NewRunV2(props: NewRunV2Props) {
   );
   const [isParameterValid, handleParameterValidityChange] = useKeyedState<boolean>(
     parameterStateKey,
-    initialParameterState.isValid,
+    effectiveParameterState.isValid,
   );
+
+  const handleParameterEdit = (key: string, value: string) => {
+    setParameterEditorState({ ...parameterEditorState, [key]: value });
+    setEditedParameterNames(
+      editedParameterNames.includes(key) ? editedParameterNames : [...editedParameterNames, key],
+    );
+  };
+
+  const capturePreviousParameterState = () => {
+    setPreviousParameterState({
+      specParameters,
+      updatedParameters: parameterEditorState,
+      editedParameterNames,
+      parameterStateKey,
+      pipelineId: existingPipeline?.pipeline_id,
+      pipelineRoot,
+    });
+  };
   const labelTextAdjective = isRecurringRun ? 'recurring ' : '';
   const usePipelineFromRunLabel = `Using pipeline from existing ${labelTextAdjective} run.`;
 
@@ -533,6 +594,7 @@ function NewRunV2(props: NewRunV2Props) {
               {...props}
               pipelineName={pipelineName}
               handlePipelineChange={async (updatedPipeline) => {
+                capturePreviousParameterState();
                 if (updatedPipeline.display_name) {
                   setPipelineName(updatedPipeline.display_name);
                 }
@@ -576,6 +638,7 @@ function NewRunV2(props: NewRunV2Props) {
               pipelineVersionName={pipelineVersionName}
               useLatestVersion={useLatestVersion}
               handlePipelineVersionChange={(updatedPipelineVersion) => {
+                capturePreviousParameterState();
                 if (updatedPipelineVersion.display_name) {
                   setPipelineVersionName(updatedPipelineVersion.display_name);
                 }
@@ -727,7 +790,10 @@ function NewRunV2(props: NewRunV2Props) {
         <NewRunParametersV2
           key={parameterStateKey}
           pipelineRoot={pipelineRoot}
-          initialParameterState={initialParameterState}
+          initialParameterState={{
+            ...effectiveParameterState,
+            updatedParameters: parameterEditorState,
+          }}
           handlePipelineRootChange={handlePipelineRootChange}
           titleMessage={
             existingPipeline || cloneOrigin.isClone
@@ -739,6 +805,7 @@ function NewRunV2(props: NewRunV2Props) {
           specParameters={specParameters}
           clonedRuntimeConfig={clonedRuntimeConfig}
           handleParameterChange={handleParameterChange}
+          onParameterEdit={handleParameterEdit}
           setIsValidInput={handleParameterValidityChange}
         />
 

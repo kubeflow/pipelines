@@ -77,6 +77,7 @@ interface NewRunParametersProps {
   initialParameterState?: InitialParameterState;
   handlePipelineRootChange?: (pipelineRoot?: string) => void;
   handleParameterChange?: (parameters: RuntimeParameters) => void;
+  onParameterEdit?: (key: string, value: string) => void;
   setIsValidInput?: (isValid: boolean) => void;
 }
 
@@ -87,6 +88,7 @@ function NewRunParametersV2(props: NewRunParametersProps) {
     initialParameterState: providedInitialParameterState,
     handlePipelineRootChange,
     handleParameterChange,
+    onParameterEdit,
     setIsValidInput,
   } = props;
   const clonedPipelineRoot = clonedRuntimeConfig?.pipeline_root;
@@ -103,9 +105,12 @@ function NewRunParametersV2(props: NewRunParametersProps) {
   const [errorMessages, setErrorMessages] = useState<ParameterErrorMessages>(
     initialParameterState.errorMessages,
   );
-  const [updatedParameters, setUpdatedParameters] = useState<RuntimeParameters>(
+  const [localUpdatedParameters, setLocalUpdatedParameters] = useState<RuntimeParameters>(
     initialParameterState.updatedParameters,
   );
+  const updatedParameters = providedInitialParameterState
+    ? providedInitialParameterState.updatedParameters
+    : localUpdatedParameters;
 
   return (
     <div>
@@ -177,7 +182,11 @@ function NewRunParametersV2(props: NewRunParametersProps) {
                       ...updatedParameters,
                       [k]: value,
                     };
-                    setUpdatedParameters(nextUpdatedParameters);
+                    if (onParameterEdit) {
+                      onParameterEdit(k, value);
+                    } else {
+                      setLocalUpdatedParameters(nextUpdatedParameters);
+                    }
                     const parametersInRealType: RuntimeParameters = {};
                     Object.entries(nextUpdatedParameters).forEach(([k1, paramStr]) => {
                       parametersInRealType[k1] = convertInput(
