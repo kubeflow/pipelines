@@ -145,6 +145,32 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             struct_pb2.Value(null_value=struct_pb2.NULL_VALUE),
         )
 
+    def test_to_protobuf_value_with_max_safe_int(self):
+        for value in (2**53 - 1, -(2**53 - 1)):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    pipeline_spec_builder.to_protobuf_value(value),
+                    struct_pb2.Value(number_value=value),
+                )
+
+    def test_to_protobuf_value_with_unsafe_int_raises(self):
+        for value in (2**53, -(2**53)):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'str instead'):
+                    pipeline_spec_builder.to_protobuf_value(value)
+
+    def test_to_protobuf_value_with_unsafe_int_nested_raises(self):
+        for value in ({'a': 2**53}, [2**53]):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'str instead'):
+                    pipeline_spec_builder.to_protobuf_value(value)
+
+    def test_to_protobuf_value_with_large_float(self):
+        self.assertEqual(
+            pipeline_spec_builder.to_protobuf_value(1e20),
+            struct_pb2.Value(number_value=1e20),
+        )
+
     def test_to_protobuf_value_with_none_in_dict(self):
         self.assertEqual(
             pipeline_spec_builder.to_protobuf_value(
