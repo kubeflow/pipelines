@@ -532,14 +532,37 @@ def get_outputs_for_all_groups(
 
     outputs = collections.defaultdict(dict)
     processed_oneofs: Set[pipeline_channel.OneOfMixin] = set()
-    # handle dsl.Collected consumed by tasks
-    for task in pipeline.tasks.values():
-        for channel in task.channel_inputs:
+
+    consumers = [
+        (task, task.channel_inputs) for task in pipeline.tasks.values()
+    ]
+    # control flow groups also consume dsl.OneOf directly, through a
+    # dsl.If/dsl.Elif condition or dsl.ParallelFor items
+    for group in all_groups:
+        group_channels = []
+        if isinstance(group, tasks_group._ConditionBase):
+            get_channels_from_condition(group.conditions, group_channels)
+        elif isinstance(group, tasks_group.ParallelFor):
+            group_channels.append(group.loop_argument.items_or_pipeline_channel)
+        consumers.append(
+            (
+                group,
+                [
+                    channel
+                    for channel in group_channels
+                    if isinstance(channel, pipeline_channel.OneOfMixin)
+                ],
+            )
+        )
+
+    # handle dsl.Collected and dsl.OneOf consumed by tasks and groups
+    for consumer, channel_inputs in consumers:
+        for channel in channel_inputs:
             # TODO: migrate Collected to OneOfMixin style implementation,
             # then simplify this logic to align with OneOfMixin logic
             if isinstance(channel, dsl.Collected):
                 producer_task = pipeline.tasks[channel.task_name]
-                consumer_task = task
+                consumer_task = consumer
 
                 upstream_groups, downstream_groups = _get_uncommon_ancestors(
                     task_name_to_parent_groups=task_name_to_parent_groups,
@@ -604,7 +627,7 @@ def get_outputs_for_all_groups(
                 channel.channels = [copy.copy(c) for c in channel.channels]
                 for inner_channel in channel.channels:
                     producer_task = pipeline.tasks[inner_channel.task_name]
-                    consumer_task = task
+                    consumer_task = consumer
                     upstream_groups, downstream_groups = (
                         _get_uncommon_ancestors(
                             task_name_to_parent_groups=task_name_to_parent_groups,
