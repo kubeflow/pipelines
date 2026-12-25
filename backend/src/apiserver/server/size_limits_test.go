@@ -21,11 +21,15 @@ import (
 	"compress/gzip"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -129,6 +133,8 @@ func TestConfiguredUploadHTTPSizeErrors(t *testing.T) {
 				endpoint := "/apis/v2" + "/pipelines/upload?name=test"
 				handler := server.UploadPipeline
 				if version {
+					_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "existing-pipeline"})
+					require.NoError(t, err)
 					endpoint = "/apis/v2" + "/pipelines/upload_version?pipelineid=" + DefaultFakeUUID
 					handler = server.UploadPipelineVersion
 				}
@@ -161,4 +167,46 @@ func TestConfiguredPipelineTraversalLimit(t *testing.T) {
 	require.Equal(t, "pipeline_archive_traversal", limitErr.Control)
 	require.Equal(t, common.MaxPipelineSpecBytesEnv, limitErr.Setting)
 	require.Equal(t, int64((1<<20)+8), limitErr.Limit)
+}
+
+func TestUploadReleasesMultipartFiles(t *testing.T) {
+	for _, version := range []bool{false, true} {
+		t.Run(fmt.Sprintf("version=%t", version), func(t *testing.T) {
+			t.Setenv(common.MaxPipelineUploadBytesEnv, strconv.Itoa(len(v2SpecHelloWorld)))
+			clients, server := setupClientManagerAndServer()
+			t.Cleanup(func() { clients.Close() })
+			endpoint := "/apis/v2/pipelines/upload?name=test"
+			handler := server.UploadPipeline
+			if version {
+				_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "existing-pipeline"})
+				require.NoError(t, err)
+				server = updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+				endpoint = "/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID
+				handler = server.UploadPipelineVersion
+			}
+
+			// The configured upload limit applies to the selected file only.
+			buf, writer := setupWriter("")
+			require.NoError(t, writer.WriteField("ignored", strings.Repeat("x", (1<<20)+4096)))
+			setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+			request := httptest.NewRequest(http.MethodPost, endpoint, buf)
+			if version {
+				request.ContentLength = -1
+			}
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			// Force this small upload onto disk without a large test fixture.
+			require.NoError(t, request.ParseMultipartForm(0))
+			form := request.MultipartForm
+			t.Cleanup(func() { form.RemoveAll() })
+			require.Len(t, form.File[FormFileKey], 1)
+			response := httptest.NewRecorder()
+			handler(response, request)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			file, err := form.File[FormFileKey][0].Open()
+			if file != nil {
+				file.Close()
+			}
+			require.ErrorIs(t, err, os.ErrNotExist, "the handler must remove temporary uploads")
+		})
+	}
 }

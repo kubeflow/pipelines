@@ -96,28 +96,40 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						endpoint = "/apis/" + apiVersion + "/pipelines/upload_version?name=test-version&pipelineid=" + DefaultFakeUUID
 						handler = server.UploadPipelineVersion
 					}
-					request := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(buffer.Bytes()))
+					body := bytes.NewReader(buffer.Bytes())
+					request := httptest.NewRequest(http.MethodPost, endpoint, body)
+					request.Header.Set("Expect", "100-continue")
 					request.Header.Set("Content-Type", writer.FormDataContentType())
 					request.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 					response := httptest.NewRecorder()
 					handler(response, request)
 					if tc.multiUser && !tc.allowed {
 						assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+						// Denials must not trigger a 100 Continue or parse the form.
+						assert.Nil(t, request.MultipartForm)
+						assert.Equal(t, buffer.Len(), body.Len())
 						var responseError struct {
 							ErrorMessage string `json:"error_message"`
 						}
 						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &responseError))
 						assert.Contains(t, responseError.ErrorMessage, "permission to create pipelines.pipelines.kubeflow.org")
-						if tc.namespace == "" || tc.namespace == model.NoNamespace {
+						switch {
+						case versionUpload:
+							assert.Contains(t, responseError.ErrorMessage, "parent pipeline's namespace")
+							assert.NotContains(t, responseError.ErrorMessage, "tenant-ns")
+							assert.NotContains(t, responseError.ErrorMessage, "kfp-system-test")
+						case tc.namespace == "" || tc.namespace == model.NoNamespace:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "kfp-system-test"`)
 							assert.Contains(t, responseError.ErrorMessage, "specify your user namespace")
-						} else {
+						default:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "tenant-ns"`)
 							assert.Contains(t, responseError.ErrorMessage, "For a new pipeline, check the upload namespace")
 							assert.Contains(t, responseError.ErrorMessage, "Ask your administrator for permission in the applicable namespace")
 							assert.NotContains(t, responseError.ErrorMessage, "Check the upload namespace or")
 						}
-						assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						if !versionUpload {
+							assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						}
 						assert.NotContains(t, response.Body.String(), "tenant@example.com")
 						assert.NotContains(t, response.Body.String(), "ResourceAttributes")
 					} else {
@@ -143,13 +155,75 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						expectedNamespace = "kfp-system-test"
 					}
 					require.Len(t, review.requests, 1)
+					var expectedName string
+					if versionUpload {
+						expectedName = "existing-pipeline"
+					}
 					assert.Equal(t, authorizationv1.ResourceAttributes{
+						Name:      expectedName,
 						Namespace: expectedNamespace, Verb: common.RbacResourceVerbCreate,
 						Group: common.RbacPipelinesGroup, Version: common.RbacPipelinesVersion,
 						Resource: common.RbacResourceTypePipelines,
 					}, review.requests[0])
 				})
 			}
+		}
+	}
+}
+
+func TestRejectedUploadHTTPBody(t *testing.T) {
+	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.PodNamespace, "kfp-system-test")
+	viper.Set(common.MultiUserMode, false)
+	viper.Set(common.KubeflowUserIDHeader, "kubeflow-userid")
+	clients, server := setupClientManagerAndServer()
+	t.Cleanup(func() { clients.Close() })
+	_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
+	require.NoError(t, err)
+	clients.SubjectAccessReviewClientFake = &recordingSubjectAccessReviewClient{allowed: false}
+	server = updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+	viper.Set(common.MultiUserMode, true)
+
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, route := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
+		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
+	} {
+		form := writer.FormDataContentType()
+		length := int64(buffer.Len())
+		for _, tc := range []struct {
+			name        string
+			major       int
+			length      int64
+			contentType string
+			remaining   int
+		}{
+			{"HTTP1 fixed length", 1, length, form, 0},
+			{"HTTP1 stream", 1, -1, form, buffer.Len()},
+			{"HTTP2", 2, length, form, buffer.Len()},
+			{"not a form", 1, length, "text/plain", buffer.Len()},
+			{"missing boundary", 1, length, "multipart/form-data", buffer.Len()},
+		} {
+			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
+				body := bytes.NewReader(buffer.Bytes())
+				req := httptest.NewRequest(http.MethodPost, route.path, body)
+				req.ProtoMajor, req.ContentLength = tc.major, tc.length
+				req.Header.Set("Content-Type", tc.contentType)
+				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+				w := httptest.NewRecorder()
+				route.handler(w, req)
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), "permission to create")
+				require.Nil(t, req.MultipartForm)
+				require.Equal(t, tc.remaining, body.Len())
+			})
 		}
 	}
 }
@@ -1162,7 +1236,7 @@ func TestCanUploadVersionedPipeline_PropagatesRequestContext(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/apis/v2beta1/pipelines/upload?namespace=tenant-ns", nil).WithContext(ctx)
 	req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 
-	err := server.canUploadVersionedPipeline(req, "", &authorizationv1.ResourceAttributes{
+	err := server.canUploadVersionedPipeline(req, &authorizationv1.ResourceAttributes{
 		Namespace: "tenant-ns",
 		Verb:      common.RbacResourceVerbCreate,
 	})
