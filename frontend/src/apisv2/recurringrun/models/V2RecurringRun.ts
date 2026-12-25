@@ -20,6 +20,13 @@ import {
   GoogleRpcStatusToJSON,
   GoogleRpcStatusToJSONTyped,
 } from './GoogleRpcStatus';
+import type { RecurringRunReconciliation } from './RecurringRunReconciliation';
+import {
+  RecurringRunReconciliationFromJSON,
+  RecurringRunReconciliationFromJSONTyped,
+  RecurringRunReconciliationToJSON,
+  RecurringRunReconciliationToJSONTyped,
+} from './RecurringRunReconciliation';
 import type { V2RecurringRunStatus } from './V2RecurringRunStatus';
 import {
   V2RecurringRunStatusFromJSON,
@@ -182,6 +189,12 @@ export interface V2RecurringRun {
    * @memberof V2RecurringRun
    */
   plugins_input?: { [key: string]: object };
+  /**
+   *
+   * @type {RecurringRunReconciliation}
+   * @memberof V2RecurringRun
+   */
+  reconciliation?: RecurringRunReconciliation;
 }
 
 /**
@@ -227,6 +240,10 @@ export function V2RecurringRunFromJSONTyped(
     namespace: json['namespace'] == null ? undefined : json['namespace'],
     experiment_id: json['experiment_id'] == null ? undefined : json['experiment_id'],
     plugins_input: json['plugins_input'] == null ? undefined : json['plugins_input'],
+    reconciliation:
+      json['reconciliation'] == null
+        ? undefined
+        : RecurringRunReconciliationFromJSON(json['reconciliation']),
   };
 }
 
@@ -266,5 +283,6 @@ export function V2RecurringRunToJSONTyped(
     namespace: value['namespace'],
     experiment_id: value['experiment_id'],
     plugins_input: value['plugins_input'],
+    reconciliation: RecurringRunReconciliationToJSON(value['reconciliation']),
   };
 }

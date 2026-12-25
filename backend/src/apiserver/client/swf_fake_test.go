@@ -152,6 +152,36 @@ func TestFakeSwfClient_Update(t *testing.T) {
 	if fetched.Spec.MaxConcurrency == nil || *fetched.Spec.MaxConcurrency != 5 {
 		t.Errorf("Get() after Update() MaxConcurrency not persisted")
 	}
+
+	// UpdateStatus persists Status without overwriting Spec, and subsequent Update
+	// preserves existing Status (mirroring the Kubernetes /status subresource).
+	statusInput := fetched.DeepCopy()
+	statusInput.Spec.MaxConcurrency = intPtr(99)
+	statusInput.Status.ObservedGeneration = 3
+	statusUpdated, err := swfClient.UpdateStatus(ctx, statusInput)
+	if err != nil {
+		t.Fatalf("UpdateStatus() unexpected error: %v", err)
+	}
+	if statusUpdated.Status.ObservedGeneration != 3 {
+		t.Errorf("UpdateStatus() ObservedGeneration = %d, want 3", statusUpdated.Status.ObservedGeneration)
+	}
+	if statusUpdated.Spec.MaxConcurrency == nil || *statusUpdated.Spec.MaxConcurrency != 5 {
+		t.Errorf("UpdateStatus() unexpectedly overwrote Spec.MaxConcurrency")
+	}
+
+	specInput := statusUpdated.DeepCopy()
+	specInput.Spec.MaxConcurrency = intPtr(7)
+	specInput.Status.ObservedGeneration = 0
+	specUpdated, err := swfClient.Update(ctx, specInput)
+	if err != nil {
+		t.Fatalf("Update() after UpdateStatus() unexpected error: %v", err)
+	}
+	if specUpdated.Spec.MaxConcurrency == nil || *specUpdated.Spec.MaxConcurrency != 7 {
+		t.Errorf("Update() after UpdateStatus() MaxConcurrency not persisted")
+	}
+	if specUpdated.Status.ObservedGeneration != 3 {
+		t.Errorf("Update() overwrote Status.ObservedGeneration = %d, want 3", specUpdated.Status.ObservedGeneration)
+	}
 }
 
 func TestFakeSwfClient_Patch(t *testing.T) {

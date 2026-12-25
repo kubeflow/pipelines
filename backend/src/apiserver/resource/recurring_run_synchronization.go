@@ -80,7 +80,7 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 	if namesErr != nil {
 		glog.Warningf("Could not resolve all pipeline names on ScheduledWorkflow %s/%s: %v", resolved.Namespace, resolved.K8SName, namesErr)
 	}
-	return storage.SynchronizeLegacyRecurringRunAdoption(db, id, func(raw *model.Job, state *model.RecurringRunState) error {
+	return storage.SynchronizeLegacyRecurringRunAdoptionAtGeneration(db, id, func(raw *model.Job, state *model.RecurringRunState) (int64, error) {
 		job := *raw
 		if job.Namespace == "" {
 			job.Namespace = resolved.Namespace
@@ -96,13 +96,16 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 		}
 		canonical, err := template.NewGenericScheduledWorkflow(&job)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			live, err := r.getScheduledWorkflowClient(job.Namespace).Get(syncCtx, job.K8SName, metav1.GetOptions{})
+		swfClient := r.getScheduledWorkflowClient(job.Namespace)
+		var generation int64
+		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			live, err := swfClient.Get(syncCtx, job.K8SName, metav1.GetOptions{})
 			// Revocation succeeds even if its CR has already disappeared.
 			// Never recreate it; enabling still requires the original CR.
 			if !job.Enabled && apierrors.IsNotFound(err) {
+				generation = storage.DeletedScheduledWorkflowGeneration
 				return nil
 			}
 			if err != nil {
@@ -122,21 +125,39 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 			if live.Spec.PipelineVersionName == "" && live.Spec.PipelineVersionId != "" && live.Spec.PipelineVersionId == original.Spec.PipelineVersionId {
 				live.Spec.PipelineVersionName = original.Spec.PipelineVersionName
 			}
+			desiredStatus := *original.Status.DeepCopy()
 			// A mode reconciliation must not acknowledge an in-flight claim.
 			if !state.Pending {
-				live.Status.Trigger.LastIndex = util.Int64Pointer(state.LastRunIndex)
-				live.Status.Trigger.LastTriggeredTime = nil
+				desiredStatus.Trigger.LastIndex = util.Int64Pointer(state.LastRunIndex)
+				desiredStatus.Trigger.LastTriggeredTime = nil
 				if state.LastRunIndex > 0 {
 					last := metav1.NewTime(time.Unix(state.LastScheduledAtInSec, 0))
-					live.Status.Trigger.LastTriggeredTime = &last
+					desiredStatus.Trigger.LastTriggeredTime = &last
 				}
 			}
-			if equality.Semantic.DeepEqual(original.Spec, live.Spec) && equality.Semantic.DeepEqual(original.Status, live.Status) {
-				return nil
+			specChanged := !equality.Semantic.DeepEqual(original.Spec, live.Spec)
+			statusChanged := !equality.Semantic.DeepEqual(original.Status, desiredStatus)
+			current := original
+			if specChanged {
+				updated, err := swfClient.Update(syncCtx, live)
+				if err != nil {
+					return err
+				}
+				current = updated
 			}
-			_, err = r.getScheduledWorkflowClient(job.Namespace).Update(syncCtx, live)
-			return err
+			if statusChanged {
+				statusTarget := current.DeepCopy()
+				statusTarget.Status.Trigger = *desiredStatus.Trigger.DeepCopy()
+				updatedStatus, err := swfClient.UpdateStatus(syncCtx, statusTarget)
+				if err != nil {
+					return err
+				}
+				current = updatedStatus
+			}
+			generation = current.Generation
+			return nil
 		})
+		return generation, err
 	})
 }
 

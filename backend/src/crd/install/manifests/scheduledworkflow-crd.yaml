@@ -27,3 +27,5 @@ spec:
     shortNames:
       - "swf"
     singular: "scheduledworkflow"
+  subresources:
+    status: {}
