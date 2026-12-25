@@ -275,6 +275,9 @@ class OsvScannerWorkflowTest(unittest.TestCase):
                 runs = [step.get('run', '') for step in steps]
                 plan = 'python -m kfpr.image_remediation evidence'
                 self.assertIn(plan, runs)
+                self.assertIs(
+                    steps[runs.index(plan)].get('continue-on-error'), True
+                )
                 upload = next(
                     step
                     for step in steps
