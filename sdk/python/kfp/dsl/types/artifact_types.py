@@ -394,19 +394,15 @@ class ClassificationMetrics(Artifact):
         Raises:
           ValueError: If the length of ``categories`` does not match number of rows or columns of ``matrix``.
         """
-        self.set_confusion_matrix_categories(categories)
-
-        if len(matrix) != len(categories):
+        if len(matrix) != len(categories) or any(
+            len(row) != len(categories) for row in matrix
+        ):
             raise ValueError(
                 f'Invalid matrix: {matrix} passed for categories: {categories}'
             )
 
+        self.set_confusion_matrix_categories(categories)
         for index in range(len(categories)):
-            if len(matrix[index]) != len(categories):
-                raise ValueError(
-                    f'Invalid matrix: {matrix} passed for categories: {categories}'
-                )
-
             self.log_confusion_matrix_row(categories[index], matrix[index])
 
         self.metadata['confusionMatrix'] = self._confusion_matrix

@@ -44,6 +44,21 @@ class ArtifactsTest(unittest.TestCase):
             expected_json = json.load(json_file)
             self.assertEqual(expected_json, metrics.metadata)
 
+    def test_invalid_confusion_matrix_preserves_previous_counts(self):
+        categories = ['cat', 'dog']
+        for matrix in ([[7, 3]], [[7, 3], [2]]):
+            with self.subTest(matrix=matrix):
+                metrics = dsl.ClassificationMetrics()
+                metrics.log_confusion_matrix(categories, [[8, 2], [1, 9]])
+
+                with self.assertRaises(ValueError):
+                    metrics.log_confusion_matrix(categories, matrix)
+
+                self.assertEqual(
+                    metrics.metadata['confusionMatrix']['rows'],
+                    [{'row': [8, 2]}, {'row': [1, 9]}],
+                )
+
     def test_complex_metrics_bulk_loading(self):
         metrics = dsl.ClassificationMetrics()
         metrics.log_roc_curve(
