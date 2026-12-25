@@ -12,13 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import json
 import logging
 import os
+import secrets
+import stat
 import wsgiref.simple_server
 import wsgiref.util
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Generator, Iterable, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    Iterable,
+    Optional,
+    Tuple,
+    Union,
+)
 from urllib.parse import parse_qs, urlparse
 from webbrowser import open_new_tab
 
@@ -33,6 +45,300 @@ from google.auth.transport.requests import Request
 IAM_SCOPE = 'https://www.googleapis.com/auth/iam'
 OAUTH_TOKEN_URI = 'https://www.googleapis.com/oauth2/v4/token'
 LOCAL_KFP_CREDENTIAL = os.path.expanduser('~/.config/kfp/credentials.json')
+
+
+def _unsafe_cache(reason: str) -> PermissionError:
+    return PermissionError(
+        f'KFP credential cache {reason}. Move or remove the unsafe cache '
+        'and authenticate again using a cache you own.'
+    )
+
+
+@contextmanager
+def _secure_credentials_directory(
+    create: bool,
+) -> Generator[Optional[Union[int, str]], None, None]:
+    directory = os.path.dirname(LOCAL_KFP_CREDENTIAL)
+    if create:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    else:
+        # Absence alone permits service-account fallback. An entry found
+        # here still goes through all handle checks before any cache I/O.
+        try:
+            parent = os.lstat(directory)
+            if (
+                not stat.S_ISDIR(parent.st_mode)
+                or getattr(parent, 'st_file_attributes', 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise _unsafe_cache('directory is a link or not a directory')
+            os.lstat(LOCAL_KFP_CREDENTIAL)
+        except FileNotFoundError:
+            yield None
+            return
+
+    if os.name == 'posix':
+        try:
+            fd = os.open(
+                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+        except OSError as exc:
+            if exc.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise _unsafe_cache(
+                    'directory is a symbolic link or not a directory'
+                ) from exc
+            raise
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid():
+                raise _unsafe_cache('directory is not owned by this user')
+            # The directory also stores context and registry settings. Preserve
+            # existing traversal permissions but reject untrusted writers.
+            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise _unsafe_cache('directory is writable by other users')
+            yield fd
+        finally:
+            os.close(fd)
+    else:
+        with _windows_cache_directory(directory) as verified:
+            yield verified
+
+
+def _windows_user_sid() -> Any:
+    import win32api
+    import win32con
+    import win32security as security
+
+    token = security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32con.TOKEN_QUERY
+    )
+    try:
+        return security.GetTokenInformation(token, security.TokenUser)[0]
+    finally:
+        token.Close()
+
+
+def _verify_windows_cache(handle: int, *, directory: bool) -> None:
+    """Check the opened object, including its owner and effective allow
+    entries."""
+    import win32con
+    import win32file
+    import win32security as security
+
+    attributes = win32file.GetFileInformationByHandle(handle)[0]
+    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise _unsafe_cache('must not be a symbolic link')
+    user = _windows_user_sid()
+    descriptor = security.GetSecurityInfo(
+        handle,
+        security.SE_FILE_OBJECT,
+        security.OWNER_SECURITY_INFORMATION
+        | security.DACL_SECURITY_INFORMATION,
+    )
+    if descriptor.GetSecurityDescriptorOwner() != user:
+        raise _unsafe_cache('is not owned by this user')
+    acl = descriptor.GetSecurityDescriptorDacl()
+    if acl is None:
+        raise _unsafe_cache('has unrestricted access')
+    trusted = (
+        user,
+        *(
+            security.ConvertStringSidToSid(sid)
+            for sid in (
+                'S-1-3-4',  # OWNER RIGHTS
+                'S-1-5-18',  # SYSTEM
+                'S-1-5-32-544',  # Administrators
+            )
+        ),
+    )
+    read_and_traverse = (
+        0x1200A9 | win32con.GENERIC_READ | win32con.GENERIC_EXECUTE
+    )
+    for index in range(acl.GetAceCount()):
+        header, mask, *rest = acl.GetAce(index)
+        kind, flags = header
+        if flags & 0x08 or kind == security.ACCESS_DENIED_ACE_TYPE:
+            continue  # INHERIT_ONLY or a denial, neither grants access here.
+        if kind == security.ACCESS_ALLOWED_ACE_TYPE:
+            if rest[-1] in trusted:
+                continue
+            # The directory can contain unrelated shared settings. Permit
+            # listing/traversal but never modifications by other principals.
+            if directory and not mask & ~read_and_traverse:
+                continue
+
+        raise _unsafe_cache('grants access to another principal')
+
+
+@contextmanager
+def _windows_cache_directory(directory: str) -> Generator[str, None, None]:
+    import _winapi
+
+    # Do not share delete access while using paths under this directory.
+    handle = _winapi.CreateFile(
+        directory,
+        _winapi.GENERIC_READ,
+        3,
+        0,
+        _winapi.OPEN_EXISTING,
+        0x02200000,  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        0,
+    )
+    try:
+        _verify_windows_cache(handle, directory=True)
+        yield directory
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def _create_windows_cache(path: str) -> int:
+    """Create a private file before any credentials are written.
+
+    Windows ignores the read permissions in mode 0600. Give only the
+    owner full access and protect the DACL from inherited directory
+    permissions.
+    """
+    import msvcrt
+
+    import pywintypes
+    import win32con
+    import win32file
+    import win32security
+
+    # An elevated process may default to the Administrators group as owner.
+    owner = win32security.ConvertSidToStringSid(_windows_user_sid())
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = (
+        win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f'O:{owner}D:P(A;;FA;;;OW)', 1
+        )
+    )
+    handle = win32file.CreateFile(
+        path,
+        win32con.GENERIC_WRITE,
+        0,
+        attributes,
+        win32con.CREATE_NEW,
+        win32con.FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    fd = msvcrt.open_osfhandle(int(handle), os.O_WRONLY)
+    handle.Detach()
+    return fd
+
+
+def _open_windows_cache(path: str) -> int:
+    # O_NOFOLLOW is unavailable on Windows. Open the reparse point itself
+    # so replacing the file with a link cannot redirect the read.
+    import _winapi
+    import msvcrt
+
+    handle = _winapi.CreateFile(
+        path,
+        _winapi.GENERIC_READ,
+        1 | 2 | 4,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        0,
+        _winapi.OPEN_EXISTING,
+        0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+        0,
+    )
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+@contextmanager
+def _open_existing_cache(
+    directory: Union[int, str],
+) -> Generator[Optional[int], None, None]:
+    if os.path.islink(LOCAL_KFP_CREDENTIAL):
+        raise _unsafe_cache('must not be a symbolic link')
+    try:
+        if isinstance(directory, int):
+            fd = os.open(
+                os.path.basename(LOCAL_KFP_CREDENTIAL),
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+        else:
+            fd = _open_windows_cache(LOCAL_KFP_CREDENTIAL)
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _unsafe_cache('must not be a symbolic link') from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _unsafe_cache('is not a regular file')
+        if isinstance(directory, int):
+            if info.st_uid != os.geteuid():
+                raise _unsafe_cache('is not owned by this user')
+            if stat.S_IMODE(info.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+        elif (
+            os.lstat(LOCAL_KFP_CREDENTIAL).st_file_attributes
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise _unsafe_cache('must not be a symbolic link')
+        else:
+            import msvcrt
+
+            _verify_windows_cache(msvcrt.get_osfhandle(fd), directory=False)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _read_local_credentials() -> Dict[str, Any]:
+    with _secure_credentials_directory(create=False) as directory:
+        if directory is None:
+            return {}
+        with _open_existing_cache(directory) as fd:
+            if fd is None:
+                return {}
+            with os.fdopen(fd, 'r', closefd=False) as file:
+                return json.load(file)
+
+
+def _write_local_credentials(credentials: Dict[str, Any]) -> None:
+    payload = json.dumps(credentials)
+    with _secure_credentials_directory(create=True) as directory:
+        assert directory is not None
+        # Validate existing entries before replacement, then close the old
+        # handle so Windows can rename over it.
+        with _open_existing_cache(directory):
+            pass
+        dir_fd = directory if isinstance(directory, int) else None
+        target = (
+            os.path.basename(LOCAL_KFP_CREDENTIAL)
+            if dir_fd is not None
+            else LOCAL_KFP_CREDENTIAL
+        )
+        temporary = f'{target}.{secrets.token_hex(16)}.tmp'
+        if dir_fd is None:
+            fd = _create_windows_cache(temporary)
+        else:
+            fd = os.open(
+                temporary,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+                dir_fd=dir_fd,
+            )
+        try:
+            with os.fdopen(fd, 'w') as file:
+                if dir_fd is not None:
+                    # A restrictive umask can strip the owner's access.
+                    os.fchmod(file.fileno(), 0o600)
+                file.write(payload)
+            os.replace(temporary, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            os.unlink(temporary, dir_fd=dir_fd)
+            raise
 
 
 def get_gcp_access_token() -> Optional[str]:
@@ -67,29 +373,24 @@ def get_auth_token(
         indicating whether a refresh token has been saved locally)
     """
     is_refresh_token = True
-    if os.path.exists(LOCAL_KFP_CREDENTIAL):
-        # fetch IAP auth token using the locally stored credentials.
-        with open(LOCAL_KFP_CREDENTIAL, 'r') as f:
-            credentials = json.load(f)
-        if client_id in credentials:
-            saved_refresh_token = credentials[client_id].get('refresh_token')
-            saved_other_client_id = credentials[client_id].get(
-                'other_client_id'
-            )
-            saved_other_client_secret = credentials[client_id].get(
-                'other_client_secret'
-            )
-            if None not in {
-                saved_refresh_token,
+    credentials = _read_local_credentials()
+    if client_id in credentials:
+        saved_refresh_token = credentials[client_id].get('refresh_token')
+        saved_other_client_id = credentials[client_id].get('other_client_id')
+        saved_other_client_secret = credentials[client_id].get(
+            'other_client_secret'
+        )
+        if None not in {
+            saved_refresh_token,
+            saved_other_client_id,
+            saved_other_client_secret,
+        }:
+            return id_token_from_refresh_token(
                 saved_other_client_id,
                 saved_other_client_secret,
-            }:
-                return id_token_from_refresh_token(
-                    saved_other_client_id,
-                    saved_other_client_secret,
-                    saved_refresh_token,
-                    client_id,
-                ), is_refresh_token
+                saved_refresh_token,
+                client_id,
+            ), is_refresh_token
     if other_client_id is None or other_client_secret is None:
         # fetch IAP auth token: service accounts
         token = get_auth_token_from_sa(client_id)
@@ -102,10 +403,7 @@ def get_auth_token(
         refresh_token, is_refresh_token = get_refresh_token_from_client_id(
             other_client_id, other_client_secret
         )
-        credentials = {}
-        if os.path.exists(LOCAL_KFP_CREDENTIAL):
-            with open(LOCAL_KFP_CREDENTIAL, 'r') as f:
-                credentials = json.load(f)
+        credentials = _read_local_credentials()
         credentials[client_id] = {
             'other_client_id': other_client_id,
             'other_client_secret': other_client_secret,
@@ -117,10 +415,7 @@ def get_auth_token(
             credentials[client_id]['access_token'] = refresh_token
         # TODO: handle the case when the refresh_token expires, which only
         # happens if the refresh_token is not used once for six months.
-        if not os.path.exists(os.path.dirname(LOCAL_KFP_CREDENTIAL)):
-            os.makedirs(os.path.dirname(LOCAL_KFP_CREDENTIAL))
-        with open(LOCAL_KFP_CREDENTIAL, 'w') as f:
-            json.dump(credentials, f)
+        _write_local_credentials(credentials)
         token = id_token_from_refresh_token(
             other_client_id, other_client_secret, refresh_token, client_id
         )
