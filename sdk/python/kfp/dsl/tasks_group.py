@@ -216,6 +216,18 @@ class _ConditionBase(TasksGroup):
         self.conditions: List[pipeline_channel.ConditionOperation] = conditions
 
 
+def _validate_condition(condition) -> None:
+    """Raises if condition is not a comparison on a pipeline channel."""
+    if isinstance(condition, bool):
+        raise ValueError(
+            f'Got constant boolean {condition} as a condition. This is likely because the provided condition evaluated immediately. At least one of the operands must be an output from an upstream task or a pipeline parameter.'
+        )
+    if not isinstance(condition, pipeline_channel.ConditionOperation):
+        raise TypeError(
+            f'Expected a condition expression, but got {type(condition).__name__}. Compare an upstream task output or pipeline parameter to a value, for example: task.output == True.'
+        )
+
+
 class If(_ConditionBase):
     """A class for creating a conditional control flow "if" block within a
     pipeline.
@@ -241,10 +253,7 @@ class If(_ConditionBase):
             conditions=[condition],
             name=name,
         )
-        if isinstance(condition, bool):
-            raise ValueError(
-                f'Got constant boolean {condition} as a condition. This is likely because the provided condition evaluated immediately. At least one of the operands must be an output from an upstream task or a pipeline parameter.'
-            )
+        _validate_condition(condition)
         copied_condition = copy.copy(condition)
         copied_condition.negate = True
         self._negated_upstream_conditions = [copied_condition]
@@ -298,10 +307,7 @@ class Elif(_ConditionBase):
                 'dsl.Elif can only be used following an upstream dsl.If or dsl.Elif.'
             )
 
-        if isinstance(condition, bool):
-            raise ValueError(
-                f'Got constant boolean {condition} as a condition. This is likely because the provided condition evaluated immediately. At least one of the operands must be an output from an upstream task or a pipeline parameter.'
-            )
+        _validate_condition(condition)
 
         copied_condition = copy.copy(condition)
         copied_condition.negate = True

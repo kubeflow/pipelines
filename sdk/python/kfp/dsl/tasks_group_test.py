@@ -188,3 +188,24 @@ class ExitHandlerTest(unittest.TestCase):
             def my_pipeline():
                 with dsl.ExitHandler(cleanup):
                     pass
+
+
+class TestConditionValidation(unittest.TestCase):
+
+    def test_if_rejects_channel(self):
+        with self.assertRaisesRegex(TypeError, 'Expected a condition'):
+
+            @dsl.pipeline
+            def my_pipeline(flag: bool):
+                with dsl.If(flag):
+                    pass
+
+    def test_elif_rejects_channel(self):
+        with self.assertRaisesRegex(TypeError, 'Expected a condition'):
+
+            @dsl.pipeline
+            def my_pipeline(flag: bool):
+                with dsl.If(flag == True):
+                    pass
+                with dsl.Elif(flag):
+                    pass
