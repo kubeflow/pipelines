@@ -43,6 +43,7 @@ COPY sdk/python ./sdk/python
 COPY kubernetes_platform/python ./kubernetes_platform/python
 COPY kubernetes_platform/proto ./kubernetes_platform/proto
 COPY api/Makefile ./api/Makefile
+COPY backend/api/v2/google/rpc/status.proto ./backend/api/v2/google/rpc/status.proto
 COPY api/v2alpha1/python ./api/v2alpha1/python
 COPY api/v2alpha1/pipeline_spec.proto ./api/v2alpha1/pipeline_spec.proto
 # Ensure clean checkouts include generated pipeline spec Python module.

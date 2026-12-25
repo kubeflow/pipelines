@@ -306,7 +306,12 @@ rm -rf kubernetes_platform/python/kfp_kubernetes.egg-info
 rm -f kubernetes_platform/python/kfp/kubernetes/kubernetes_executor_config_pb2.py
 rm -rf /tmp/protobuf-src
 mkdir -p api/v2alpha1/google/rpc
-wget -qO api/v2alpha1/google/rpc/status.proto https://raw.githubusercontent.com/googleapis/googleapis/fecd7d35f46753b45bf4519f6342495a181740c9/google/rpc/status.proto
+# Older release checkouts keep the same schema under v2beta1.
+status_proto=backend/api/v2/google/rpc/status.proto
+if [ ! -f "$status_proto" ]; then
+  status_proto=backend/api/v2beta1/google/rpc/status.proto
+fi
+cp "$status_proto" api/v2alpha1/google/rpc/status.proto
 git clone --depth 1 --branch v26.0 https://github.com/protocolbuffers/protobuf.git /tmp/protobuf-src
 mkdir -p api/v2alpha1/google/protobuf
 cp /tmp/protobuf-src/src/google/protobuf/*.proto api/v2alpha1/google/protobuf/
