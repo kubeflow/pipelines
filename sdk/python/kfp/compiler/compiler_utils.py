@@ -227,9 +227,14 @@ def restore_loop_channel(
 ) -> pipeline_channel.PipelineChannel:
     """Restores a loop argument whose identity was lost, e.g. in an f-string.
 
-    Only the loops enclosing the task are searched, innermost first, since
-    loops over the same list share a full_name. A channel that names a real
-    output of its producer task is never replaced.
+    Only the loops enclosing the task are searched, innermost first,
+    since loops over the same list share a full_name. A direct reference
+    to a real output of the producer task is kept as is.
+
+    Raises:
+        ValueError: If an f-string inside a loop matches both the loop item
+            and a real output with the same name, since the serialized
+            placeholder cannot tell them apart.
     """
     if not isinstance(channel, pipeline_channel.PipelineChannel) or isinstance(
         channel,
@@ -243,17 +248,28 @@ def restore_loop_channel(
     producer = (
         pipeline_tasks.get(channel.task_name) if channel.task_name else None
     )
-    if producer is not None and channel.name in (
-        producer.component_spec.outputs or {}
-    ):
+    real_output = (
+        producer.outputs.get(channel.name) if producer is not None else None
+    )
+    if real_output is channel:
         return channel
     for loop_group in enclosing_loops:
         loop_arg = loop_group.loop_argument
-        if loop_arg.full_name == channel.full_name:
-            return loop_arg
-        for subvar in getattr(loop_arg, '_referenced_subvars', {}).values():
-            if subvar.full_name == channel.full_name:
-                return subvar
+        candidates = [loop_arg] + list(
+            getattr(loop_arg, '_referenced_subvars', {}).values()
+        )
+        for candidate in candidates:
+            if candidate.full_name != channel.full_name:
+                continue
+            if real_output is not None:
+                raise ValueError(
+                    f'Cannot tell whether {channel.pattern} refers to the '
+                    f'ParallelFor item or to output {channel.name!r} of task '
+                    f'{producer.name!r}, because both have the same name. '
+                    'Pass the value directly instead of interpolating it in '
+                    'a string, or rename the output.'
+                )
+            return candidate
     return channel
 
 

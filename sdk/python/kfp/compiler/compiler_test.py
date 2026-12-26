@@ -4094,6 +4094,55 @@ class TestTopologyValidation(unittest.TestCase):
         self.assertEqual(output.producer_task, 'make')
         self.assertEqual(output.output_parameter_key, 'Output-loop-item')
 
+    def test_ambiguous_loop_item_in_fstring_raises(self):
+        producer_op = self._load_producer_with_colliding_output_names()
+        error = r'Cannot tell whether .* ParallelFor item'
+
+        with self.subTest('plain loop'):
+            with self.assertRaisesRegex(ValueError, error):
+
+                @dsl.pipeline
+                def plain_loop():
+                    producer = producer_op()
+                    with dsl.ParallelFor(producer.outputs['Output']) as item:
+                        print_and_return(text=f'v={item}')
+
+                plain_loop.pipeline_spec
+
+        with self.subTest('loop inside condition'):
+            with self.assertRaisesRegex(ValueError, error):
+
+                @dsl.pipeline
+                def loop_inside_condition(flag: bool = True):
+                    producer = producer_op()
+                    with dsl.If(flag == True):
+                        with dsl.ParallelFor(
+                            producer.outputs['Output']
+                        ) as item:
+                            print_and_return(text=f'v={item}')
+
+                loop_inside_condition.pipeline_spec
+
+    def test_direct_loop_item_with_colliding_output_name(self):
+        producer_op = self._load_producer_with_colliding_output_names()
+
+        @dsl.pipeline
+        def my_pipeline(flag: bool = True):
+            producer = producer_op()
+            with dsl.If(flag == True):
+                with dsl.ParallelFor(producer.outputs['Output']) as item:
+                    print_and_return(text=item)
+
+        spec = my_pipeline.pipeline_spec
+        (loop_name,) = [
+            name for name in spec.components if name.startswith('comp-for-loop')
+        ]
+        (task,) = spec.components[loop_name].dag.tasks.values()
+        self.assertEqual(
+            task.inputs.parameters['text'].component_input_parameter,
+            'pipelinechannel--make-Output-loop-item',
+        )
+
 
 class TestYamlComments(unittest.TestCase):
     def test_comments_include_inputs_and_outputs_and_pipeline_name(self):
