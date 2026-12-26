@@ -101,6 +101,30 @@ func legacyAdoptionState(tx *gorm.DB, id string) (*model.RecurringRunState, erro
 // A failed CR update leaves the durable receipt pending; retries never reread CR
 // progress into SQL or reset an advanced scheduling state.
 func SynchronizeLegacyRecurringRunAdoption(db *gorm.DB, id string, synchronize func(*model.Job, *model.RecurringRunState) error) error {
+	var synchronizeWithState func(*model.Job, *model.RecurringRunState) (int64, bool, error)
+	if synchronize != nil {
+		synchronizeWithState = func(job *model.Job, state *model.RecurringRunState) (int64, bool, error) {
+			return 0, false, synchronize(job, state)
+		}
+	}
+	return synchronizeLegacyRecurringRunAdoption(db, id, synchronizeWithState)
+}
+
+// SynchronizeLegacyRecurringRunAdoptionAtGeneration holds the job lock across the
+// bounded Kubernetes update and records the returned ScheduledWorkflow generation
+// (or DeletedScheduledWorkflowGeneration on missing-CR disable) in the same tx.
+func SynchronizeLegacyRecurringRunAdoptionAtGeneration(db *gorm.DB, id string, synchronize func(*model.Job, *model.RecurringRunState) (int64, error)) error {
+	var synchronizeWithState func(*model.Job, *model.RecurringRunState) (int64, bool, error)
+	if synchronize != nil {
+		synchronizeWithState = func(job *model.Job, state *model.RecurringRunState) (int64, bool, error) {
+			gen, err := synchronize(job, state)
+			return gen, true, err
+		}
+	}
+	return synchronizeLegacyRecurringRunAdoption(db, id, synchronizeWithState)
+}
+
+func synchronizeLegacyRecurringRunAdoption(db *gorm.DB, id string, synchronize func(*model.Job, *model.RecurringRunState) (int64, bool, error)) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		job, err := lockLegacyAdoptionJob(tx, id)
 		if err != nil {
@@ -120,8 +144,14 @@ func SynchronizeLegacyRecurringRunAdoption(db *gorm.DB, id string, synchronize f
 		if receipt == nil || receipt.Ready {
 			return nil
 		}
-		if err := synchronize(job, state); err != nil {
+		generation, recordGeneration, err := synchronize(job, state)
+		if err != nil {
 			return err
+		}
+		if recordGeneration {
+			if err := recordSynchronizedReportState(tx, id, job.Enabled, generation); err != nil {
+				return err
+			}
 		}
 		if receipt.ID == LegacyRecurringRunAdoptionID {
 			ids, err := json.Marshal([]string{id})
@@ -132,6 +162,49 @@ func SynchronizeLegacyRecurringRunAdoption(db *gorm.DB, id string, synchronize f
 		}
 		return tx.Model(&model.RecurringRunAdoption{}).Where(&model.RecurringRunAdoption{ID: receipt.ID}).UpdateColumn("Ready", true).Error
 	})
+}
+
+func recordSynchronizedReportState(tx *gorm.DB, id string, enabled bool, generation int64) error {
+	if generation < DeletedScheduledWorkflowGeneration || (generation == DeletedScheduledWorkflowGeneration && enabled) {
+		return util.NewInvalidInputError("Invalid ScheduledWorkflow generation %d", generation)
+	}
+	var current model.RecurringRunReportState
+	result := tx.Where(&model.RecurringRunReportState{JobUUID: id}).Limit(1).Find(&current)
+	if result.Error != nil {
+		return util.NewInternalServerError(result.Error, "Failed to read recurring-run report state %s", id)
+	}
+	hasRow := result.RowsAffected > 0
+	if hasRow {
+		if current.Generation == DeletedScheduledWorkflowGeneration {
+			if generation != DeletedScheduledWorkflowGeneration || current.ObservedEnabled != nil {
+				return nil
+			}
+		} else if generation != DeletedScheduledWorkflowGeneration && generation < current.Generation {
+			return nil
+		}
+	}
+	nextObservedGen := current.ObservedGeneration
+	nextObservedEnabled := current.ObservedEnabled
+	if generation == DeletedScheduledWorkflowGeneration {
+		obsFalse := false
+		nextObservedGen = DeletedScheduledWorkflowGeneration
+		nextObservedEnabled = &obsFalse
+	}
+	if hasRow {
+		return tx.Model(&model.RecurringRunReportState{}).
+			Where(&model.RecurringRunReportState{JobUUID: id}).
+			Updates(map[string]any{
+				"Generation":         generation,
+				"ObservedGeneration": nextObservedGen,
+				"ObservedEnabled":    nextObservedEnabled,
+			}).Error
+	}
+	return tx.Select("*").Create(&model.RecurringRunReportState{
+		JobUUID:            id,
+		Generation:         generation,
+		ObservedGeneration: nextObservedGen,
+		ObservedEnabled:    nextObservedEnabled,
+	}).Error
 }
 
 // ListPendingLegacyRecurringRunAdoptions includes late legacy inserts and records

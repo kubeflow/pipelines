@@ -159,15 +159,22 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	fakeSWF := swffake.NewSimpleClientset()
 	informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
 	require.NoError(t, informer.Informer().GetStore().Add(swf))
-	updateCount := 0
+	statusUpdateCount := 0
 	var updated *swfapi.ScheduledWorkflow
 	fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
-		updateCount++
-		if updateCount == 2 {
-			return true, nil, errors.New("status temporarily unavailable")
+		obj := action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy()
+		if action.GetSubresource() == "status" {
+			statusUpdateCount++
+			if statusUpdateCount == 2 {
+				return true, nil, errors.New("status temporarily unavailable")
+			}
 		}
-		updated = action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy()
+		updated = obj
 		require.NoError(t, informer.Informer().GetStore().Update(updated))
+		if action.GetSubresource() == "status" {
+			_, err := clients.SwfClient().ScheduledWorkflow(job.Namespace).UpdateStatus(ctx, updated)
+			return true, updated, err
+		}
 		_, err := clients.SwfClient().ScheduledWorkflow(job.Namespace).Update(ctx, updated)
 		return true, updated, err
 	})
@@ -181,7 +188,7 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	// Establish stable conditions, labels and empty history before the first tick.
 	_, _, _, err = c.syncHandler(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, 1, updateCount)
+	require.Equal(t, 1, statusUpdateCount)
 	require.Nil(t, runs.run)
 	require.Nil(t, updated.Status.Trigger.LastIndex)
 
@@ -211,7 +218,7 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	require.NotNil(t, updated)
 	require.Equal(t, int64(1), *updated.Status.Trigger.LastIndex)
 	require.Equal(t, int64(300), updated.Status.Trigger.LastTriggeredTime.Unix(), "acknowledge the consumed tick's original API time")
-	require.Equal(t, 3, updateCount)
+	require.Equal(t, 3, statusUpdateCount)
 	require.Equal(t, []string{runs.keys[0], runs.keys[0]}, runs.keys)
 	require.Zero(t, clients.ExecClientFake.GetWorkflowCount(), "acknowledgement must not recreate the deleted Workflow")
 	_, err = manager.GetRun(firstRun.RunId)

@@ -94,8 +94,12 @@ type Job struct {
 	ResourceReferences []*ResourceReference `gorm:"-"`
 	Trigger
 	PipelineSpec
-	Conditions         string     `gorm:"column:Conditions; not null;"`
-	PluginsInputString *LargeText `gorm:"column:PluginsInput; default:null;"`
+	Conditions                string     `gorm:"column:Conditions; not null;"`
+	PluginsInputString        *LargeText `gorm:"column:PluginsInput; default:null;"`
+	DesiredGeneration         int64      `gorm:"-"`
+	ObservedGeneration        int64      `gorm:"-"`
+	ObservedEnabled           *bool      `gorm:"-"`
+	ReconciliationSyncPending bool       `gorm:"-"`
 }
 
 // ToV2 converts to the v2-compatible internal representation of a job.

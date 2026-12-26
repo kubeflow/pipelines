@@ -19,7 +19,7 @@ this guide doesn't change the default manifests.
 | UI | `ml-pipeline-ui` | Yes | Serves requests statelessly. All replicas share the [TensorBoard proxy signing secret](server-config.md#tensorboard-proxy-signing-secret). The Deployment uses `RollingUpdate` with zero unavailable replicas and one surge Pod. Existing installations must first complete the [2.18 upgrade](installation.md#upgrading-existing-installations) to adopt the shared key; preserve it across upgrades and provide capacity for the surge Pod. A browser may need a reload after a mixed-version rollout; see [UI rollout behavior](server-config.md#rolling-ui-updates-and-rollback-options). |
 | Profile controller (multi-user) | `kubeflow-pipelines-profile-controller` | Yes | Stateless metacontroller webhook. Metacontroller never syncs the same namespace concurrently. Use a release that includes [kubeflow/pipelines#14809](https://github.com/kubeflow/pipelines/pull/14809) (2.18.0 or later), which adds [a health endpoint and a threaded server](https://github.com/kubeflow/pipelines/blob/ab274d0347eff91695fd74f24d68c18a6b8e22b6/manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/sync.py#L619-L649). |
 | Scheduled workflow controller | `ml-pipeline-scheduledworkflow` | Yes | Uses leader election, which the default manifests enable: only the replica holding a Lease starts scheduled runs. See [scheduled workflow controller leader election](#scheduled-workflow-controller-leader-election). |
-| Persistence agent | `ml-pipeline-persistenceagent` | **No** | See [components that must stay at one replica](#components-that-must-stay-at-one-replica). |
+| Persistence agent | `ml-pipeline-persistenceagent` | Yes | Uses leader election, which the default manifests enable: only the replica holding a Lease persists workflow and schedule state. See [persistence agent leader election](#persistence-agent-leader-election). |
 | Viewer controller | `ml-pipeline-viewer-crd` | **No** | See [components that must stay at one replica](#components-that-must-stay-at-one-replica). |
 
 ### API server installs and upgrades
@@ -111,13 +111,40 @@ If your overlay replaces the controller's Role, add the Lease rules from the bas
 or set `LEADER_ELECT` to `"false"`. If it replaces the controller's environment
 variables, leader election stays off unless you add `LEADER_ELECT` and `POD_NAMESPACE`.
 
+### Persistence agent leader election
+
+Only the replica holding the `kfp-persistenceagent` Lease persists workflow and
+schedule state to the API server (and terminates pods for image pull failures, when
+enabled). If it stops renewing the Lease, another replica takes over once the Lease
+expires, 15 seconds after the last renewal. After a restart, a new Pod with a different
+identity waits for the 15-second Lease duration from when it first observes the old
+Lease and then retries acquisition on its polling interval, so processing may start
+later than 15 seconds after restart.
+
+Leader election does not guarantee that only one replica acts at a time: a replica
+that pauses and then resumes can still send a report request it had in progress.
+Identical duplicate reports are idempotent, and image pull failure termination patches
+condition on the workflow UID and resource version. In multi-user mode, however, an
+older scheduled-workflow report can arrive after a newer one and temporarily overwrite
+its condition because status updates lack a version guard.
+
+The default manifests set the `LEADER_ELECT` environment variable to `"true"`. To turn
+leader election off, set the Deployment's `replicas` to 0, wait until all existing
+persistence-agent Pods have terminated, set `LEADER_ELECT` to `"false"`, then set
+`replicas` to 1.
+
+If your overlay replaces the agent's Role, add the Lease rules from the base Role, or
+set `LEADER_ELECT` to `"false"`. If it replaces the agent's environment variables,
+leader election stays off unless you add `LEADER_ELECT` and `POD_NAMESPACE`.
+
 ## Example overlay
 
 The following overlay sets two replicas for each component that supports it, spreads
 them across nodes, and adds a PDB for each. Replace `<version>` with your Kubeflow
-Pipelines release (2.18.0 or later for the profile controller, and a release that
-includes [kubeflow/pipelines#15043](https://github.com/kubeflow/pipelines/pull/15043)
-for the scheduled workflow controller), and the base with the environment you install.
+Pipelines release (2.18.0 or later for the profile controller, a release that includes
+[kubeflow/pipelines#15043](https://github.com/kubeflow/pipelines/pull/15043) for the
+scheduled workflow controller, and a release that includes persistence agent leader
+election for the persistence agent), and the base with the environment you install.
 
 ```yaml
 # kustomization.yaml
@@ -135,11 +162,14 @@ replicas:
   count: 2
 - name: ml-pipeline-scheduledworkflow
   count: 2
+- name: ml-pipeline-persistenceagent
+  count: 2
 patches:
 - path: spread-ml-pipeline.yaml
 - path: spread-ml-pipeline-ui.yaml
 - path: spread-kubeflow-pipelines-profile-controller.yaml
 - path: spread-ml-pipeline-scheduledworkflow.yaml
+- path: spread-ml-pipeline-persistenceagent.yaml
 ```
 
 Each `spread-<deployment>.yaml` patch adds preferred pod anti-affinity, so the
@@ -185,8 +215,8 @@ spec:
     matchLabels:
       app: ml-pipeline-ui
 ---
-# Repeat for ml-pipeline, kubeflow-pipelines-profile-controller, and
-# ml-pipeline-scheduledworkflow.
+# Repeat for ml-pipeline, kubeflow-pipelines-profile-controller,
+# ml-pipeline-scheduledworkflow, and ml-pipeline-persistenceagent.
 ```
 
 ## Pod disruption budgets
@@ -203,20 +233,16 @@ be evicted at any replica count, or don't define a PDB for single-replica compon
 
 ## Components that must stay at one replica
 
-The persistence agent and viewer controller do not use leader election, so every
-replica would process the same objects:
+The viewer controller does not use leader election, so every replica would reconcile
+the same resources:
 
-- **Persistence agent**
-  ([`controller.Run`](https://github.com/kubeflow/pipelines/blob/ab274d0347eff91695fd74f24d68c18a6b8e22b6/backend/src/agent/persistence/main.go#L161)):
-  every replica would report the same workflow status updates to the API server.
 - **Viewer controller**
   ([`manager.New`](https://github.com/kubeflow/pipelines/blob/ab274d0347eff91695fd74f24d68c18a6b8e22b6/backend/src/crd/controller/viewer/main.go#L86)):
   every replica would reconcile the same TensorBoard viewers.
 
-Keep these at one replica. If one of their Pods stops, Kubernetes recreates it.
-Pipeline runs that are already executing continue in the meantime, but run status
-is not updated and new TensorBoard viewers are not created until the corresponding Pod
-is back.
+Keep this component at one replica. If its Pod stops, Kubernetes recreates it. Pipeline
+runs that are already executing continue in the meantime, but new TensorBoard viewers
+are not created until the Pod is back.
 
 ## Dependencies
 

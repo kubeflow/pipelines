@@ -72,6 +72,7 @@ python3 "${DIR}/driver_plugin_test.py"
 python3 "${DIR}/ci_mysql_image_test.py"
 python3 "${DIR}/yq_release_test.py"
 python3 "${DIR}/scheduledworkflow_leader_election_test.py"
+python3 "${DIR}/persistenceagent_leader_election_test.py"
 python3 "${DIR}/postgresql_tls_test.py"
 
 kpt pkg tree "${MANIFESTS_DIR}" >/dev/null

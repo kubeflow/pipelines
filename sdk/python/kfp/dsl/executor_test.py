@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Callable, Dict, List, NamedTuple, Optional
+from typing import Callable, Dict, List, NamedTuple, Optional, Union
 from unittest import mock
 
 from absl.testing import parameterized
@@ -99,6 +99,82 @@ class ExecutorTest(parameterized.TestCase):
         self.assertEqual(
             {'parameterValues': {'Output': 'Hello, KFP'}}, output_metadata
         )
+
+    def test_write_output_parameter_value_rejects_unsupported_type(
+        self,
+    ) -> None:
+        executor_input = {
+            'inputs': {},
+            'outputs': {
+                'parameters': {
+                    'Output': {'outputFile': 'gs://some-bucket/output'}
+                },
+                'outputFile': os.path.join(
+                    self._test_dir, 'output_metadata.json'
+                ),
+            },
+        }
+
+        def test_func() -> str:
+            return 'unused'
+
+        test_executor = executor.Executor(
+            executor_input=executor_input, function_to_execute=test_func
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Unable to serialize output parameter 'Output' of type "
+            r"<class 'set'>: \{1\}",
+        ):
+            test_executor.write_output_parameter_value('Output', {1})
+
+    @parameterized.parameters(
+        ([{1}], list),
+        ({'nested': {1}}, dict),
+    )
+    def test_nested_unsupported_value_leaves_metadata_file_unchanged(
+        self, return_value: Union[list, dict], return_type: type
+    ) -> None:
+        self._assert_metadata_unchanged(
+            return_value, return_type, TypeError, 'set is not JSON serializable'
+        )
+
+    def test_oversized_integer_leaves_metadata_file_unchanged(self) -> None:
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        if not limit:
+            self.skipTest('Integer string conversion limit is disabled')
+        self._assert_metadata_unchanged(
+            10**limit, int, ValueError, 'Exceeds the limit'
+        )
+
+    def _assert_metadata_unchanged(
+        self,
+        return_value: Union[list, dict, int],
+        return_type: type,
+        error: type,
+        message: str,
+    ) -> None:
+        metadata_path = os.path.join(self._test_dir, 'output_metadata.json')
+        with open(metadata_path, 'w') as f:
+            f.write('{"existing": true}')
+
+        def test_func() -> return_type:
+            return return_value
+
+        test_executor = executor.Executor(
+            executor_input={
+                'inputs': {},
+                'outputs': {'outputFile': metadata_path},
+            },
+            function_to_execute=test_func,
+        )
+
+        with self.assertRaisesRegex(error, message):
+            test_executor.write_executor_output(test_func())
+
+        with open(metadata_path) as f:
+            self.assertEqual(f.read(), '{"existing": true}')
 
     def test_builtin_generic_list_parameter(self):
         if sys.version_info < (3, 9):
