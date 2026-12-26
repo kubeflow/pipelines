@@ -2689,3 +2689,25 @@ def test__resolve_experiment_id(backend, test_case):
                 test_case.expected_error, match=test_case.expected_error_match
             ):
                 backend._resolve_experiment_id(experiment)
+
+
+def test_pipeline_yaml_is_read_as_utf8_with_any_locale(tmp_path):
+    path = tmp_path / 'p.yaml'
+    path.write_bytes(
+        '# Description: \u00c1lgebra\npipelineInfo:\n  name: p\n'.encode(
+            'utf-8'
+        )
+    )
+    real_open = open
+
+    def cp1252_open(file, mode='r', *args, **kwargs):
+        if 'b' not in mode and kwargs.get('encoding') is None:
+            kwargs['encoding'] = 'cp1252'
+        return real_open(file, mode, *args, **kwargs)
+
+    with patch('builtins.open', cp1252_open):
+        spec = KubernetesBackend._load_pipeline_spec(MagicMock(), str(path))
+        name = KubernetesBackend._read_pipeline_name_from_yaml(str(path))
+
+    assert spec['pipelineInfo']['name'] == 'p'
+    assert name == 'p'

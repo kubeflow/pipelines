@@ -923,7 +923,7 @@ class KubernetesBackend:
 
     def _load_pipeline_spec(self, file_path: str) -> dict:
         """Load a pipeline spec from a YAML file and return as dict."""
-        with open(file_path, 'r') as f:
+        with open(file_path, 'r', encoding='utf-8') as f:
             try:
                 docs = list(yaml.safe_load_all(f))
             except yaml.YAMLError as e:
@@ -1085,7 +1085,7 @@ class KubernetesBackend:
         try:
             if not package_path.endswith(('.yaml', '.yml')):
                 return None
-            with open(package_path, 'r') as f:
+            with open(package_path, 'r', encoding='utf-8') as f:
                 doc = yaml.safe_load(f)
             if isinstance(doc, dict):
                 pipeline_info = doc.get('pipelineInfo', {})

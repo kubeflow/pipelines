@@ -2825,7 +2825,7 @@ def write_pipeline_spec_to_file(
             category=DeprecationWarning,
             stacklevel=2,
         )
-        with open(package_path, 'w') as json_file:
+        with open(package_path, 'w', encoding='utf-8') as json_file:
             if has_platform_specific_features:
                 raise ValueError(
                     f'Platform-specific features are only supported when serializing to YAML. Argument for {"package_path"!r} has file extension {".json"!r}.'
@@ -2833,7 +2833,7 @@ def write_pipeline_spec_to_file(
             json.dump(pipeline_spec_dict, json_file, indent=2, sort_keys=True)
 
     elif package_path.endswith(('.yaml', '.yml')):
-        with open(package_path, 'w') as yaml_file:
+        with open(package_path, 'w', encoding='utf-8') as yaml_file:
             yaml_file.write(yaml_comments)
             documents = [pipeline_spec_dict]
             if has_platform_specific_features:
@@ -2904,7 +2904,7 @@ def _write_kubernetes_manifest_to_file(
         pipeline_version_manifest['spec']['description'] = pipeline_description
     documents.append(pipeline_version_manifest)
 
-    with open(package_path, 'w') as yaml_file:
+    with open(package_path, 'w', encoding='utf-8') as yaml_file:
         yaml.dump_all(
             documents=documents,
             stream=yaml_file,

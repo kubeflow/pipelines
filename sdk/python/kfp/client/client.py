@@ -2071,7 +2071,7 @@ def _extract_pipeline_yaml(package_file: str) -> _PipelineDoc:
             with zip.open(pipeline_file) as f:
                 return _safe_load_yaml(f)
     elif package_file.endswith('.yaml') or package_file.endswith('.yml'):
-        with open(package_file, 'r') as f:
+        with open(package_file, 'r', encoding='utf-8') as f:
             return _safe_load_yaml(f)
     else:
         raise ValueError(

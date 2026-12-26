@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import builtins
 import collections
 import json
 import os
@@ -9886,6 +9887,36 @@ class TestConditionNonFiniteFloat(parameterized.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
+
+
+class TestPipelinePackageEncoding(unittest.TestCase):
+    def test_non_ascii_package_is_utf8_with_any_locale(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        @dsl.pipeline(name='p', description='\u00c1lgebra \u2192 report')
+        def pipe(x: str = 'a'):
+            echo(item=x)
+
+        real_open = builtins.open
+
+        def cp1252_open(file, mode='r', *args, **kwargs):
+            if 'b' not in mode and kwargs.get('encoding') is None:
+                kwargs['encoding'] = 'cp1252'
+            return real_open(file, mode, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'p.yaml')
+            with mock.patch.object(builtins, 'open', cp1252_open):
+                compiler.Compiler().compile(pipe, path)
+                loaded = components.load_component_from_file(path)
+            with real_open(path, encoding='utf-8') as f:
+                self.assertIn('\u00c1lgebra \u2192 report', f.read())
+        self.assertEqual(
+            loaded.component_spec.description, '\u00c1lgebra \u2192 report'
+        )
 
 
 if __name__ == '__main__':

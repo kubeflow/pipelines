@@ -58,7 +58,7 @@ def load_component_from_file(file_path: str) -> yaml_component.YamlComponent:
 
         components.load_component_from_file('~/path/to/pipeline.yaml')
     """
-    with open(file_path, 'r') as component_stream:
+    with open(file_path, 'r', encoding='utf-8') as component_stream:
         return load_component_from_text(component_stream.read())
 
 
