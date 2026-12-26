@@ -82,6 +82,16 @@ class PythonPackagingTest(unittest.TestCase):
         )
         self.assertEqual(versions['protobuf'].split('.')[0], '6')
 
+    def test_status_proto_frontend_script_triggers_ci(self) -> None:
+        workflow = yaml.load(
+            (ROOT / '.github/workflows/ci-scripts-tests.yml').read_text(),
+            Loader=yaml.BaseLoader,
+        )
+        self.assertIn(
+            'frontend/scripts/pipelinespec.sh',
+            workflow['on']['pull_request']['paths'],
+        )
+
     def test_status_proto_offline(self) -> None:
         source = Path('backend/api/v2/google/rpc/status.proto')
         for directory, command in (
