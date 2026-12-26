@@ -16,12 +16,15 @@ package expression
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker/decls"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/interpreter"
 	"github.com/google/cel-go/interpreter/functions"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -32,6 +35,17 @@ import (
 
 const (
 	parseJsonCelOverloadID = "parse_json"
+
+	// MaxExpressionLength caps the size, in Unicode code points, of a parameter
+	// selector or trigger condition. SDK-generated expressions are typically
+	// under 200 code points; each dsl.Elif/dsl.Else branch adds about 80.
+	MaxExpressionLength = 10000
+
+	// MaxEvaluationCost caps the CEL runtime cost of evaluating one parameter
+	// selector or trigger condition. CEL cost is an operation count, not a CPU
+	// or memory bound. SDK-generated expressions typically cost under 20; a
+	// linear pass over a 10,000-element list costs about 150,000 to 200,000.
+	MaxEvaluationCost = 1000000
 )
 
 type Expr struct {
@@ -41,6 +55,7 @@ type Expr struct {
 
 func New() (*Expr, error) {
 	selectEnv, err := cel.NewEnv(
+		cel.ParserExpressionSizeLimit(MaxExpressionLength),
 		cel.DeclareContextProto(new(structpb.Value).ProtoReflect().Descriptor()),
 		cel.Declarations(
 			decls.NewFunction("parseJson",
@@ -56,6 +71,7 @@ func New() (*Expr, error) {
 		return nil, err
 	}
 	conditionEnv, err := cel.NewEnv(
+		cel.ParserExpressionSizeLimit(MaxExpressionLength),
 		cel.DeclareContextProto((new(pipelinespec.ExecutorInput).ProtoReflect().Descriptor())),
 		cel.Declarations(
 			decls.NewFunction("parseJson",
@@ -67,7 +83,62 @@ func New() (*Expr, error) {
 			),
 		),
 	)
+	if err != nil {
+		return nil, err
+	}
 	return &Expr{selectEnv: selectEnv, conditionEnv: conditionEnv}, nil
+}
+
+// programOptions are shared by Select and Condition so both get the same budget.
+func programOptions() []cel.ProgramOption {
+	return []cel.ProgramOption{
+		cel.Functions(
+			&functions.Overload{
+				Operator: parseJsonCelOverloadID,
+				Unary:    celParseJson,
+			},
+		),
+		cel.CostTracking(sizeCostEstimator{}),
+		cel.CostLimit(MaxEvaluationCost),
+		cel.CostTrackerOptions(
+			interpreter.OverloadCostTracker(parseJsonCelOverloadID, parseJsonCost),
+		),
+	}
+}
+
+// parseJsonCost charges parseJson by input size. CEL otherwise counts a
+// custom-function call as 1, so repeated large parses would go unbudgeted.
+func parseJsonCost(args []ref.Val, _ ref.Val) *uint64 {
+	cost := uint64(1)
+	if len(args) == 1 {
+		if str, ok := args[0].Value().(string); ok {
+			cost += uint64(len(str)) / stringCostDivisor
+		}
+	}
+	return &cost
+}
+
+// evalError explains cost-limit failures in actionable terms.
+func evalError(err error) error {
+	var cancelled interpreter.EvalCancelledError
+	if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
+		return fmt.Errorf("exceeded the evaluation cost limit of %d; simplify the expression or reduce the size of its input: %w",
+			MaxEvaluationCost, err)
+	}
+	return fmt.Errorf("evaluation error: %w", err)
+}
+
+const maxErrorExpressionLength = 200
+
+func truncate(expr string) string {
+	if len(expr) <= maxErrorExpressionLength {
+		return expr
+	}
+	cut := maxErrorExpressionLength
+	for cut > 0 && !utf8.RuneStart(expr[cut]) {
+		cut--
+	}
+	return expr[:cut] + "..."
 }
 
 // Select from a protobuf.Value using a CEL expression.
@@ -77,12 +148,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	if issues != nil && issues.Err() != nil {
 		return nil, issues.Err()
 	}
-	program, err := e.selectEnv.Program(ast, cel.Functions(
-		&functions.Overload{
-			Operator: parseJsonCelOverloadID,
-			Unary:    celParseJson,
-		},
-	))
+	program, err := e.selectEnv.Program(ast, programOptions()...)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +169,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	}
 	result, _, err := program.Eval(fields)
 	if err != nil {
-		return nil, fmt.Errorf("evaluation error: %w", err)
+		return nil, evalError(err)
 	}
 	raw := result.Value()
 	if _, isProtoMessage := raw.(proto.Message); isProtoMessage {
@@ -134,16 +200,11 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (bool, error) {
 	ast, issues := e.conditionEnv.Compile(condition)
 	if issues != nil && issues.Err() != nil {
-		return false, issues.Err()
+		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), issues.Err())
 	}
-	program, err := e.conditionEnv.Program(ast, cel.Functions(
-		&functions.Overload{
-			Operator: parseJsonCelOverloadID,
-			Unary:    celParseJson,
-		},
-	))
+	program, err := e.conditionEnv.Program(ast, programOptions()...)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), err)
 	}
 	fields, err := msgToCELMap(input, false)
 	if err != nil {
@@ -151,12 +212,12 @@ func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (b
 	}
 	result, _, err := program.Eval(fields)
 	if err != nil {
-		return false, fmt.Errorf("evaluation error: %w", err)
+		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), evalError(err))
 	}
 	raw := result.Value()
 	res, isBool := raw.(bool)
 	if !isBool {
-		return false, fmt.Errorf("evaluation error: return type is not bool, got %+v", raw)
+		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %+v", truncate(condition), raw)
 	}
 	return res, nil
 }
