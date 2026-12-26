@@ -467,8 +467,16 @@ describe('UIServer apis', () => {
       readPodSpy.mockImplementation(() => Promise.resolve({ kind: 'Pod' } as any));
       await request
         .get('/k8s/pod?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^application\/json\b/)
         .expect(200, '{"kind":"Pod"}');
       expect(readPodSpy).toHaveBeenCalledWith({ name: 'test-pod', namespace: 'test-ns' });
+    });
+
+    it('responds with 400 text/plain on malformed URL-encoded podname or podnamespace', async () => {
+      await request
+        .get('/k8s/pod?podname=%252&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(400, 'Invalid URL-encoded podname or podnamespace');
     });
 
     it('responds with error when failed to retrieve pod info', async () => {
@@ -484,6 +492,7 @@ describe('UIServer apis', () => {
       const spyError = vi.spyOn(console, 'error').mockImplementation(() => null);
       await request
         .get('/k8s/pod?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(500, 'Could not get pod test-pod in namespace test-ns');
       expect(spyError).toHaveBeenCalledTimes(1);
     });
@@ -566,12 +575,20 @@ describe('UIServer apis', () => {
       listEventSpy.mockImplementation(() => Promise.resolve({ kind: 'EventList' } as any));
       await request
         .get('/k8s/pod/events?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^application\/json\b/)
         .expect(200, '{"kind":"EventList"}');
       expect(listEventSpy).toHaveBeenCalledWith({
         namespace: 'test-ns',
         fieldSelector:
           'involvedObject.namespace=test-ns,involvedObject.name=test-pod,involvedObject.kind=Pod',
       });
+    });
+
+    it('responds with 400 text/plain on malformed URL-encoded podname or podnamespace', async () => {
+      await request
+        .get('/k8s/pod/events?podname=test-pod&podnamespace=%252')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(400, 'Invalid URL-encoded podname or podnamespace');
     });
 
     it('responds with error when failed to retrieve pod info', async () => {
