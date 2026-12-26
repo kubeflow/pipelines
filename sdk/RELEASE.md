@@ -227,6 +227,12 @@
 * surface the cause when loading kube config fails. Fixes #13870 (#13871)
 * do not automatically add --trusted-host to pip commands by default. Fixes #11155 (#13780)
 
+* Correct the `PipelineTaskFinalStatus` field documentation to clarify that
+  the open source KFP backend sets `state` to one of `SUCCEEDED`, `FAILED`,
+  `SKIPPED`, or `CACHED` (other KFP-conformant backends may return additional
+  `PipelineTaskState` values such as `CANCELLED`), and that
+  `pipeline_job_resource_name` is the pipeline run name.
+
 # 2.15.2
 
 ## Bug fixes and other changes
