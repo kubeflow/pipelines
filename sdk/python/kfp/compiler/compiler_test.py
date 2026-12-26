@@ -9888,5 +9888,137 @@ class TestConditionNonFiniteFloat(parameterized.TestCase):
             compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
 
 
+class TestLiteralCompilerOverrideValidation(unittest.TestCase):
+    """Regression tests for P5: compiler parameter overrides validation against Literal constraints."""
+
+    def test_valid_literal_override_succeeds(self):
+        """Compiler.compile with valid pipeline_parameters should succeed for Literal inputs."""
+
+        @dsl.component
+        def pick(choice: Literal['a', 'b', 'c'] = 'a') -> str:
+            return choice
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, 'pipeline.yaml')
+
+            # Should not raise error
+            compiler.Compiler().compile(
+                pipeline_func=pick,
+                package_path=output_path,
+                pipeline_parameters={'choice': 'b'},  # Valid literal value
+            )
+
+            # Verify the override was applied
+            with open(output_path) as f:
+                spec = yaml.safe_load(f)
+            default_value = spec['root']['inputDefinitions']['parameters'][
+                'choice'
+            ]['defaultValue']
+            self.assertEqual('b', default_value)
+
+    def test_invalid_literal_override_raises_error(self):
+        """Compiler.compile with invalid pipeline_parameters should raise ValueError for Literal inputs."""
+
+        @dsl.component
+        def pick(choice: Literal['a', 'b', 'c'] = 'a') -> str:
+            return choice
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, 'pipeline.yaml')
+
+            # Should raise ValueError
+            with self.assertRaisesRegex(
+                ValueError,
+                r"Pipeline parameter 'choice' value 'invalid' is not one of the allowed Literal values \['a', 'b', 'c'\]",
+            ):
+                compiler.Compiler().compile(
+                    pipeline_func=pick,
+                    package_path=output_path,
+                    pipeline_parameters={
+                        'choice': 'invalid'
+                    },  # Invalid literal value
+                )
+
+    def test_integer_literal_override_validation(self):
+        """Compiler parameter overrides should validate integer Literal values correctly."""
+
+        @dsl.component
+        def pick(level: Literal[1, 2, 3] = 1) -> int:
+            return level
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, 'pipeline.yaml')
+
+            # Valid override should succeed
+            compiler.Compiler().compile(
+                pipeline_func=pick,
+                package_path=output_path,
+                pipeline_parameters={'level': 2},
+            )
+
+            # Invalid override should fail
+            with self.assertRaisesRegex(
+                ValueError,
+                r"Pipeline parameter 'level' value 4 is not one of the allowed Literal values \[1, 2, 3\]",
+            ):
+                compiler.Compiler().compile(
+                    pipeline_func=pick,
+                    package_path=output_path,
+                    pipeline_parameters={'level': 4},
+                )
+
+    def test_bool_default_for_numeric_literal_raises(self):
+        for default in (True, False):
+            with self.subTest(default=default):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf'Default value {default} is not one of the allowed '
+                    r'values \[0, 1\]',
+                ):
+
+                    @dsl.component
+                    def pick(level: Literal[0, 1] = default) -> int:
+                        return level
+
+    def test_bool_override_for_numeric_literal_raises(self):
+        @dsl.component
+        def pick(level: Literal[0, 1] = 0) -> int:
+            return level
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, 'pipeline.yaml')
+            for value in (True, False):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        rf"Pipeline parameter 'level' value {value} is not "
+                        r'one of the allowed Literal values \[0, 1\]',
+                    ):
+                        compiler.Compiler().compile(
+                            pipeline_func=pick,
+                            package_path=output_path,
+                            pipeline_parameters={'level': value},
+                        )
+            # The numeric values themselves are still accepted.
+            for value in (0, 1):
+                compiler.Compiler().compile(
+                    pipeline_func=pick,
+                    package_path=output_path,
+                    pipeline_parameters={'level': value},
+                )
+
+    def test_none_override_for_optional_literal_is_allowed(self):
+        @dsl.component
+        def pick(choice: Optional[Literal['a', 'b']] = None) -> str:
+            return str(choice)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiler.Compiler().compile(
+                pipeline_func=pick,
+                package_path=os.path.join(tmpdir, 'pipeline.yaml'),
+                pipeline_parameters={'choice': None},
+            )
+
+
 if __name__ == '__main__':
     unittest.main()
