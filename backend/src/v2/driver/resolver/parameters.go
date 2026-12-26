@@ -891,8 +891,18 @@ func resolveTaskFinalStatusWithContext(
 		return nil, err
 	}
 
+	// One FinalStatusTimeout budget covers the first refresh and all polling after it, so a slow
+	// first refresh cannot outlast a short configured timeout.
+	timeout := 30 * time.Second
+	if opts.FinalStatusTimeout > 0 {
+		timeout = opts.FinalStatusTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	waitCtx = apicommon.WithAuthoritativeRequirement(waitCtx)
+
 	if opts.RunRefresher != nil {
-		refreshedRun, refreshErr := opts.RunRefresher(apicommon.WithAuthoritativeRequirement(ctx))
+		refreshedRun, refreshErr := opts.RunRefresher(waitCtx)
 		if refreshErr != nil {
 			return nil, fmt.Errorf("failed to authoritatively verify run state for task %q: %w", opts.Task.GetTaskInfo().GetName(), refreshErr)
 		}
@@ -918,18 +928,10 @@ func resolveTaskFinalStatusWithContext(
 					opts.Task.GetTaskInfo().GetName(), producer.GetName(), runningChild.GetName())
 			}
 		} else {
-			timeout := 30 * time.Second
-			if opts.FinalStatusTimeout > 0 {
-				timeout = opts.FinalStatusTimeout
-			}
 			pollInterval := 100 * time.Millisecond
 			if opts.FinalStatusPollInterval > 0 {
 				pollInterval = opts.FinalStatusPollInterval
 			}
-
-			waitCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			waitCtx = apicommon.WithAuthoritativeRequirement(waitCtx)
 
 			ticker := time.NewTicker(pollInterval)
 			defer ticker.Stop()

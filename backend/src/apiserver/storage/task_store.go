@@ -100,6 +100,9 @@ type TaskStoreInterface interface {
 	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
 	// UpdateTaskWithRetryFence updates an existing task entry in the database with retry fencing.
 	UpdateTaskWithRetryFence(new *model.Task, expectedRetryGeneration int64) (*model.Task, error)
+	// UpdateTaskWithRetryFenceIfState is UpdateTaskWithRetryFence that applies only while the
+	// stored task is still in expectedState.
+	UpdateTaskWithRetryFenceIfState(new *model.Task, expectedRetryGeneration int64, expectedState model.TaskStatus) (updated *model.Task, applied bool, err error)
 
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
@@ -1595,7 +1598,8 @@ type TaskAttemptGuard struct {
 	State model.TaskStatus
 	// ExecutorPod is the name of the executor pod that must still be the latest one recorded on
 	// the stored task. A retry reset clears the pods, and a newer attempt records a different pod,
-	// so a stale snapshot of an older attempt no longer matches.
+	// so a stale snapshot of an older attempt no longer matches. Empty only for the internal
+	// state-only guard of UpdateTaskWithRetryFenceIfState, which skips the pod check.
 	ExecutorPod string
 }
 
@@ -1638,6 +1642,20 @@ func latestExecutorPodName(pods model.JSONSlice) (string, error) {
 // and verifies that run_details.RetryGeneration matches expectedRetryGeneration.
 func (s *TaskStore) UpdateTaskWithRetryFence(new *model.Task, expectedRetryGeneration int64) (*model.Task, error) {
 	return s.updateTask(new, nil, expectedRetryGeneration)
+}
+
+// UpdateTaskWithRetryFenceIfState is UpdateTaskWithRetryFence for writers that decided the update
+// from a snapshot: it applies only while the stored task is still in expectedState. applied is
+// false, with no error, when another writer changed the state first.
+func (s *TaskStore) UpdateTaskWithRetryFenceIfState(new *model.Task, expectedRetryGeneration int64, expectedState model.TaskStatus) (*model.Task, bool, error) {
+	updated, err := s.updateTask(new, &TaskAttemptGuard{State: expectedState}, expectedRetryGeneration)
+	if errors.Is(err, errTaskAttemptMismatch) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, true, nil
 }
 
 // updateTask implements UpdateTask. When guard is not nil the update is skipped, and
@@ -1721,14 +1739,19 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard, expecte
 		if lockedOld.State != guard.State {
 			return nil, errTaskAttemptMismatch
 		}
-		latestPod, err := latestExecutorPodName(lockedOld.Pods)
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to read pods of task %s", new.UUID)
-		}
-		if latestPod != guard.ExecutorPod {
-			return nil, errTaskAttemptMismatch
+		if guard.ExecutorPod != "" {
+			latestPod, err := latestExecutorPodName(lockedOld.Pods)
+			if err != nil {
+				return nil, util.NewInternalServerError(err, "Failed to read pods of task %s", new.UUID)
+			}
+			if latestPod != guard.ExecutorPod {
+				return nil, errTaskAttemptMismatch
+			}
 		}
 	}
+	// A guard naming the executor pod was just checked against the locked row, so it is valid
+	// evidence of the current attempt even when the update itself carries no pods.
+	attemptVerified := guard != nil && guard.ExecutorPod != ""
 
 	oldUIDs := extractPodUIDs(lockedOld.Pods)
 	newUIDs := extractPodUIDs(new.Pods)
@@ -1774,7 +1797,7 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard, expecte
 		// On retried tasks (where stale callbacks from prior attempts could reuse pod names or omit pod identity),
 		// reject unfenced terminal updates because unverified callers could overwrite the active retry attempt's state.
 		isTerminal := isTerminalTaskState(new.State) || new.FinishedInSec > 0
-		if isRetried && expectedRetryGeneration < 0 && isTerminal {
+		if isRetried && expectedRetryGeneration < 0 && isTerminal && !attemptVerified {
 			return nil, util.NewConflictServerError(
 				fmt.Errorf("stale task update: terminal update rejected because incoming update lacks pod UID while active task has pod UIDs %v", oldUIDs),
 				"Task update rejected due to unverified pod identity for task %s", new.UUID,

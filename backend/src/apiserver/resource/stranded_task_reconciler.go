@@ -102,7 +102,16 @@ func (r *ResourceManager) synchronizeRunFromLiveWorkflow(ctx context.Context, ru
 				model.RuntimeStateCancelling,
 				model.RuntimeStateCanceled:
 				if hasDAGInconsistencies(tasks) {
-					return r.aggregateDAGTaskStatuses(run.UUID, run.RetryGeneration, true)
+					// The workflow is gone, so the run's terminal state is the only engine
+					// evidence left, and only for the root.
+					evidence := scopeEvidence{}
+					switch run.State.ToV2() {
+					case model.RuntimeStateSucceeded:
+						evidence.workflowPhase = "Succeeded"
+					case model.RuntimeStateFailed:
+						evidence.workflowPhase = "Failed"
+					}
+					return r.aggregateDAGTaskStatuses(run.UUID, run.RetryGeneration, true, evidence)
 				}
 				return false, nil
 			}
@@ -164,8 +173,13 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 	}
 
 	nodeStatuses := execSpec.ExecutionStatus().NodeStatuses()
+	evidence := scopeEvidence{
+		nodes:         nodeStatuses,
+		workflowPhase: string(execSpec.ExecutionStatus().Condition()),
+		authoritative: authoritativeSync,
+	}
 	if len(nodeStatuses) == 0 {
-		updated, err := r.aggregateDAGTaskStatuses(run.UUID, reportedGeneration, isFinalState)
+		updated, err := r.aggregateDAGTaskStatuses(run.UUID, reportedGeneration, isFinalState, evidence)
 		return updated, false, err
 	}
 
@@ -193,6 +207,7 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 	anyRejected := false
 
 	reconcileTask := func(task *model.Task, node util.NodeStatus, extraPodName string) error {
+		snapshotState := task.State
 		applyNodeStatusToTask(task, node, nowSec)
 		if extraPodName != "" {
 			hasPod := false
@@ -221,7 +236,8 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 				})
 			}
 		}
-		if _, err := r.taskStore.UpdateTaskWithRetryFence(task, reportedGeneration); err != nil {
+		applied, err := r.writeReconciledTask(task, reportedGeneration, snapshotState, authoritativeSync)
+		if err != nil {
 			if util.IsUserErrorCodeMatch(err, codes.Aborted) {
 				glog.Infof("Skipping task update for %s due to stale retry generation: %v", task.UUID, err)
 				anyRejected = true
@@ -229,7 +245,7 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 			}
 			return fmt.Errorf("failed to atomically reconcile stranded task %s: %w", task.UUID, err)
 		}
-		anyUpdated = true
+		anyUpdated = anyUpdated || applied
 		return nil
 	}
 
@@ -295,6 +311,11 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 				} else if driverNode.State == "Succeeded" {
 					executorNodes := findExecutorNodesFromDriver(driverNode, nodesByNodeID)
 					if currentAttempt, found := selectCurrentExecutorAttempt(executorNodes); found {
+						if !retryGroupHasFinished(currentAttempt, nodeStatuses) {
+							// A failed attempt whose Retry group is still running, or that a newer
+							// attempt follows, says nothing final about the task.
+							continue
+						}
 						if shouldReconcileTaskFromNode(task.State, currentAttempt.State, isFinalState, authoritativeSync) {
 							podName := currentAttempt.ID
 							if podName == "" {
@@ -328,7 +349,7 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 		// 2. If executor pods exist directly on the task:
 		if len(executorPodNames) > 0 {
 			latest := executorPodNames[len(executorPodNames)-1]
-			if node, found := findNodeForPodName(latest, nodesByPodName, nodesByNodeID, nodesByDisplayName); found && shouldReconcileTaskFromNode(task.State, node.State, isFinalState, authoritativeSync) {
+			if node, found := findNodeForPodName(latest, nodesByPodName, nodesByNodeID, nodesByDisplayName); found && retryGroupHasFinished(node, nodeStatuses) && shouldReconcileTaskFromNode(task.State, node.State, isFinalState, authoritativeSync) {
 				// When reconcileTaskFailure recognizes the executor failure, use it: it fences the
 				// write on that pod and keeps the task's status metadata. Otherwise fall through.
 				if _, ok := executorFailureForTask(task, nodeStatuses, resolvedMessages); ok && task.State == model.TaskStatus(apiv2beta1.PipelineTask_RUNNING) {
@@ -373,15 +394,26 @@ func (r *ResourceManager) reconcileStrandedTasks(ctx context.Context, run *model
 
 	// Always run DAG aggregation based on persisted task states. This ensures that even if
 	// leaf reconciliation occurred on a prior report, DAG parent states still converge.
-	dagUpdated, err := r.aggregateDAGTaskStatuses(run.UUID, reportedGeneration, isFinalState)
+	dagUpdated, err := r.aggregateDAGTaskStatuses(run.UUID, reportedGeneration, isFinalState, evidence)
 	if err != nil {
 		return false, anyRejected, err
 	}
 	return anyUpdated || dagUpdated, anyRejected, nil
 }
 
+// scopeEvidence is what the workflow engine reports about structural scopes. It is used so DAG
+// aggregation does not infer success from the task records alone, which miss tasks whose driver
+// failed before it created a record.
+type scopeEvidence struct {
+	nodes map[string]util.NodeStatus
+	// workflowPhase is the workflow's own phase, used for the root task.
+	workflowPhase string
+	// authoritative is true for the live sync exit handlers wait on.
+	authoritative bool
+}
+
 // aggregateDAGTaskStatuses traverses the DAG tree from bottom to top, updating parent task states.
-func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGeneration int64, isFinalState bool) (bool, error) {
+func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGeneration int64, isFinalState bool, evidence scopeEvidence) (bool, error) {
 	tasks, err := fetchAllTasksForRun(r, runID)
 	if err != nil {
 		return false, fmt.Errorf("failed to list tasks for run %s during DAG aggregation: %w", runID, err)
@@ -455,7 +487,7 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 						parent.FinishedInSec = nowSec
 					}
 					if failedChildMsg != "" {
-						parent.StatusMetadata = model.JSONData{"message": failedChildMsg}
+						parent.StatusMetadata = metadataWithMessage(parent.StatusMetadata, failedChildMsg)
 						lm := model.LargeText(failedChildMsg)
 						parent.LifecycleMessage = &lm
 					}
@@ -473,35 +505,181 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 				continue
 			}
 
-			if isFinalState {
-				// All children terminal and none failed in a finished workflow
-				newState := apiv2beta1.PipelineTask_SUCCEEDED
-				if allSkipped {
-					newState = apiv2beta1.PipelineTask_SKIPPED
-				}
-				if parent.State != model.TaskStatus(newState) {
-					glog.Infof("Aggregating %s state to parent DAG task %s", newState.String(), parentID)
-					parent.State = model.TaskStatus(newState)
-					if parent.FinishedInSec == 0 {
-						parent.FinishedInSec = nowSec
-					}
-					parent.StatusMetadata = nil
-					parent.LifecycleMessage = nil
+			newState, message, decided := settleScope(parent, allSkipped, isFinalState, evidence)
+			if !decided || parent.State == model.TaskStatus(newState) {
+				continue
+			}
+			glog.Infof("Aggregating %s state to parent DAG task %s", newState.String(), parentID)
+			snapshotState := parent.State
+			parent.State = model.TaskStatus(newState)
+			if parent.FinishedInSec == 0 {
+				parent.FinishedInSec = nowSec
+			}
+			if newState == apiv2beta1.PipelineTask_FAILED {
+				parent.StatusMetadata = metadataWithMessage(parent.StatusMetadata, message)
+				lm := model.LargeText(message)
+				parent.LifecycleMessage = &lm
+			} else {
+				clearTaskDiagnostics(parent)
+			}
 
-					if _, err := r.taskStore.UpdateTaskWithRetryFence(parent, reportedGeneration); err != nil {
-						if util.IsUserErrorCodeMatch(err, codes.Aborted) {
-							glog.Infof("Skipping DAG aggregation for %s due to stale retry generation: %v", parentID, err)
-							return false, nil
-						}
-						return false, fmt.Errorf("failed to atomically update aggregated DAG task %s: %w", parentID, err)
-					}
-					changed = true
-					anyTaskUpdated = true
+			applied, err := r.writeReconciledTask(parent, reportedGeneration, snapshotState, evidence.authoritative)
+			if err != nil {
+				if util.IsUserErrorCodeMatch(err, codes.Aborted) {
+					glog.Infof("Skipping DAG aggregation for %s due to stale retry generation: %v", parentID, err)
+					return false, nil
 				}
+				return false, fmt.Errorf("failed to atomically update aggregated DAG task %s: %w", parentID, err)
+			}
+			if applied {
+				changed = true
+				anyTaskUpdated = true
 			}
 		}
 	}
 	return anyTaskUpdated, nil
+}
+
+// writeReconciledTask writes a task whose new state was decided from a snapshot. A routine report
+// only writes while the stored state still matches the snapshot, so a launcher report that landed
+// in between is never overwritten. The authoritative sync may override it on purpose.
+func (r *ResourceManager) writeReconciledTask(task *model.Task, reportedGeneration int64, snapshotState model.TaskStatus, authoritative bool) (bool, error) {
+	if authoritative {
+		if _, err := r.taskStore.UpdateTaskWithRetryFence(task, reportedGeneration); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	_, applied, err := r.taskStore.UpdateTaskWithRetryFenceIfState(task, reportedGeneration, snapshotState)
+	if err == nil && !applied {
+		glog.Infof("Skipping reconciliation of task %s: its state changed since it was read", task.UUID)
+	}
+	return applied, err
+}
+
+// settleScope decides the final state of a structural task whose recorded children are all
+// terminal and none failed. The engine's own node for the scope, or the workflow phase for the
+// root, wins over the task records, which miss tasks whose driver failed before recording them.
+func settleScope(parent *model.Task, allSkipped bool, isFinalState bool, evidence scopeEvidence) (apiv2beta1.PipelineTask_TaskState, string, bool) {
+	succeeded := apiv2beta1.PipelineTask_SUCCEEDED
+	if allSkipped {
+		succeeded = apiv2beta1.PipelineTask_SKIPPED
+	}
+	var engineState, engineMessage string
+	if parent.Type == model.TaskType(apiv2beta1.PipelineTask_ROOT) && isFinalState && evidence.workflowPhase != "" {
+		engineState = evidence.workflowPhase
+	} else if node, found := structuralNodeForTask(parent, evidence.nodes); found {
+		engineState, engineMessage = node.State, node.Message
+	}
+	switch engineState {
+	case "Failed", "Error":
+		if engineMessage == "" {
+			engineMessage = fmt.Sprintf("Task %s failed in the workflow", parent.Name)
+		}
+		return apiv2beta1.PipelineTask_FAILED, engineMessage, true
+	case "Skipped", "Omitted":
+		if isFinalState || evidence.authoritative {
+			return apiv2beta1.PipelineTask_SKIPPED, "", true
+		}
+	case "Succeeded":
+		// The engine says the scope completed, so it may settle before the whole workflow ends.
+		if isFinalState || evidence.authoritative {
+			return succeeded, "", true
+		}
+	case "":
+		// No engine evidence for this scope: fall back to the records once the workflow ended.
+		if isFinalState {
+			return succeeded, "", true
+		}
+	}
+	return 0, "", false
+}
+
+// structuralNodeForTask finds the workflow node of a structural task. The task records its driver
+// pod; the scope's own node is the sibling named after the driver without its "-driver" suffix
+// (or with "-iterations" for loops), inside the same template.
+func structuralNodeForTask(task *model.Task, nodes map[string]util.NodeStatus) (util.NodeStatus, bool) {
+	if len(nodes) == 0 {
+		return util.NodeStatus{}, false
+	}
+	var driverPod string
+	for _, pod := range task.Pods {
+		podMap, ok := pod.(map[string]interface{})
+		if !ok || !podTypeMatches(podMap, apiv2beta1.PipelineTask_DRIVER) {
+			continue
+		}
+		if name, _ := podMap["name"].(string); name != "" {
+			driverPod = name
+		}
+	}
+	if driverPod == "" {
+		return util.NodeStatus{}, false
+	}
+	var driver util.NodeStatus
+	found := false
+	for key, node := range nodes {
+		if node.ID == driverPod || key == driverPod {
+			driver, found = node, true
+			break
+		}
+	}
+	if !found || !strings.HasSuffix(driver.DisplayName, "-driver") {
+		return util.NodeStatus{}, false
+	}
+	base := strings.TrimSuffix(driver.DisplayName, "-driver")
+	var match util.NodeStatus
+	matches := 0
+	for _, node := range nodes {
+		if node.Type == nodeTypePod || node.BoundaryID != driver.BoundaryID {
+			continue
+		}
+		if node.DisplayName == base || node.DisplayName == base+"-iterations" {
+			match = node
+			matches++
+		}
+	}
+	return match, matches == 1
+}
+
+// retryGroupHasFinished reports whether a failed executor attempt is final: when it sits in a Retry
+// group it must be the group's last attempt and the group must have given up. Other attempt
+// states are returned as final, since only a failure can be retried.
+func retryGroupHasFinished(attempt util.NodeStatus, nodes map[string]util.NodeStatus) bool {
+	if !isTerminalFailureNodeState(attempt.State) {
+		return true
+	}
+	for key, node := range nodes {
+		if key == attempt.ID || (attempt.ID != "" && node.ID == attempt.ID) {
+			return retryGroupAllowsFailure(key, nodes)
+		}
+	}
+	return true
+}
+
+// metadataWithMessage returns a copy of metadata with its message set, keeping other keys.
+func metadataWithMessage(metadata model.JSONData, message string) model.JSONData {
+	merged := model.JSONData{}
+	for k, v := range metadata {
+		merged[k] = v
+	}
+	merged["message"] = message
+	return merged
+}
+
+// clearTaskDiagnostics clears the failure message of a recovered task. The fenced store update
+// keeps nil fields unchanged, so the cleared fields are set to empty values instead.
+func clearTaskDiagnostics(task *model.Task) {
+	metadata := model.JSONData{}
+	for k, v := range task.StatusMetadata {
+		if k != "message" {
+			metadata[k] = v
+		}
+	}
+	task.StatusMetadata = metadata
+	empty := model.LargeText("")
+	task.LifecycleMessage = &empty
+	emptyCategory := ""
+	task.LifecycleCategory = &emptyCategory
 }
 
 func fetchAllTasksForRun(r *ResourceManager, runID string) ([]*model.Task, error) {
@@ -676,27 +854,21 @@ func applyNodeStatusToTask(task *model.Task, node util.NodeStatus, defaultFinish
 		lm := model.LargeText(node.Message)
 		task.LifecycleMessage = &lm
 	} else if newState == apiv2beta1.PipelineTask_RUNNING || newState == apiv2beta1.PipelineTask_SUCCEEDED {
-		if _, ok := task.StatusMetadata["message"]; ok {
-			metadata := model.JSONData{}
-			for k, v := range task.StatusMetadata {
-				if k != "message" {
-					metadata[k] = v
-				}
-			}
-			task.StatusMetadata = metadata
-		}
-		task.LifecycleMessage = nil
+		clearTaskDiagnostics(task)
 	}
 }
 
-func isTerminalNodeState(state string, isFinalState bool) bool {
-	return state == "Failed" || state == "Error" || state == "Skipped" || state == "Omitted" || (state == "Succeeded" && isFinalState)
+// isTerminalNodeState reports whether a node state settles a RUNNING task. Succeeded counts once the
+// workflow ended, or in the authoritative sync, where the engine's completed pod is the evidence.
+func isTerminalNodeState(state string, isFinalState bool, authoritativeSync bool) bool {
+	return state == "Failed" || state == "Error" || state == "Skipped" || state == "Omitted" ||
+		(state == "Succeeded" && (isFinalState || authoritativeSync))
 }
 
 func shouldReconcileTaskFromNode(taskState model.TaskStatus, nodeState string, isFinalState bool, authoritativeSync bool) bool {
 	if taskState == model.TaskStatus(apiv2beta1.PipelineTask_RUNNING) ||
 		taskState == model.TaskStatus(apiv2beta1.PipelineTask_RUNTIME_STATE_UNSPECIFIED) {
-		return isTerminalNodeState(nodeState, isFinalState)
+		return isTerminalNodeState(nodeState, isFinalState, authoritativeSync)
 	}
 	// SUCCEEDED and SKIPPED come from the launcher or driver, so a routine report never
 	// overwrites them. The authoritative exit-handler sync trusts a failed live node instead.

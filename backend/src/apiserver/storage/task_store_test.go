@@ -3142,3 +3142,96 @@ func TestUpdateTaskWithRetryFence_StructuralParentRecovery_RejectedWhileChildSti
 	require.True(t, ok)
 	assert.Equal(t, codes.Aborted, userErr.ExternalStatusCode())
 }
+
+// A reconciler that decided from a snapshot must not overwrite a state another writer stored
+// in between, such as the launcher reporting SUCCEEDED.
+func TestUpdateTaskWithRetryFenceIfState_SkipsWhenStateChanged(t *testing.T) {
+	db, taskStore, _ := initializeTaskStore()
+	defer db.Close()
+	created := createRunningTaskForStateTest(t, taskStore)
+
+	_, err := taskStore.UpdateTask(&model.Task{
+		UUID:          created.UUID,
+		State:         model.TaskStatus(apiv2.PipelineTask_SUCCEEDED),
+		FinishedInSec: 10,
+	})
+	require.NoError(t, err)
+
+	_, applied, err := taskStore.UpdateTaskWithRetryFenceIfState(&model.Task{
+		UUID:          created.UUID,
+		State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec: 11,
+	}, -1, model.TaskStatus(apiv2.PipelineTask_RUNNING))
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	stored, err := taskStore.GetTask(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), stored.State)
+}
+
+func TestUpdateTaskWithRetryFenceIfState_AppliesWhenStateMatches(t *testing.T) {
+	db, taskStore, _ := initializeTaskStore()
+	defer db.Close()
+	created := createRunningTaskForStateTest(t, taskStore)
+
+	updated, applied, err := taskStore.UpdateTaskWithRetryFenceIfState(&model.Task{
+		UUID:          created.UUID,
+		State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec: 11,
+	}, -1, model.TaskStatus(apiv2.PipelineTask_RUNNING))
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), updated.State)
+}
+
+// On a retried task, an update without pods is normally rejected as unverified. A guard that
+// names the current executor pod is verified under the row lock, so its update must apply.
+func TestUpdateTaskIfAttempt_GuardVerifiesRetriedAttemptWithoutPods(t *testing.T) {
+	db, taskStore, _ := initializeTaskStore()
+	defer db.Close()
+
+	task, err := taskStore.CreateTask(&model.Task{
+		Namespace:   "ns1",
+		RunUUID:     "run-1",
+		Name:        "retried-task",
+		Fingerprint: "fp-retried",
+		State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Pods:        createTaskPodsAsJSONSlice(createTaskPod("pod-gen0", "uid-gen0", apiv2.PipelineTask_EXECUTOR)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, taskStore.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+
+	_, err = taskStore.UpdateTask(&model.Task{
+		UUID:  task.UUID,
+		State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Pods:  createTaskPodsAsJSONSlice(createTaskPod("pod-gen1", "uid-gen1", apiv2.PipelineTask_EXECUTOR)),
+	})
+	require.NoError(t, err)
+
+	updated, applied, err := taskStore.UpdateTaskIfAttempt(
+		TaskAttemptGuard{State: model.TaskStatus(apiv2.PipelineTask_RUNNING), ExecutorPod: "pod-gen1"},
+		&model.Task{
+			UUID:          task.UUID,
+			State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+			FinishedInSec: 50,
+		},
+	)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), updated.State)
+
+	// Without the guard the same pod-less terminal update is still rejected.
+	_, err = taskStore.UpdateTask(&model.Task{
+		UUID:  task.UUID,
+		State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Pods:  createTaskPodsAsJSONSlice(createTaskPod("pod-gen2", "uid-gen2", apiv2.PipelineTask_EXECUTOR)),
+	})
+	require.NoError(t, err)
+	_, err = taskStore.UpdateTask(&model.Task{
+		UUID:          task.UUID,
+		State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec: 60,
+	})
+	require.Error(t, err)
+}

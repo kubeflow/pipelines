@@ -1143,17 +1143,20 @@ func TestExitHandler_AutomaticCompletionHandoff_ResolvesWhenTerminalStateBecomes
 
 	// Step 2: In a concurrent goroutine simulating Argo's deferred persistence to etcd,
 	// the terminal state becomes available in Kubernetes after a short latency window (50ms).
+	// The fake client hands out its stored pointer, so change a private copy and publish it
+	// through Update instead of mutating what the resolver is reading.
+	finishedWorkflow := util.NewWorkflow(workflow.DeepCopy())
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		workflow.Status.Phase = v1alpha1.WorkflowFailed
-		workflow.Status.Nodes["worker-pod"] = v1alpha1.NodeStatus{
+		finishedWorkflow.Status.Phase = v1alpha1.WorkflowFailed
+		finishedWorkflow.Status.Nodes["worker-pod"] = v1alpha1.NodeStatus{
 			ID:          "worker-pod",
 			Name:        "worker-pod",
 			DisplayName: "worker",
 			Phase:       v1alpha1.NodeFailed,
 			Message:     "Worker OOMKilled exit code 137",
 		}
-		_, _ = clients.ExecClient().Execution(run.Namespace).Update(context.Background(), workflow, metav1.UpdateOptions{})
+		_, _ = clients.ExecClient().Execution(run.Namespace).Update(context.Background(), finishedWorkflow, metav1.UpdateOptions{})
 	}()
 
 	// The exit handler executes ResolveInputs. It automatically waits and retries until

@@ -11171,7 +11171,7 @@ func TestReconcileStrandedTasks_PaginationOver200Tasks_SiblingDeferral(t *testin
 	require.NoError(t, err)
 
 	// Re-run aggregation
-	_, err = manager.aggregateDAGTaskStatuses(run.UUID, -1, true)
+	_, err = manager.aggregateDAGTaskStatuses(run.UUID, -1, true, scopeEvidence{})
 	require.NoError(t, err)
 
 	// Now that no sibling is running, root DAG propagates FAILED (from child 0)

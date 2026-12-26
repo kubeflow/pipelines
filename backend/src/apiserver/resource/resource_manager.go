@@ -4959,7 +4959,9 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("reconciling task %q: %w", task.UUID, err))
 		}
-		if isTerminalTaskState(task.State) && task.LifecycleMessage != nil && *task.LifecycleMessage != "" {
+		// Keep the failure message reconciliation stored on a FAILED task. Other terminal tasks
+		// go on, so a task that succeeded can still clear a recovered startup warning.
+		if task.State == model.TaskStatus(apiv2.PipelineTask_FAILED) && task.LifecycleMessage != nil && *task.LifecycleMessage != "" {
 			continue
 		}
 		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved, tasksByUUID)
