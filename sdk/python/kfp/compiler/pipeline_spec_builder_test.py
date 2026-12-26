@@ -16,6 +16,7 @@
 import os
 import tempfile
 import unittest
+from typing import Literal
 
 import yaml
 from absl.testing import parameterized
@@ -138,6 +139,60 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             expected,
             component_spec.input_definitions.parameters['input1'].default_value,
         )
+
+    def test_literal_parameter_populates_literals_field(self):
+
+        @dsl.component
+        def pick(choice: Literal['a', 'b', 'c'] = 'a') -> str:
+            return choice
+
+        component_spec = pick.pipeline_spec.components['comp-pick']
+        param_spec = component_spec.input_definitions.parameters['choice']
+        self.assertEqual(
+            pipeline_spec_pb2.ParameterType.STRING, param_spec.parameter_type
+        )
+        self.assertEqual(
+            [struct_pb2.Value(string_value=v) for v in ('a', 'b', 'c')],
+            list(param_spec.literals),
+        )
+
+    def test_integer_literal_beyond_safe_integer_range_raises(self):
+        # 2**53 is a double, but 2**53 + 1 would round to it, so the API
+        # server could not tell the two apart.
+        for value in (2**53, 2**53 + 1, -(2**53)):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'Integer Literal values must be between'
+                ):
+
+                    @dsl.component
+                    def pick(choice: Literal[value]) -> int:
+                        return choice
+
+                    pick.pipeline_spec
+
+    def test_integer_literal_at_safe_integer_limit_is_kept(self):
+        @dsl.component
+        def pick(choice: Literal[9007199254740991, -9007199254740991]) -> int:
+            return choice
+
+        param_spec = pick.pipeline_spec.components[
+            'comp-pick'
+        ].input_definitions.parameters['choice']
+        self.assertEqual(
+            [9007199254740991, -9007199254740991],
+            [int(v.number_value) for v in param_spec.literals],
+        )
+
+    def test_non_literal_parameter_has_empty_literals_field(self):
+
+        @dsl.component
+        def comp(name: str) -> str:
+            return name
+
+        component_spec = comp.pipeline_spec.components['comp-comp']
+        param_spec = component_spec.input_definitions.parameters['name']
+        self.assertEqual([], list(param_spec.literals))
 
     def test_to_protobuf_value_with_none(self):
         self.assertEqual(
