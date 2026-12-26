@@ -438,6 +438,102 @@ func TestOnTaskEnd_Success(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestOnTaskEnd_SuppressAutomaticLogging_SkipsLogBatch(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var logBatchCalled bool
+	var updatedRunIDs []string
+	var updatedStatuses []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/log-batch":
+			logBatchCalled = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case "/api/2.0/mlflow/runs/update":
+			var body map[string]interface{}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			updatedRunIDs = append(updatedRunIDs, body["run_id"].(string))
+			updatedStatuses = append(updatedStatuses, body["status"].(string))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"test-run-id"}}}`))
+		case "/api/2.0/mlflow/runs/search":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"child-open","status":"RUNNING"}}]}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	runtimeCfg := &commonmlflow.MLflowRuntimeConfig{
+		Endpoint:                 server.URL,
+		ParentRunID:              "test-parent-run-id",
+		ExperimentID:             "test-exp",
+		AuthType:                 "kubernetes",
+		Timeout:                  "10s",
+		SuppressAutomaticLogging: true,
+	}
+	handler, err := NewMLflowTaskHandler(runtimeCfg)
+	require.NoError(t, err)
+	handler.nestedRunID = "test-run-id"
+
+	err = handler.OnTaskEnd(context.Background(), taskInfoEnd)
+
+	require.NoError(t, err)
+	assert.False(t, logBatchCalled, "log-batch must not be called when suppressAutomaticLogging is true")
+	assert.Equal(t, []string{"test-run-id", "child-open"}, updatedRunIDs)
+	assert.Equal(t, []string{"FINISHED", "FINISHED"}, updatedStatuses)
+}
+
+func TestOnTaskStartAndRetrieveEnvVars_SuppressAutomaticLogging(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var createBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/create":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&createBody))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"nested-run-1"}}}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	runtimeCfg := &commonmlflow.MLflowRuntimeConfig{
+		Endpoint:                 server.URL,
+		Workspace:                "test-workspace",
+		WorkspacesEnabled:        true,
+		ParentRunID:              "test-parent-run-id",
+		ExperimentID:             "test-exp",
+		AuthType:                 "kubernetes",
+		Timeout:                  "10s",
+		InjectUserEnvVars:        true,
+		SuppressAutomaticLogging: true,
+	}
+	handler, err := NewMLflowTaskHandler(runtimeCfg)
+	require.NoError(t, err)
+
+	startResult, err := handler.OnTaskStart(context.Background(), taskInfoStart)
+	require.NoError(t, err)
+	require.Equal(t, &MLflowStartResult{RunID: "nested-run-1"}, startResult)
+	assert.Equal(t, []interface{}{map[string]interface{}{"key": commonmlflow.ParentRunTagKey, "value": "test-parent-run-id"}}, createBody["tags"])
+
+	envVars, err := handler.RetrieveUserContainerEnvVars()
+	require.NoError(t, err)
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: "MLFLOW_RUN_ID", Value: "nested-run-1"},
+		{Name: "MLFLOW_TRACKING_URI", Value: server.URL},
+		{Name: "MLFLOW_EXPERIMENT_ID", Value: "test-exp"},
+		{Name: "MLFLOW_WORKSPACE", Value: "test-workspace"},
+		{Name: "MLFLOW_TRACKING_AUTH", Value: "kubernetes-namespaced"},
+	}, envVars)
+}
+
 func TestOnTaskEnd_ClosesOpenDirectChildRuns(t *testing.T) {
 	cleanup := setupSAToken(t)
 	defer cleanup()

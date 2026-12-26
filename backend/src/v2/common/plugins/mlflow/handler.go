@@ -99,21 +99,25 @@ func (h *MLflowHandler) OnTaskEnd(ctx context.Context, info *plugins.TaskInfo) e
 		return fmt.Errorf("MLflow request context and client must be non-nil")
 	}
 
-	// Record run data, if applicable, before updating MLflow run status
-	hasMetrics := len(info.ScalarMetrics) > 0
-	hasParams := len(info.Parameters) > 0
-	hasTags := len(info.Tags) > 0
+	// Record run data, if applicable, before updating MLflow run status.
+	// When SuppressAutomaticLogging is enabled, KFP still manages run
+	// lifecycle and env injection while letting component code own logging.
+	if !h.runtimeCfg.SuppressAutomaticLogging {
+		hasMetrics := len(info.ScalarMetrics) > 0
+		hasParams := len(info.Parameters) > 0
+		hasTags := len(info.Tags) > 0
 
-	if hasMetrics || hasParams || hasTags {
-		req := commonmlflow.LogBatchRequest{
-			RunID:   resolvedRunID,
-			Metrics: mapToMetrics(info.ScalarMetrics),
-			Params:  mapToParams(info.Parameters),
-			Tags:    mapToTags(info.Tags),
-		}
-		err = requestCtx.Client.LogBatch(ctx, req)
-		if err != nil {
-			glog.Errorf("failed to log metrics and params to MLflow: %v", err)
+		if hasMetrics || hasParams || hasTags {
+			req := commonmlflow.LogBatchRequest{
+				RunID:   resolvedRunID,
+				Metrics: mapToMetrics(info.ScalarMetrics),
+				Params:  mapToParams(info.Parameters),
+				Tags:    mapToTags(info.Tags),
+			}
+			err = requestCtx.Client.LogBatch(ctx, req)
+			if err != nil {
+				glog.Errorf("failed to log metrics and params to MLflow: %v", err)
+			}
 		}
 	}
 

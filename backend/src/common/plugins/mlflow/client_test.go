@@ -856,15 +856,16 @@ func newTestClientWithFastRetry(t *testing.T, endpoint string) *Client {
 // marshaling MLflowRuntimeConfig.
 func TestMLflowRuntimeConfig_JSONFieldAlignment(t *testing.T) {
 	cfg := MLflowRuntimeConfig{
-		Endpoint:           "http://mlflow:5000",
-		Workspace:          "ns1",
-		WorkspacesEnabled:  true,
-		ParentRunID:        "parent-1",
-		ExperimentID:       "exp-1",
-		AuthType:           "kubernetes",
-		Timeout:            "30s",
-		InsecureSkipVerify: true,
-		InjectUserEnvVars:  true,
+		Endpoint:                 "http://mlflow:5000",
+		Workspace:                "ns1",
+		WorkspacesEnabled:        true,
+		ParentRunID:              "parent-1",
+		ExperimentID:             "exp-1",
+		AuthType:                 "kubernetes",
+		Timeout:                  "30s",
+		InsecureSkipVerify:       true,
+		InjectUserEnvVars:        true,
+		SuppressAutomaticLogging: true,
 	}
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
@@ -882,6 +883,7 @@ func TestMLflowRuntimeConfig_JSONFieldAlignment(t *testing.T) {
 		"timeout",
 		"insecureSkipVerify",
 		"injectUserEnvVars",
+		"suppressAutomaticLogging",
 	}
 	for _, key := range expectedKeys {
 		assert.Contains(t, raw, key, "MLflowRuntimeConfig JSON must contain KEP key %q", key)
@@ -909,6 +911,7 @@ func TestMLflowRuntimeConfig_OmitEmptyFields(t *testing.T) {
 	assert.NotContains(t, raw, "timeout", "timeout should be omitted when empty")
 	assert.NotContains(t, raw, "insecureSkipVerify", "insecureSkipVerify should be omitted when false")
 	assert.NotContains(t, raw, "injectUserEnvVars", "injectUserEnvVars should be omitted when false")
+	assert.NotContains(t, raw, "suppressAutomaticLogging", "suppressAutomaticLogging should be omitted when false")
 
 	// Required fields should always be present.
 	assert.Contains(t, raw, "endpoint")
@@ -921,14 +924,15 @@ func TestMLflowRuntimeConfig_OmitEmptyFields(t *testing.T) {
 // MLflowRuntimeConfig produces an identical struct.
 func TestMLflowRuntimeConfig_RoundTrip(t *testing.T) {
 	original := MLflowRuntimeConfig{
-		Endpoint:           "http://mlflow:5000",
-		Workspace:          "workspace-1",
-		ParentRunID:        "parent-run-123",
-		ExperimentID:       "exp-456",
-		AuthType:           "kubernetes",
-		Timeout:            "15s",
-		InsecureSkipVerify: true,
-		InjectUserEnvVars:  true,
+		Endpoint:                 "http://mlflow:5000",
+		Workspace:                "workspace-1",
+		ParentRunID:              "parent-run-123",
+		ExperimentID:             "exp-456",
+		AuthType:                 "kubernetes",
+		Timeout:                  "15s",
+		InsecureSkipVerify:       true,
+		InjectUserEnvVars:        true,
+		SuppressAutomaticLogging: true,
 	}
 	data, err := json.Marshal(original)
 	require.NoError(t, err)

@@ -112,9 +112,10 @@ func newResolvedMLflowConfig(config *commonmlflow.MLflowPluginConfig, credential
 
 // MLflowPluginInput represents the user-facing plugins_input.mlflow schema.
 type MLflowPluginInput struct {
-	ExperimentName string `json:"experiment_name,omitempty"`
-	ExperimentID   string `json:"experiment_id,omitempty"`
-	Disabled       bool   `json:"disabled,omitempty"`
+	ExperimentName           string `json:"experiment_name,omitempty"`
+	ExperimentID             string `json:"experiment_id,omitempty"`
+	Disabled                 bool   `json:"disabled,omitempty"`
+	SuppressAutomaticLogging bool   `json:"suppressAutomaticLogging,omitempty"`
 }
 
 // IsEnabled reports whether the global plugins.mlflow configuration is present,
@@ -340,7 +341,7 @@ func ResolveMLflowPluginInput(pluginsInputString *string) (*MLflowPluginInput, e
 	decoder.DisallowUnknownFields()
 	input := &MLflowPluginInput{}
 	if err := decoder.Decode(input); err != nil {
-		return nil, util.NewInvalidInputError("plugins_input.mlflow must follow schema {experiment_name?: string, experiment_id?: string, disabled?: bool}: %v", err)
+		return nil, util.NewInvalidInputError("plugins_input.mlflow must follow schema {experiment_name?: string, experiment_id?: string, disabled?: bool, suppressAutomaticLogging?: bool}: %v", err)
 	}
 	var trailing json.RawMessage
 	if err := decoder.Decode(&trailing); err != io.EOF {
