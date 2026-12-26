@@ -227,6 +227,10 @@
 * surface the cause when loading kube config fails. Fixes #13870 (#13871)
 * do not automatically add --trusted-host to pip commands by default. Fixes #11155 (#13780)
 
+* Fix `local.init(workspace_root=...)` deleting the user-provided workspace
+  directory once a local pipeline run finishes. Only an auto-created temporary
+  workspace is removed now.
+
 # 2.15.2
 
 ## Bug fixes and other changes
