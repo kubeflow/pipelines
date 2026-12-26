@@ -531,6 +531,17 @@ def _run_parallel_for_task(
         loop_tasks.append((iteration_task_name, iteration_task_spec))
 
     if not loop_tasks:
+        # A loop with zero iterations still succeeds. Publish an empty
+        # list for each output the loop DAG declares, so downstream
+        # dsl.Collected consumers receive [] instead of failing to find
+        # the loop task in IOStore.
+        loop_dag_outputs = components[task_spec.component_ref.name].dag.outputs
+        for output_key in [
+            *loop_dag_outputs.parameters,
+            *loop_dag_outputs.artifacts,
+        ]:
+            io_store.put_task_output(task_name, output_key, [])
+        io_store.put_task_status(task_name, 'SUCCEEDED')
         return False
 
     parallel_outputs, parallel_status = (
