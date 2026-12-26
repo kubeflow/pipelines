@@ -227,6 +227,10 @@
 * surface the cause when loading kube config fails. Fixes #13870 (#13871)
 * do not automatically add --trusted-host to pip commands by default. Fixes #11155 (#13780)
 
+* Fix `kfp run create --watch` and `kfp run get --watch` stopping on a `PAUSED`
+  run and reporting it as finished. A paused run can be resumed, so watching
+  now continues until the run reaches a terminal state.
+
 # 2.15.2
 
 ## Bug fixes and other changes
