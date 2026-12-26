@@ -44,6 +44,9 @@ from kfp.dsl.component_task_config import TaskConfigField
 from kfp.dsl.types import type_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
+# Largest integer the pipeline spec's double-valued numbers compare exactly.
+_MAX_SAFE_INTEGER = 2**53 - 1
+
 # must be defined here to avoid circular imports
 group_type_to_dsl_class = {
     tasks_group.TasksGroupType.PIPELINE: pipeline_context.Pipeline,
@@ -609,13 +612,15 @@ def _build_component_spec_from_component_spec_structure(
                     if (
                         isinstance(value, int)
                         and not isinstance(value, bool)
-                        and int(float(value)) != value
+                        and abs(value) > _MAX_SAFE_INTEGER
                     ):
                         raise ValueError(
                             f'Literal value {value!r} for input '
-                            f'{input_name!r} cannot be represented exactly '
-                            'in the pipeline spec. Integer Literal values '
-                            'must be between -2**53 and 2**53.'
+                            f'{input_name!r} is outside the range the '
+                            'pipeline spec can compare exactly. Integer '
+                            'Literal values must be between -(2**53 - 1) '
+                            'and 2**53 - 1; use string values for larger '
+                            'identifiers.'
                         )
                 component_spec.input_definitions.parameters[
                     input_name
@@ -1735,7 +1740,9 @@ def modify_pipeline_spec_with_override(
                             allowed.append(int(lit_val.number_value))
                         else:
                             allowed.append(lit_val.number_value)
-                if input_value not in allowed:
+                if not type_utils.is_literal_value_allowed(
+                    input_value, allowed
+                ):
                     raise ValueError(
                         f'Pipeline parameter {input_name!r} value '
                         f'{input_value!r} is not one of the allowed Literal '
@@ -2540,6 +2547,53 @@ def validate_pipeline_outputs_dict(
             )
 
 
+def _validate_literal_inputs_across_levels(
+    pipeline: pipeline_context.Pipeline,
+    component_spec: structures.ComponentSpec,
+) -> None:
+    """Checks that each pipeline-level Literal input is accepted by the
+    component-level Literal inputs it is passed to directly.
+
+    Raises:
+        ValueError: If a value the pipeline input allows is not allowed by a
+            task input it feeds.
+    """
+    pipeline_inputs = component_spec.inputs or {}
+    for task in pipeline.tasks.values():
+        task_inputs = task.component_spec.inputs or {}
+        for input_name, argument in task.inputs.items():
+            if (
+                not isinstance(
+                    argument, pipeline_channel.PipelineParameterChannel
+                )
+                or argument.task_name
+            ):
+                continue
+            pipeline_input = pipeline_inputs.get(argument.name)
+            destination = task_inputs.get(input_name)
+            if (
+                pipeline_input is None
+                or not pipeline_input.literals
+                or destination is None
+                or not destination.literals
+            ):
+                continue
+            rejected = [
+                value
+                for value in pipeline_input.literals
+                if not type_utils.is_literal_value_allowed(
+                    value, destination.literals
+                )
+            ]
+            if rejected:
+                raise ValueError(
+                    f'Pipeline input {argument.name!r} allows {rejected!r}, '
+                    f'which input {input_name!r} of task {task.name!r} does '
+                    f'not accept. Allowed values for {input_name!r}: '
+                    f'{destination.literals!r}.'
+                )
+
+
 def create_pipeline_spec(
     pipeline: pipeline_context.Pipeline,
     component_spec: structures.ComponentSpec,
@@ -2563,6 +2617,8 @@ def create_pipeline_spec(
     utils.validate_pipeline_name(pipeline.name)
 
     deployment_config = pipeline_spec_pb2.PipelineDeploymentConfig()
+    _validate_literal_inputs_across_levels(pipeline, component_spec)
+
     pipeline_spec = pipeline_spec_pb2.PipelineSpec()
 
     pipeline_spec.pipeline_info.name = pipeline.name

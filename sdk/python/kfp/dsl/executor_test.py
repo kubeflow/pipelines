@@ -969,6 +969,47 @@ class ExecutorTest(parameterized.TestCase):
             },
         )
 
+    def test_literal_return_annotations(self):
+        executor_input = """\
+    {
+      "outputs": {
+        "parameters": {
+          "Output": {
+            "outputFile": "gs://some-bucket/output"
+          },
+          "level": {
+            "outputFile": "gs://some-bucket/level"
+          }
+        },
+        "outputFile": "%(test_dir)s/output_metadata.json"
+      }
+    }
+    """
+
+        def returns_literal() -> Literal['a', 'b']:
+            return 'a'
+
+        def returns_optional_literal() -> Optional[Literal['a', 'b']]:
+            return 'b'
+
+        def returns_named_tuple() -> NamedTuple(
+            'Outputs', [('level', Literal[1, 2])]
+        ):
+            return (2,)
+
+        for test_func, expected in (
+            (returns_literal, {'Output': 'a'}),
+            (returns_optional_literal, {'Output': 'b'}),
+            (returns_named_tuple, {'level': 2}),
+        ):
+            with self.subTest(test_func=test_func.__name__):
+                output_metadata = self.execute_and_load_output_metadata(
+                    test_func, executor_input
+                )
+                self.assertDictEqual(
+                    output_metadata, {'parameterValues': expected}
+                )
+
     def test_named_tuple_output(self):
         executor_input = """\
         {

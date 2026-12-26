@@ -156,27 +156,31 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             list(param_spec.literals),
         )
 
-    def test_integer_literal_beyond_double_precision_raises(self):
-        with self.assertRaisesRegex(
-            ValueError, 'cannot be represented exactly'
-        ):
+    def test_integer_literal_beyond_safe_integer_range_raises(self):
+        # 2**53 is a double, but 2**53 + 1 would round to it, so the API
+        # server could not tell the two apart.
+        for value in (2**53, 2**53 + 1, -(2**53)):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'Integer Literal values must be between'
+                ):
 
-            @dsl.component
-            def pick(choice: Literal[9007199254740993]) -> int:
-                return choice
+                    @dsl.component
+                    def pick(choice: Literal[value]) -> int:
+                        return choice
 
-            pick.pipeline_spec
+                    pick.pipeline_spec
 
-    def test_integer_literal_at_double_precision_limit_is_kept(self):
+    def test_integer_literal_at_safe_integer_limit_is_kept(self):
         @dsl.component
-        def pick(choice: Literal[9007199254740992]) -> int:
+        def pick(choice: Literal[9007199254740991, -9007199254740991]) -> int:
             return choice
 
         param_spec = pick.pipeline_spec.components[
             'comp-pick'
         ].input_definitions.parameters['choice']
         self.assertEqual(
-            [9007199254740992],
+            [9007199254740991, -9007199254740991],
             [int(v.number_value) for v in param_spec.literals],
         )
 

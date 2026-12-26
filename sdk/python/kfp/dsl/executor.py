@@ -283,6 +283,12 @@ class Executor:
                 )
             )
             is_optional = stripped_annotation_type is not annotation_type
+            literal_values = type_utils.get_literal_values(
+                stripped_annotation_type
+            )
+            if literal_values:
+                # Literal values share one scalar type.
+                stripped_annotation_type = type(literal_values[0])
             origin_type = (
                 getattr(stripped_annotation_type, '__origin__', None)
                 or stripped_annotation_type

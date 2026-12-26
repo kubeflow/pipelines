@@ -621,6 +621,18 @@ def _pydantic_basemodel_to_type_struct(model_cls: Type) -> Any:
     return get_canonical_type_name_for_type(dict)
 
 
+def is_literal_value_allowed(value: Any, literals: List[Any]) -> bool:
+    """Reports whether value is one of a Literal's allowed values.
+
+    A bool is never allowed: KFP Literals hold str, int or float values,
+    and Python's True == 1 and False == 0 would otherwise let a bool
+    match a numeric Literal.
+    """
+    if isinstance(value, bool):
+        return False
+    return value in literals
+
+
 def get_literal_values(
     annotation: Any,
 ) -> Optional[Union[List[str], List[int], List[float]]]:

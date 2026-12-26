@@ -9967,6 +9967,46 @@ class TestLiteralCompilerOverrideValidation(unittest.TestCase):
                     pipeline_parameters={'level': 4},
                 )
 
+    def test_bool_default_for_numeric_literal_raises(self):
+        for default in (True, False):
+            with self.subTest(default=default):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf'Default value {default} is not one of the allowed '
+                    r'values \[0, 1\]',
+                ):
+
+                    @dsl.component
+                    def pick(level: Literal[0, 1] = default) -> int:
+                        return level
+
+    def test_bool_override_for_numeric_literal_raises(self):
+        @dsl.component
+        def pick(level: Literal[0, 1] = 0) -> int:
+            return level
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, 'pipeline.yaml')
+            for value in (True, False):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        rf"Pipeline parameter 'level' value {value} is not "
+                        r'one of the allowed Literal values \[0, 1\]',
+                    ):
+                        compiler.Compiler().compile(
+                            pipeline_func=pick,
+                            package_path=output_path,
+                            pipeline_parameters={'level': value},
+                        )
+            # The numeric values themselves are still accepted.
+            for value in (0, 1):
+                compiler.Compiler().compile(
+                    pipeline_func=pick,
+                    package_path=output_path,
+                    pipeline_parameters={'level': value},
+                )
+
     def test_none_override_for_optional_literal_is_allowed(self):
         @dsl.component
         def pick(choice: Optional[Literal['a', 'b']] = None) -> str:

@@ -199,7 +199,9 @@ class InputSpec:
         if (
             self.literals
             and self.default is not None
-            and self.default not in self.literals
+            and not type_utils.is_literal_value_allowed(
+                self.default, self.literals
+            )
         ):
             raise ValueError(
                 f'Default value {self.default!r} is not one of the allowed '

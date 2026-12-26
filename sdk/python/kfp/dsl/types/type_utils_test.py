@@ -1141,23 +1141,41 @@ class TestLiteralSDKCompilerKEPScenarios(unittest.TestCase):
 
         _compile(my_pipeline)
 
-    def test_literal_elements_mismatch_across_levels_not_caught_by_sdk(self):
-        # expected to fail overall, but marked X (not caught) under SDK
-        # Compiler: "Pipeline & component-level Literal input: Literal
-        # elements do not match." Cross-checking a pipeline-level Literal's
-        # values against the component-level Literal it feeds is out of
-        # scope for #12601 and is left to the driver at runtime (see
-        # ValidateLiteralParameter in the backend); the SDK compiler
-        # succeeds here.
+    def test_literal_elements_mismatch_across_levels_raises(self):
+        # expected to fail: "Pipeline & component-level Literal input:
+        # Literal elements do not match." The KEP's SDK Compiler section
+        # requires every value of a pipeline-level Literal to be a valid
+        # input to the component-level Literal it is passed to.
+        @dsl.component
+        def pick(choice: Literal['a', 'b']) -> str:
+            return choice
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Pipeline input 'top' allows \['z'\], which input 'choice' of "
+            r"task 'pick' does not accept",
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(top: Literal['a', 'b', 'z']):
+                pick(choice=top)
+
+    def test_pipeline_literal_subset_of_component_literal_compiles(self):
         @dsl.component
         def pick(choice: Literal['a', 'b']) -> str:
             return choice
 
         @dsl.pipeline
-        def my_pipeline(top: Literal['a', 'b', 'z']):
+        def my_pipeline(top: Literal['a']):
             pick(choice=top)
 
         _compile(my_pipeline)
+
+    def test_bool_is_not_an_allowed_numeric_literal_value(self):
+        self.assertFalse(type_utils.is_literal_value_allowed(True, [0, 1]))
+        self.assertFalse(type_utils.is_literal_value_allowed(False, [0, 1]))
+        self.assertTrue(type_utils.is_literal_value_allowed(1, [0, 1]))
+        self.assertTrue(type_utils.is_literal_value_allowed(1.0, [0, 1]))
 
     def test_pipeline_level_literal_invalid_hardcoded_input(self):
         # expected to fail: "Pipeline-level Literal input: invalid

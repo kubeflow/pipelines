@@ -931,6 +931,35 @@ class TestInputSpecLiteralsDeserialization(unittest.TestCase):
         self.assertTrue(input_spec.optional)
         self.assertEqual([1.5, 2.5], input_spec.literals)
 
+    def test_bool_default_for_numeric_literal_raises(self):
+        # True == 1 and False == 0 in Python, so a bool must be rejected
+        # before the membership check.
+        for default in (True, False):
+            with self.subTest(default=default):
+                with self.assertRaisesRegex(
+                    ValueError, 'is not one of the allowed values'
+                ):
+                    structures.InputSpec(
+                        type='Integer',
+                        default=default,
+                        optional=True,
+                        literals=[0, 1],
+                    )
+
+    def test_from_ir_integer_literal_with_float_default_is_valid(self):
+        # Proto stores numbers as doubles, so YAML holds the default 1 as 1.0.
+        input_spec = structures.InputSpec.from_ir_component_inputs_dict(
+            {
+                'parameterType': 'NUMBER_INTEGER',
+                'defaultValue': 1.0,
+                'isOptional': True,
+                'literals': [0.0, 1.0],
+            }
+        )
+
+        self.assertEqual(1.0, input_spec.default)
+        self.assertEqual([0, 1], input_spec.literals)
+
     def test_from_ir_component_inputs_dict_reads_empty_string_literal(self):
         ir_dict = {
             'parameterType': 'STRING',
