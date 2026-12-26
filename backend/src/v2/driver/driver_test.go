@@ -1188,6 +1188,61 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			executorInput: listParameterInput(t, []interface{}{"s3://bucket/model", 1.0, true}),
 			expected:      false,
 		},
+		{
+			name: "workspace path in a file uri string parameter",
+			executorInput: &pipelinespec.ExecutorInput{
+				Inputs: &pipelinespec.ExecutorInput_Inputs{
+					ParameterValues: map[string]*structpb.Value{
+						"file_path": {
+							Kind: &structpb.Value_StringValue{
+								StringValue: "file:///kfp-workspace/data/file.txt",
+							},
+						},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "workspace path after a compact flag in a string parameter",
+			executorInput: &pipelinespec.ExecutorInput{
+				Inputs: &pipelinespec.ExecutorInput_Inputs{
+					ParameterValues: map[string]*structpb.Value{
+						"args": {
+							Kind: &structpb.Value_StringValue{
+								StringValue: "-o/kfp-workspace/data/file.txt",
+							},
+						},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name:          "compact flag workspace path in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"-o/kfp-workspace/data/file.txt"}),
+			expected:      true,
+		},
+		{
+			name:          "file uri workspace path in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"file:///kfp-workspace/data/file.txt"}),
+			expected:      true,
+		},
+		{
+			name:          "similar name in a list parameter does not mount",
+			executorInput: listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace/x"}),
+			expected:      false,
+		},
+		{
+			name:          "longer directory name after file uri in a list does not mount",
+			executorInput: listParameterInput(t, []interface{}{"file:///kfp-workspace-backup/x"}),
+			expected:      false,
+		},
+		{
+			name:          "longer directory name after compact flag in a list does not mount",
+			executorInput: listParameterInput(t, []interface{}{"-o/kfp-workspaces/x"}),
+			expected:      false,
+		},
 	}
 
 	for _, tt := range tests {
