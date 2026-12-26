@@ -453,12 +453,30 @@ describe('UIServer apis', () => {
     });
 
     it('asks for podname if not provided', async () => {
-      await request.get('/k8s/pod').expect(422, 'podname argument is required');
+      await request
+        .get('/k8s/pod')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podname argument is required');
+    });
+
+    it('rejects repeated podname query parameters', async () => {
+      await request
+        .get('/k8s/pod?podname=a&podname=b&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podname argument is required');
     });
 
     it('asks for podnamespace if not provided', async () => {
       await request
         .get('/k8s/pod?podname=test-pod')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podnamespace argument is required');
+    });
+
+    it('rejects repeated podnamespace query parameters', async () => {
+      await request
+        .get('/k8s/pod?podname=test-pod&podnamespace=a&podnamespace=b')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(422, 'podnamespace argument is required');
     });
 
@@ -472,11 +490,14 @@ describe('UIServer apis', () => {
       expect(readPodSpy).toHaveBeenCalledWith({ name: 'test-pod', namespace: 'test-ns' });
     });
 
-    it('responds with 400 text/plain on malformed URL-encoded podname or podnamespace', async () => {
+    it('does not double-decode URL-encoded podname or podnamespace', async () => {
+      const readPodSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod');
+      readPodSpy.mockImplementation(() => Promise.resolve({ kind: 'Pod' } as any));
       await request
-        .get('/k8s/pod?podname=%252&podnamespace=test-ns')
-        .expect('Content-Type', /^text\/plain\b/)
-        .expect(400, 'Invalid URL-encoded podname or podnamespace');
+        .get('/k8s/pod?podname=test%252Dpod&podnamespace=test%252Dns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"Pod"}');
+      expect(readPodSpy).toHaveBeenCalledWith({ name: 'test%2Dpod', namespace: 'test%2Dns' });
     });
 
     it('responds with error when failed to retrieve pod info', async () => {
@@ -512,6 +533,7 @@ describe('UIServer apis', () => {
         .get(
           '/k8s/pod?podname=test-pod-name&podnamespace=test-namespace%7d%7dt93g1%3Cscript%3Ealert(1)%3C%2fscript%3Ej66h',
         )
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(500, 'Invalid resource name');
       expect(spyError).toHaveBeenCalledTimes(1);
     });
@@ -549,6 +571,7 @@ describe('UIServer apis', () => {
       const authRequest = requests(app.app);
       await authRequest
         .get('/k8s/pod?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(403, 'Access denied to namespace');
     });
   });
@@ -561,12 +584,30 @@ describe('UIServer apis', () => {
     });
 
     it('asks for podname if not provided', async () => {
-      await request.get('/k8s/pod/events').expect(422, 'podname argument is required');
+      await request
+        .get('/k8s/pod/events')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podname argument is required');
+    });
+
+    it('rejects repeated podname query parameters', async () => {
+      await request
+        .get('/k8s/pod/events?podname=a&podname=b&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podname argument is required');
     });
 
     it('asks for podnamespace if not provided', async () => {
       await request
         .get('/k8s/pod/events?podname=test-pod')
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(422, 'podnamespace argument is required');
+    });
+
+    it('rejects repeated podnamespace query parameters', async () => {
+      await request
+        .get('/k8s/pod/events?podname=test-pod&podnamespace=a&podnamespace=b')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(422, 'podnamespace argument is required');
     });
 
@@ -584,11 +625,18 @@ describe('UIServer apis', () => {
       });
     });
 
-    it('responds with 400 text/plain on malformed URL-encoded podname or podnamespace', async () => {
+    it('does not double-decode URL-encoded podname or podnamespace', async () => {
+      const listEventSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'listNamespacedEvent');
+      listEventSpy.mockImplementation(() => Promise.resolve({ kind: 'EventList' } as any));
       await request
-        .get('/k8s/pod/events?podname=test-pod&podnamespace=%252')
-        .expect('Content-Type', /^text\/plain\b/)
-        .expect(400, 'Invalid URL-encoded podname or podnamespace');
+        .get('/k8s/pod/events?podname=test%252Dpod&podnamespace=test%252Dns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"EventList"}');
+      expect(listEventSpy).toHaveBeenCalledWith({
+        namespace: 'test%2Dns',
+        fieldSelector:
+          'involvedObject.namespace=test%2Dns,involvedObject.name=test%2Dpod,involvedObject.kind=Pod',
+      });
     });
 
     it('responds with error when failed to retrieve pod info', async () => {
@@ -604,6 +652,7 @@ describe('UIServer apis', () => {
       const spyError = vi.spyOn(console, 'error').mockImplementation(() => null);
       await request
         .get('/k8s/pod/events?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(500, 'Error when listing pod events for pod test-pod in namespace test-ns');
       expect(spyError).toHaveBeenCalledTimes(1);
     });
@@ -623,6 +672,7 @@ describe('UIServer apis', () => {
         .get(
           '/k8s/pod/events?podname=test-pod-name&podnamespace=test-namespace%7d%7dt93g1%3Cscript%3Ealert(1)%3C%2fscript%3Ej66h',
         )
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(500, 'Invalid resource name');
       expect(spyError).toHaveBeenCalledTimes(1);
     });
@@ -660,6 +710,7 @@ describe('UIServer apis', () => {
       const authRequest = requests(app.app);
       await authRequest
         .get('/k8s/pod/events?podname=test-pod&podnamespace=test-ns')
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(403, 'Access denied to namespace');
     });
   });
