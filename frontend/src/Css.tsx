@@ -260,8 +260,12 @@ export const commonCss = stylesheet({
   },
   buttonAction: {
     $nest: {
+      '&&:not(:disabled)': {
+        color: 'white',
+      },
       '&:disabled': {
-        backgroundColor: color.background,
+        backgroundColor: palette.primary.main,
+        color:'white',
       },
       '&:hover': {
         backgroundColor: theme.palette.primary.dark,
