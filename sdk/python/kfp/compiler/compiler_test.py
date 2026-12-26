@@ -4123,6 +4123,70 @@ class TestTopologyValidation(unittest.TestCase):
 
                 loop_inside_condition.pipeline_spec
 
+    def test_interpolated_item_of_nested_loops_over_same_items_raises(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        error = r'Cannot tell which ParallelFor item'
+        for use_outer in (True, False):
+            with self.subTest(use_outer=use_outer):
+                with self.assertRaisesRegex(ValueError, error):
+
+                    @dsl.pipeline
+                    def my_pipeline(items: List[str] = ['a']):
+                        with dsl.ParallelFor(items) as outer:
+                            with dsl.ParallelFor(items) as inner:
+                                show(msg=f'v={outer if use_outer else inner}')
+
+                    my_pipeline.pipeline_spec
+
+    def test_direct_output_as_dynamic_image_with_colliding_subvar_name(self):
+        @dsl.component
+        def make() -> NamedTuple(
+            'Outputs',
+            [('Output', List[dict]), ('Output_loop_item_subvar_a', str)],
+        ):
+            return ([{'a': 'x'}], 'python:3.11')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'make.yaml')
+            compiler.Compiler().compile(make, path)
+            with open(path) as f:
+                text = f.read().replace(
+                    'Output_loop_item_subvar_a', 'Output-loop-item-subvar-a'
+                )
+        producer_op = components.load_component_from_text(text)
+
+        @dsl.pipeline
+        def my_pipeline():
+            producer = producer_op()
+            with dsl.ParallelFor(producer.outputs['Output']) as item:
+                print_and_return(text=item.a)
+                print_and_return(text='image').set_container_image(
+                    producer.outputs['Output-loop-item-subvar-a']
+                )
+
+        spec = my_pipeline.pipeline_spec
+        (loop_name,) = [
+            name for name in spec.components if name.startswith('comp-for-loop')
+        ]
+        param = 'pipelinechannel--make-Output-loop-item-subvar-a'
+        self.assertIn(
+            param, spec.components[loop_name].input_definitions.parameters
+        )
+        loop_task = [
+            task
+            for name, task in spec.root.dag.tasks.items()
+            if name.startswith('for-loop')
+        ][0]
+        self.assertEqual(
+            loop_task.inputs.parameters[
+                param
+            ].task_output_parameter.output_parameter_key,
+            'Output-loop-item-subvar-a',
+        )
+
     def test_direct_loop_item_with_colliding_output_name(self):
         producer_op = self._load_producer_with_colliding_output_names()
 

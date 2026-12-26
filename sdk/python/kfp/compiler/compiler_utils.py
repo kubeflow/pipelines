@@ -232,9 +232,10 @@ def restore_loop_channel(
     to a real output of the producer task is kept as is.
 
     Raises:
-        ValueError: If an f-string inside a loop matches both the loop item
-            and a real output with the same name, since the serialized
-            placeholder cannot tell them apart.
+        ValueError: If an f-string inside a loop matches a loop item and also
+            a real output with the same name, or the items of more than one
+            enclosing loop, since the serialized placeholder cannot tell
+            them apart.
     """
     if not isinstance(channel, pipeline_channel.PipelineChannel) or isinstance(
         channel,
@@ -253,24 +254,34 @@ def restore_loop_channel(
     )
     if real_output is channel:
         return channel
+    matches = []
     for loop_group in enclosing_loops:
         loop_arg = loop_group.loop_argument
         candidates = [loop_arg] + list(
             getattr(loop_arg, '_referenced_subvars', {}).values()
         )
-        for candidate in candidates:
-            if candidate.full_name != channel.full_name:
-                continue
-            if real_output is not None:
-                raise ValueError(
-                    f'Cannot tell whether {channel.pattern} refers to the '
-                    f'ParallelFor item or to output {channel.name!r} of task '
-                    f'{producer.name!r}, because both have the same name. '
-                    'Pass the value directly instead of interpolating it in '
-                    'a string, or rename the output.'
-                )
-            return candidate
-    return channel
+        matches.extend(
+            candidate
+            for candidate in candidates
+            if candidate.full_name == channel.full_name
+        )
+    if not matches:
+        return channel
+    if real_output is not None:
+        raise ValueError(
+            f'Cannot tell whether {channel.pattern} refers to the '
+            f'ParallelFor item or to output {channel.name!r} of task '
+            f'{producer.name!r}, because both have the same name. '
+            'Pass the value directly instead of interpolating it in '
+            'a string, or rename the output.'
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f'Cannot tell which ParallelFor item {channel.pattern} refers to, '
+            'because enclosing loops over the same items share its name. '
+            'Pass the item directly instead of interpolating it in a string.'
+        )
+    return matches[0]
 
 
 def get_inputs_for_all_groups(

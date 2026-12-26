@@ -456,8 +456,19 @@ def build_task_spec_for_task(
                     input_value, channel.pattern, additional_input_placeholder
                 )
 
-                matched_channel = compiler_utils.restore_loop_channel(
+                # Strings such as a dynamic image are reparsed here, which loses
+                # the identity of a channel passed directly. The task registered
+                # the original channel, so look it up by its pattern.
+                registered_channel = next(
+                    (
+                        registered
+                        for registered in task.channel_inputs
+                        if registered.pattern == channel.pattern
+                    ),
                     channel,
+                )
+                matched_channel = compiler_utils.restore_loop_channel(
+                    registered_channel,
                     enclosing_loop_groups or [],
                     pipeline_tasks or {},
                 )
