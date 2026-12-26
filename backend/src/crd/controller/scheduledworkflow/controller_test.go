@@ -621,3 +621,143 @@ func TestSyncHandlerFailsPermanentlyWhenNameIsNotALabelValue(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncHandlerUpdatesObservedGenerationAcrossModeAndOneOffChanges(t *testing.T) {
+	tests := []struct {
+		name              string
+		initial           *swfapi.ScheduledWorkflow
+		wantConditionType swfapi.ScheduledWorkflowConditionType
+		expectMainUpdate  bool
+	}{
+		{
+			name: "scheduled workflow after rapid toggle keeps Enabled condition while advancing ObservedGeneration via status subresource",
+			initial: &swfapi.ScheduledWorkflow{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "sched-rapid",
+					Namespace:  "tenant-a",
+					Generation: 3,
+					Labels: map[string]string{
+						commonutil.LabelKeyWorkflowScheduledWorkflowName: "sched-rapid",
+						commonutil.LabelKeyScheduledWorkflowEnabled:      "true",
+						commonutil.LabelKeyScheduledWorkflowStatus:       string(swfapi.ScheduledWorkflowEnabled),
+					},
+				},
+				Spec: swfapi.ScheduledWorkflowSpec{
+					Enabled: true,
+					Trigger: swfapi.Trigger{
+						PeriodicSchedule: &swfapi.PeriodicSchedule{
+							StartTime:      commonutil.Metav1TimePointer(metav1.NewTime(time.Unix(1000, 0))),
+							IntervalSecond: 60,
+						},
+					},
+				},
+				Status: swfapi.ScheduledWorkflowStatus{
+					ObservedGeneration: 1,
+					Conditions: []swfapi.ScheduledWorkflowCondition{
+						{
+							Type:    swfapi.ScheduledWorkflowEnabled,
+							Status:  "True",
+							Reason:  string(swfapi.ScheduledWorkflowEnabled),
+							Message: "The schedule is enabled.",
+						},
+					},
+				},
+			},
+			wantConditionType: swfapi.ScheduledWorkflowEnabled,
+		},
+		{
+			name: "one-off workflow disabled keeps Running condition while advancing ObservedGeneration via status subresource",
+			initial: &swfapi.ScheduledWorkflow{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "oneoff-disable",
+					Namespace:  "tenant-a",
+					Generation: 2,
+					Labels: map[string]string{
+						commonutil.LabelKeyWorkflowScheduledWorkflowName: "oneoff-disable",
+						commonutil.LabelKeyScheduledWorkflowEnabled:      "false",
+						commonutil.LabelKeyScheduledWorkflowStatus:       string(swfapi.ScheduledWorkflowRunning),
+					},
+				},
+				Spec: swfapi.ScheduledWorkflowSpec{
+					Enabled: false,
+				},
+				Status: swfapi.ScheduledWorkflowStatus{
+					ObservedGeneration: 1,
+					Conditions: []swfapi.ScheduledWorkflowCondition{
+						{
+							Type:    swfapi.ScheduledWorkflowRunning,
+							Status:  "True",
+							Reason:  string(swfapi.ScheduledWorkflowRunning),
+							Message: "The one-off schedule is running.",
+						},
+					},
+				},
+			},
+			wantConditionType: swfapi.ScheduledWorkflowRunning,
+		},
+		{
+			name: "missing label triggers metadata update before status subresource write",
+			initial: &swfapi.ScheduledWorkflow{
+				ObjectMeta: metav1.ObjectMeta{Name: "sched-with-label", Namespace: "tenant-a", Generation: 2},
+				Spec: swfapi.ScheduledWorkflowSpec{
+					Enabled: false,
+				},
+				Status: swfapi.ScheduledWorkflowStatus{
+					ObservedGeneration: 1,
+					Conditions: []swfapi.ScheduledWorkflowCondition{
+						{
+							Type:    swfapi.ScheduledWorkflowRunning,
+							Status:  "True",
+							Reason:  string(swfapi.ScheduledWorkflowRunning),
+							Message: "The one-off schedule is running.",
+						},
+					},
+				},
+			},
+			wantConditionType: swfapi.ScheduledWorkflowRunning,
+			expectMainUpdate:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			swf := tc.initial.DeepCopy()
+			var mainUpdated *swfapi.ScheduledWorkflow
+			var statusUpdated *swfapi.ScheduledWorkflow
+			fakeSWF := swffake.NewSimpleClientset()
+			fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
+				obj := action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy()
+				if action.GetSubresource() == "status" {
+					statusUpdated = obj.DeepCopy()
+					return true, obj, nil
+				}
+				mainUpdated = obj.DeepCopy()
+				// Emulate Kubernetes stripping status on main-resource PUT when /status subresource is enabled.
+				obj.Status = swf.Status
+				return true, obj, nil
+			})
+			informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
+			require.NoError(t, informer.Informer().GetStore().Add(swf))
+			controller := &Controller{
+				swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
+				workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
+				runClient:      &fakeRunClient{},
+				multiUser:      true,
+				location:       time.UTC,
+				time:           commonutil.NewFakeTimeForEpoch(),
+			}
+
+			_, _, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+			require.NoError(t, err)
+			if tc.expectMainUpdate {
+				require.NotNil(t, mainUpdated, "expected metadata label Update on main resource")
+			} else {
+				require.Nil(t, mainUpdated, "status-only update must not call main Update")
+			}
+			require.NotNil(t, statusUpdated, "expected UpdateStatus on /status subresource")
+			assert.Equal(t, swf.Generation, statusUpdated.Status.ObservedGeneration)
+			require.Len(t, statusUpdated.Status.Conditions, 1)
+			assert.Equal(t, tc.wantConditionType, statusUpdated.Status.Conditions[0].Type)
+		})
+	}
+}
