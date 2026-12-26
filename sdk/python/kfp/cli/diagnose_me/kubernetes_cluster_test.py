@@ -79,6 +79,34 @@ class KubernetesClusterTest(unittest.TestCase):
         )
         mock_execute_command.assert_called_with(['kubectl', 'version'])
 
+    @mock.patch.object(dkc, 'execute_kubectl_command', autospec=True)
+    def test_get_kubectl_configuration_namespace(
+        self, mock_execute_kubectl_command
+    ):
+        """Tests namespace flag forwarding."""
+        dkc.get_kubectl_configuration(
+            dkc.Commands.GET_PODS, namespace='kubeflow'
+        )
+        mock_execute_kubectl_command.assert_called_with(
+            ['get', 'pods', '--namespace', 'kubeflow'], human_readable=False
+        )
+
+        dkc.get_kubectl_configuration(
+            dkc.Commands.GET_PODS,
+            kubernetes_context='test_context',
+            namespace='kubeflow',
+            human_readable=True,
+        )
+        mock_execute_kubectl_command.assert_called_with(
+            ['get', 'pods', '--context', 'test_context', '--namespace', 'kubeflow'],
+            human_readable=True,
+        )
+
+        dkc.get_kubectl_configuration(dkc.Commands.GET_PODS, namespace=None)
+        mock_execute_kubectl_command.assert_called_with(
+            ['get', 'pods', '--all-namespaces'], human_readable=False
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
