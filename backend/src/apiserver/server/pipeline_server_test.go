@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,21 +53,6 @@ func createPipelineServer(resourceManager *resource.ResourceManager, httpClient 
 	}
 }
 
-func setupLargePipelineURL() string {
-	// Set up the environment variables for the pipeline URL.
-	// The URL points to a sample pipeline YAML file in the Kubeflow Pipelines repository.
-	// The branch and repo can be overridden by environment variables for testing purposes.
-	branch := os.Getenv("GIT_BRANCH")
-	repo := os.Getenv("GIT_REPO")
-	if repo == "" {
-		repo = "kubeflow/pipelines"
-	}
-	if branch == "" {
-		branch = "main"
-	}
-	largePipelineURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/test_data/sdk_compiled_pipelines/valid/xgboost_sample_pipeline.yaml", repo, branch)
-	return largePipelineURL
-}
 func TestBuildPipelineName_QueryStringNotEmpty(t *testing.T) {
 	pipelineName := buildPipelineName("pipeline one", "", "file one")
 	assert.Equal(t, "pipeline one", pipelineName)
@@ -89,22 +73,8 @@ func TestBuildPipelineName_display_name(t *testing.T) {
 	assert.Equal(t, "My display name", newName)
 }
 
-func getMockServer(t *testing.T) *httptest.Server {
-	httpServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		// Send response to be tested
-		file, err := os.Open("test" + req.URL.String())
-		assert.Nil(t, err)
-		bytes, err := io.ReadAll(file)
-		assert.Nil(t, err)
-
-		rw.WriteHeader(http.StatusOK)
-		rw.Write(bytes)
-	}))
-	return httpServer
-}
-
 func TestPipelineServer_CreatePipeline(t *testing.T) {
-	httpServer := getMockServer(t)
+	httpServer := httptest.NewServer(http.FileServer(http.Dir("test")))
 	defer httpServer.Close()
 	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
 	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
@@ -204,7 +174,7 @@ func TestPipelineServer_CreatePipeline(t *testing.T) {
 }
 
 func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
-	httpServer := getMockServer(t)
+	httpServer := httptest.NewServer(http.FileServer(http.Dir("test")))
 	defer httpServer.Close()
 	tests := []struct {
 		name    string
@@ -278,7 +248,7 @@ func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
 				},
 				PipelineVersion: &apiv2.PipelineVersion{
 					PackageUrl: &apiv2.Url{
-						PipelineUrl: setupLargePipelineURL(),
+						PipelineUrl: httpServer.URL + "/xgboost_sample_pipeline.yaml",
 					},
 				},
 			},
@@ -364,16 +334,20 @@ func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
 		resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
 		pipelineServer := createPipelineServer(resourceManager, httpServer.Client())
 		t.Run(tt.name, func(t *testing.T) {
+			// Keep every fixture request on the local test server, including in merge queues.
+			fixtureURL := tt.request.GetPipelineVersion().GetPackageUrl().GetPipelineUrl()
+			require.True(t, strings.HasPrefix(fixtureURL, httpServer.URL+"/"), "non-local fixture: %s", fixtureURL)
 			got, err := pipelineServer.CreatePipelineAndVersion(context.Background(), tt.request)
 			if tt.wantErr {
-				assert.NotNil(t, err)
+				require.Error(t, err)
 				assert.Nil(t, got)
 				assert.Contains(t, err.Error(), tt.errMsg)
 			} else {
-				assert.Nil(t, err)
-				assert.Equal(t, tt.want, got)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
 				pv, err := resourceManager.GetDefaultPipelineVersion(got.GetPipelineId())
-				assert.Nil(t, err)
+				require.NoError(t, err)
+				require.NotNil(t, pv)
 				assert.NotEmpty(t, pv.PipelineSpec)
 				assert.NotEmpty(t, pv.PipelineSpecURI)
 				tt.wantPv.PipelineSpecURI = pv.PipelineSpecURI
