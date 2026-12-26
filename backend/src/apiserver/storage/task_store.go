@@ -98,6 +98,11 @@ type TaskStoreInterface interface {
 	// neither a report that moved the task on first nor a retry that reset it is overwritten.
 	// applied is false, with no error, when the guard does not hold.
 	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
+	// UpdateTaskWithRetryFence updates an existing task entry in the database with retry fencing.
+	UpdateTaskWithRetryFence(new *model.Task, expectedRetryGeneration int64) (*model.Task, error)
+	// UpdateTaskWithRetryFenceIfState is UpdateTaskWithRetryFence that applies only while the
+	// stored task is still in expectedState.
+	UpdateTaskWithRetryFenceIfState(new *model.Task, expectedRetryGeneration int64, expectedState model.TaskStatus) (updated *model.Task, applied bool, err error)
 
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
@@ -1325,11 +1330,266 @@ func (s *TaskStore) getTaskForUpdate(tx *sql.Tx, id string) (*model.Task, error)
 // errTaskAttemptMismatch is returned by updateTask when the stored task no longer matches the caller's guard.
 var errTaskAttemptMismatch = errors.New("task is not the expected attempt")
 
+func extractPodUIDs(pods model.JSONSlice) []string {
+	var uids []string
+	for _, item := range pods {
+		switch p := item.(type) {
+		case map[string]interface{}:
+			if uid, ok := p["uid"].(string); ok && uid != "" {
+				uids = append(uids, uid)
+			} else if uid, ok := p["Uid"].(string); ok && uid != "" {
+				uids = append(uids, uid)
+			}
+		case *apiv2.PipelineTask_TaskPod:
+			if p != nil && p.GetUid() != "" {
+				uids = append(uids, p.GetUid())
+			}
+		}
+	}
+	return uids
+}
+
+func extractPodNames(pods model.JSONSlice) []string {
+	var names []string
+	for _, item := range pods {
+		switch p := item.(type) {
+		case map[string]interface{}:
+			if name, ok := p["name"].(string); ok && name != "" {
+				names = append(names, name)
+			} else if name, ok := p["Name"].(string); ok && name != "" {
+				names = append(names, name)
+			}
+		case *apiv2.PipelineTask_TaskPod:
+			if p != nil && p.GetName() != "" {
+				names = append(names, p.GetName())
+			}
+		}
+	}
+	return names
+}
+
+func slicesOverlap(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractRetiredPodUIDs(attrs model.JSONData) []string {
+	if attrs == nil {
+		return nil
+	}
+	raw, ok := attrs["retired_pod_uids"].([]interface{})
+	if !ok {
+		return nil
+	}
+	var uids []string
+	for _, item := range raw {
+		if s, ok := item.(string); ok && s != "" {
+			uids = append(uids, s)
+		}
+	}
+	return uids
+}
+
+type podRecord struct {
+	name       string
+	uid        string
+	isExecutor bool
+}
+
+func extractPodRecords(pods model.JSONSlice) []podRecord {
+	var records []podRecord
+	for _, item := range pods {
+		switch p := item.(type) {
+		case map[string]interface{}:
+			var r podRecord
+			if name, ok := p["name"].(string); ok {
+				r.name = name
+			} else if name, ok := p["Name"].(string); ok {
+				r.name = name
+			}
+			if uid, ok := p["uid"].(string); ok {
+				r.uid = uid
+			} else if uid, ok := p["Uid"].(string); ok {
+				r.uid = uid
+			}
+			var typeVal interface{}
+			if t, ok := p["type"]; ok {
+				typeVal = t
+			} else if t, ok := p["Type"]; ok {
+				typeVal = t
+			}
+			if typeVal != nil {
+				s := fmt.Sprint(typeVal)
+				switch {
+				case s == apiv2.PipelineTask_EXECUTOR.String() || s == "EXECUTOR" || s == "2":
+					r.isExecutor = true
+				case s == apiv2.PipelineTask_DRIVER.String() || s == "DRIVER" || s == "1":
+					r.isExecutor = false
+				default:
+					r.isExecutor = !strings.Contains(r.name, "-driver")
+				}
+			} else {
+				r.isExecutor = !strings.Contains(r.name, "-driver")
+			}
+			if r.name != "" || r.uid != "" {
+				records = append(records, r)
+			}
+		case *apiv2.PipelineTask_TaskPod:
+			if p != nil {
+				r := podRecord{
+					name: p.GetName(),
+					uid:  p.GetUid(),
+				}
+				switch p.GetType() {
+				case apiv2.PipelineTask_EXECUTOR:
+					r.isExecutor = true
+				case apiv2.PipelineTask_DRIVER:
+					r.isExecutor = false
+				default:
+					r.isExecutor = !strings.Contains(r.name, "-driver")
+				}
+				if r.name != "" || r.uid != "" {
+					records = append(records, r)
+				}
+			}
+		}
+	}
+	return records
+}
+
+func filterExecutorPods(records []podRecord) []podRecord {
+	var executors []podRecord
+	for _, r := range records {
+		if r.isExecutor {
+			executors = append(executors, r)
+		}
+	}
+	return executors
+}
+
+type executorAttemptRelation int
+
+const (
+	attemptSame executorAttemptRelation = iota
+	attemptOlder
+	attemptNewer
+)
+
+func podsMatch(p1, p2 podRecord) bool {
+	if p1.uid != "" && p2.uid != "" {
+		return p1.uid == p2.uid
+	}
+	if p1.name != "" && p2.name != "" {
+		return p1.name == p2.name
+	}
+	return false
+}
+
+func compareExecutorAttempts(oldPods, newPods model.JSONSlice) executorAttemptRelation {
+	oldExecutors := filterExecutorPods(extractPodRecords(oldPods))
+	newExecutors := filterExecutorPods(extractPodRecords(newPods))
+
+	if len(newExecutors) == 0 {
+		return attemptSame
+	}
+	if len(oldExecutors) == 0 {
+		return attemptNewer
+	}
+
+	latestOld := oldExecutors[len(oldExecutors)-1]
+	latestNew := newExecutors[len(newExecutors)-1]
+
+	if podsMatch(latestNew, latestOld) {
+		return attemptSame
+	}
+
+	// Check if latestNew matches any earlier attempt in oldExecutors
+	for i := 0; i < len(oldExecutors)-1; i++ {
+		if podsMatch(latestNew, oldExecutors[i]) {
+			return attemptOlder
+		}
+	}
+
+	for _, oldPod := range oldExecutors {
+		if podsMatch(latestNew, oldPod) {
+			return attemptOlder
+		}
+	}
+
+	return attemptNewer
+}
+
+func isTerminalTaskState(state model.TaskStatus) bool {
+	switch apiv2.PipelineTask_TaskState(state) {
+	case apiv2.PipelineTask_SUCCEEDED,
+		apiv2.PipelineTask_FAILED,
+		apiv2.PipelineTask_SKIPPED,
+		apiv2.PipelineTask_CACHED:
+		return true
+	default:
+		return false
+	}
+}
+
+func isStructuralTaskType(t model.TaskType) bool {
+	switch apiv2.PipelineTask_TaskType(t) {
+	case apiv2.PipelineTask_ROOT,
+		apiv2.PipelineTask_DAG,
+		apiv2.PipelineTask_LOOP,
+		apiv2.PipelineTask_CONDITION,
+		apiv2.PipelineTask_CONDITION_BRANCH:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *TaskStore) hasNonSuccessfulChildren(tx *sql.Tx, parentUUID string) (bool, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	sqlStr, args, err := qb.
+		Select(q("State")).
+		From(q(tableName)).
+		Where(sq.Eq{q("ParentTaskUUID"): parentUUID}).
+		ToSql()
+	if err != nil {
+		return false, err
+	}
+	rows, err := tx.Query(sqlStr, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var state int32
+		if err := rows.Scan(&state); err != nil {
+			return false, err
+		}
+		taskState := apiv2.PipelineTask_TaskState(state)
+		if taskState == apiv2.PipelineTask_FAILED ||
+			taskState == apiv2.PipelineTask_RUNNING ||
+			taskState == apiv2.PipelineTask_RUNTIME_STATE_UNSPECIFIED {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // UpdateTask updates an existing task in the tasks table and returns the updated task.
 // Uses row-level locking to prevent race conditions when multiple concurrent updates
 // try to modify the same task (e.g., loop iterations propagating parameters to parent task).
 func (s *TaskStore) UpdateTask(new *model.Task) (*model.Task, error) {
-	return s.updateTask(new, nil)
+	return s.updateTask(new, nil, -1)
 }
 
 // TaskAttemptGuard names the attempt of a task that a conditional update may touch.
@@ -1338,7 +1598,8 @@ type TaskAttemptGuard struct {
 	State model.TaskStatus
 	// ExecutorPod is the name of the executor pod that must still be the latest one recorded on
 	// the stored task. A retry reset clears the pods, and a newer attempt records a different pod,
-	// so a stale snapshot of an older attempt no longer matches.
+	// so a stale snapshot of an older attempt no longer matches. Empty only for the internal
+	// state-only guard of UpdateTaskWithRetryFenceIfState, which skips the pod check.
 	ExecutorPod string
 }
 
@@ -1350,7 +1611,7 @@ func (s *TaskStore) UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task)
 	if guard.ExecutorPod == "" {
 		return nil, false, util.NewInvalidInputError("Failed to update task: the guard needs an executor pod")
 	}
-	updated, err := s.updateTask(new, &guard)
+	updated, err := s.updateTask(new, &guard, -1)
 	if errors.Is(err, errTaskAttemptMismatch) {
 		return nil, false, nil
 	}
@@ -1376,9 +1637,31 @@ func latestExecutorPodName(pods model.JSONSlice) (string, error) {
 	return "", nil
 }
 
+// UpdateTaskWithRetryFence updates an existing task in the tasks table with retry generation fencing.
+// If expectedRetryGeneration >= 0, it first acquires a row-level lock on the run_details row
+// and verifies that run_details.RetryGeneration matches expectedRetryGeneration.
+func (s *TaskStore) UpdateTaskWithRetryFence(new *model.Task, expectedRetryGeneration int64) (*model.Task, error) {
+	return s.updateTask(new, nil, expectedRetryGeneration)
+}
+
+// UpdateTaskWithRetryFenceIfState is UpdateTaskWithRetryFence for writers that decided the update
+// from a snapshot: it applies only while the stored task is still in expectedState. applied is
+// false, with no error, when another writer changed the state first.
+func (s *TaskStore) UpdateTaskWithRetryFenceIfState(new *model.Task, expectedRetryGeneration int64, expectedState model.TaskStatus) (*model.Task, bool, error) {
+	updated, err := s.updateTask(new, &TaskAttemptGuard{State: expectedState}, expectedRetryGeneration)
+	if errors.Is(err, errTaskAttemptMismatch) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, true, nil
+}
+
 // updateTask implements UpdateTask. When guard is not nil the update is skipped, and
-// errTaskAttemptMismatch returned, unless the locked task matches the guard.
-func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model.Task, error) {
+// errTaskAttemptMismatch returned, unless the locked task matches the guard. When
+// expectedRetryGeneration >= 0 the update is fenced to that retry generation.
+func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard, expectedRetryGeneration int64) (*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	if new == nil {
@@ -1399,6 +1682,53 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 		}
 	}()
 
+	runUUID := new.RunUUID
+	if runUUID == "" {
+		runUUIDSQL, runUUIDArgs, err := qb.
+			Select(q("RunUUID")).
+			From(q(tableName)).
+			Where(sq.Eq{q("UUID"): new.UUID}).
+			ToSql()
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to create query to get run UUID for task %s", new.UUID)
+		}
+		row := tx.QueryRow(runUUIDSQL, runUUIDArgs...)
+		if err := row.Scan(&runUUID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, util.NewResourceNotFoundError("task", new.UUID)
+			}
+			return nil, util.NewInternalServerError(err, "Failed to get run UUID for task %s", new.UUID)
+		}
+	}
+
+	// Lock run_details first when expectedRetryGeneration >= 0 to enforce atomic retry fencing
+	// (lock ordering: run_details -> tasks).
+	// For ordinary updates (expectedRetryGeneration < 0), read RetryGeneration without an exclusive
+	// row lock to avoid serializing concurrent task updates within the same run.
+	var currentRetryGeneration sql.NullInt64
+	lockRunSQL, lockRunArgs, err := qb.
+		Select(q("RetryGeneration")).
+		From(q("run_details")).
+		Where(sq.Eq{q("UUID"): runUUID}).
+		ToSql()
+	if err == nil {
+		if expectedRetryGeneration >= 0 {
+			lockRunSQL = s.dbDialect.SelectForUpdate(lockRunSQL)
+		}
+		if err := tx.QueryRow(lockRunSQL, lockRunArgs...).Scan(&currentRetryGeneration); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, util.NewInternalServerError(err, "Failed to query run_details for task update: %v", err)
+		}
+	}
+
+	if expectedRetryGeneration >= 0 {
+		if currentRetryGeneration.Int64 != expectedRetryGeneration {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale retry generation: expected %d, got %d", expectedRetryGeneration, currentRetryGeneration.Int64),
+				"Task update rejected due to stale retry generation for run %s", runUUID,
+			)
+		}
+	}
+
 	// Get the current task state with a row-level lock (SELECT ... FOR UPDATE)
 	// This prevents other concurrent updates from reading the same old state
 	lockedOld, err := s.getTaskForUpdate(tx, new.UUID)
@@ -1409,13 +1739,168 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 		if lockedOld.State != guard.State {
 			return nil, errTaskAttemptMismatch
 		}
-		latestPod, err := latestExecutorPodName(lockedOld.Pods)
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to read pods of task %s", new.UUID)
+		if guard.ExecutorPod != "" {
+			latestPod, err := latestExecutorPodName(lockedOld.Pods)
+			if err != nil {
+				return nil, util.NewInternalServerError(err, "Failed to read pods of task %s", new.UUID)
+			}
+			if latestPod != guard.ExecutorPod {
+				return nil, errTaskAttemptMismatch
+			}
 		}
-		if latestPod != guard.ExecutorPod {
-			return nil, errTaskAttemptMismatch
+	}
+	// A guard naming the executor pod was just checked against the locked row, so it is valid
+	// evidence of the current attempt even when the update itself carries no pods.
+	attemptVerified := guard != nil && guard.ExecutorPod != ""
+
+	oldUIDs := extractPodUIDs(lockedOld.Pods)
+	newUIDs := extractPodUIDs(new.Pods)
+	oldNames := extractPodNames(lockedOld.Pods)
+	newNames := extractPodNames(new.Pods)
+
+	retiredUIDs := extractRetiredPodUIDs(lockedOld.TypeAttrs)
+	isRetried := currentRetryGeneration.Int64 > 0 || len(retiredUIDs) > 0
+
+	attemptRel := compareExecutorAttempts(lockedOld.Pods, new.Pods)
+
+	// 0. Check against retired pod UIDs from prior retry attempts
+	if len(newUIDs) > 0 {
+		if slicesOverlap(newUIDs, retiredUIDs) {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: incoming pods %v contain retired pod UID", newUIDs),
+				"Task update rejected due to pod identity mismatch: retired pod identity for task %s", new.UUID,
+			)
 		}
+	}
+
+	// Reject delayed callbacks from older executor attempts
+	if attemptRel == attemptOlder {
+		return nil, util.NewConflictServerError(
+			fmt.Errorf("stale task update: incoming executor pod is from an older attempt than active executor pod for task %s", new.UUID),
+			"Task update rejected due to stale executor attempt for task %s", new.UUID,
+		)
+	}
+
+	// 1. Verify active attempt pod identity.
+	// When pod UIDs are present on both sides, match strictly on pod UIDs to prevent
+	// pod name reuse across retries from accepting stale callbacks.
+	switch {
+	case len(oldUIDs) > 0 && len(newUIDs) > 0:
+		if !slicesOverlap(newUIDs, oldUIDs) && attemptRel != attemptNewer {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: incoming pods %v do not match active pods %v", newUIDs, oldUIDs),
+				"Task update rejected due to pod identity mismatch for task %s", new.UUID,
+			)
+		}
+	case len(oldUIDs) > 0 && len(newUIDs) == 0:
+		// When the active attempt has registered pod UIDs, incoming callbacks cannot be verified by UID.
+		// On retried tasks (where stale callbacks from prior attempts could reuse pod names or omit pod identity),
+		// reject unfenced terminal updates because unverified callers could overwrite the active retry attempt's state.
+		isTerminal := isTerminalTaskState(new.State) || new.FinishedInSec > 0
+		if isRetried && expectedRetryGeneration < 0 && isTerminal && !attemptVerified {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: terminal update rejected because incoming update lacks pod UID while active task has pod UIDs %v", oldUIDs),
+				"Task update rejected due to unverified pod identity for task %s", new.UUID,
+			)
+		}
+		// For non-terminal updates (or unretried tasks) that include pod names, ensure the pod name matches the active attempt.
+		if len(oldNames) > 0 && len(newNames) > 0 && !slicesOverlap(newNames, oldNames) && attemptRel != attemptNewer {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: incoming pod names %v do not match active pod names %v", newNames, oldNames),
+				"Task update rejected due to pod identity mismatch for task %s", new.UUID,
+			)
+		}
+	case len(oldNames) > 0 && len(newNames) > 0:
+		if !slicesOverlap(newNames, oldNames) && attemptRel != attemptNewer {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: incoming pod names %v do not match active pod names %v", newNames, oldNames),
+				"Task update rejected due to pod identity mismatch for task %s", new.UUID,
+			)
+		}
+	}
+
+	// 2. Intra-attempt terminal state protection and retry recovery:
+	// For ordinary callbacks (expectedRetryGeneration < 0):
+	// - Terminal states (SUCCEEDED, SKIPPED, CACHED) cannot regress to RUNNING.
+	// - For structural tasks (DAG, ROOT, etc.): which have no executor pods of their own, recovery from FAILED to SUCCEEDED
+	//   is permitted when validated that all children in the database are successful (no failed or running children).
+	// - For runtime tasks: within the same attempt (attemptSame), FAILED is irreversible: cannot regress to RUNNING or overwrite with SUCCEEDED.
+	// - For runtime tasks: across automatic executor retries (attemptNewer), a newer executor attempt can recover a FAILED task to RUNNING or SUCCEEDED.
+	if expectedRetryGeneration < 0 && isTerminalTaskState(lockedOld.State) {
+		if lockedOld.State != model.TaskStatus(apiv2.PipelineTask_FAILED) {
+			if new.State == model.TaskStatus(apiv2.PipelineTask_RUNNING) {
+				oldStateStr := apiv2.PipelineTask_TaskState(lockedOld.State).String()
+				return nil, util.NewConflictServerError(
+					fmt.Errorf("stale task update: cannot regress terminal task %s (state %s) to RUNNING", new.UUID, oldStateStr),
+					"Task update rejected because task %s is already in terminal state %s", new.UUID, oldStateStr,
+				)
+			}
+		}
+
+		if lockedOld.State == model.TaskStatus(apiv2.PipelineTask_FAILED) {
+			if isStructuralTaskType(lockedOld.Type) {
+				if new.State == model.TaskStatus(apiv2.PipelineTask_SUCCEEDED) {
+					hasNonSuccess, err := s.hasNonSuccessfulChildren(tx, new.UUID)
+					if err != nil {
+						return nil, util.NewInternalServerError(err, "Failed to validate children for structural task %s", new.UUID)
+					}
+					if hasNonSuccess {
+						return nil, util.NewConflictServerError(
+							fmt.Errorf("stale task update: structural task %s still has failed or running children", new.UUID),
+							"Task update rejected because structural task %s has incomplete or failed children", new.UUID,
+						)
+					}
+				}
+			} else {
+				if attemptRel != attemptNewer {
+					if new.State == model.TaskStatus(apiv2.PipelineTask_RUNNING) {
+						return nil, util.NewConflictServerError(
+							fmt.Errorf("stale task update: cannot regress terminal task %s (state FAILED) to RUNNING within same attempt", new.UUID),
+							"Task update rejected because task %s is already in terminal state FAILED", new.UUID,
+						)
+					}
+					if new.State == model.TaskStatus(apiv2.PipelineTask_SUCCEEDED) {
+						return nil, util.NewConflictServerError(
+							fmt.Errorf("stale task update: cannot overwrite FAILED state with SUCCEEDED for task %s within same attempt", new.UUID),
+							"Task update rejected because task %s has already failed", new.UUID,
+						)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Retry gap protection:
+	// If the run has been retried (RetryGeneration > 0 or retired UIDs present), the task was reset for retry
+	// (RUNNING with empty pods), and an unfenced ordinary callback (expectedRetryGeneration < 0)
+	// tries to write a terminal state before the retry attempt has registered an active pod,
+	// it is a stale terminal callback from the prior attempt.
+	// A genuine pod-registration update must register the new attempt in non-terminal (RUNNING)
+	// state without a completion timestamp. A callback attempting to mark the task terminal
+	// while no active pod has registered is rejected, regardless of whether it carries pod information.
+	// Note: Structural tasks (DAG, LOOP, ROOT, CONDITION) do not register pods.
+	if isRetried &&
+		expectedRetryGeneration < 0 &&
+		len(oldUIDs) == 0 &&
+		len(oldNames) == 0 &&
+		!isStructuralTaskType(lockedOld.Type) &&
+		lockedOld.State == model.TaskStatus(apiv2.PipelineTask_RUNNING) {
+		isTerminal := isTerminalTaskState(new.State) || new.FinishedInSec > 0
+		if isTerminal {
+			return nil, util.NewConflictServerError(
+				fmt.Errorf("stale task update: terminal update rejected because task %s is waiting for retry pod to register", new.UUID),
+				"Task update rejected because task %s was reset for retry and has not registered an active pod for generation %d",
+				new.UUID, currentRetryGeneration.Int64,
+			)
+		}
+	}
+
+	// 4. Defense-in-depth: Reject updates whose completion time predates the attempt start time.
+	if new.FinishedInSec > 0 && lockedOld.StartedInSec > 0 && new.FinishedInSec < lockedOld.StartedInSec {
+		return nil, util.NewConflictServerError(
+			fmt.Errorf("stale task update: finish time %d predates retry start %d", new.FinishedInSec, lockedOld.StartedInSec),
+			"Task update rejected because it predates the current retry attempt for task %s", new.UUID,
+		)
 	}
 
 	// Use the locked version for merging instead of the 'old' parameter
@@ -1517,6 +2002,8 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 	}
 	if new.FinishedInSec != 0 {
 		setMap[q("FinishedInSec")] = new.FinishedInSec
+	} else if new.State == model.TaskStatus(apiv2.PipelineTask_RUNNING) {
+		setMap[q("FinishedInSec")] = int64(0)
 	}
 
 	// JSON/slice/map fields: update only if not nil (presence indicates intent).
@@ -1529,7 +2016,17 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 		}
 	}
 	if new.Pods != nil {
-		if b, err := json.Marshal(new.Pods); err == nil {
+		podsToSave := new.Pods
+		if attemptRel == attemptNewer && len(lockedOld.Pods) > 0 {
+			if !slicesOverlap(extractPodNames(new.Pods), extractPodNames(lockedOld.Pods)) &&
+				!slicesOverlap(extractPodUIDs(new.Pods), extractPodUIDs(lockedOld.Pods)) {
+				merged := make(model.JSONSlice, 0, len(lockedOld.Pods)+len(new.Pods))
+				merged = append(merged, lockedOld.Pods...)
+				merged = append(merged, new.Pods...)
+				podsToSave = merged
+			}
+		}
+		if b, err := json.Marshal(podsToSave); err == nil {
 			setMap[q("pods")] = string(b)
 		} else {
 			return nil, util.NewInternalServerError(err, "Failed to marshal pod names in an updated task")
@@ -1570,6 +2067,9 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 	}
 
 	if new.TypeAttrs != nil {
+		if lockedOld.TypeAttrs != nil && lockedOld.TypeAttrs["retired_pod_uids"] != nil && new.TypeAttrs["retired_pod_uids"] == nil {
+			new.TypeAttrs["retired_pod_uids"] = lockedOld.TypeAttrs["retired_pod_uids"]
+		}
 		if b, err := json.Marshal(new.TypeAttrs); err == nil {
 			setMap[q("TypeAttrs")] = string(b)
 		} else {
@@ -1772,6 +2272,19 @@ func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, ta
 			return util.NewInternalServerError(err, "Failed to marshal retry task state history")
 		}
 
+		prevUIDs := extractPodUIDs(task.Pods)
+		mergedTypeAttrs := task.TypeAttrs
+		if mergedTypeAttrs == nil {
+			mergedTypeAttrs = make(model.JSONData)
+		}
+		if len(prevUIDs) > 0 {
+			mergedTypeAttrs["retired_pod_uids"] = append(extractRetiredPodUIDs(mergedTypeAttrs), prevUIDs...)
+		}
+		typeAttrsBytes, err := json.Marshal(mergedTypeAttrs)
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to marshal retry task type attributes")
+		}
+
 		values := sq.Eq{
 			q("State"):             model.TaskStatus(apiv2.PipelineTask_RUNNING),
 			q("StartedInSec"):      retryStartedAt,
@@ -1782,6 +2295,7 @@ func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, ta
 			q("StateHistory"):      string(historyBytes),
 			q("LifecycleMessage"):  nil,
 			q("LifecycleCategory"): nil,
+			q("TypeAttrs"):         string(typeAttrsBytes),
 		}
 		if hasCachedTaskColumn {
 			values[q("CachedTaskUUID")] = nil

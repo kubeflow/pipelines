@@ -182,6 +182,13 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 	// CreateTask may return an existing retry row with cleared Pods; re-apply
 	// this attempt's pod identity.
 	createdTask.Pods = attemptPods
+	// After an automatic retry the row still holds the failed attempt's state. Register this
+	// attempt as RUNNING together with its pod, or its final SUCCEEDED update would look like a
+	// change to the failed attempt and be rejected.
+	if createdTask.GetState() == apiV2.PipelineTask_FAILED {
+		createdTask.State = apiV2.PipelineTask_RUNNING
+		createdTask.EndTime = nil
+	}
 	updatedTask, updatePodsErr := kfpAPI.UpdateTask(ctx, &apiV2.UpdateTaskRequest{
 		TaskId: createdTask.GetTaskId(),
 		Task:   createdTask,

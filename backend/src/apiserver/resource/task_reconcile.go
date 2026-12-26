@@ -69,6 +69,34 @@ func executorPodNamesFromTask(task *model.Task) []string {
 	return names
 }
 
+// retryGroupAllowsFailure walks up from the node with key nodeKey to the nearest Retry group. A
+// failure is final only when the node is the group's last attempt and the group has given up too.
+// A node outside any Retry group is final.
+func retryGroupAllowsFailure(nodeKey string, nodes map[string]util.NodeStatus) bool {
+	// Node map keys differ from pod names, and Children refer to map keys.
+	parents := make(map[string]string, len(nodes))
+	for key, node := range nodes {
+		for _, child := range node.Children {
+			parents[child] = key
+		}
+	}
+	child := nodeKey
+	visited := map[string]bool{nodeKey: true}
+	for parentKey, ok := parents[child]; ok; parentKey, ok = parents[child] {
+		if visited[parentKey] {
+			return false
+		}
+		visited[parentKey] = true
+		parent := nodes[parentKey]
+		if parent.Type == nodeTypeRetry {
+			return len(parent.Children) > 0 && parent.Children[len(parent.Children)-1] == child &&
+				isTerminalFailureNodeState(parent.State)
+		}
+		child = parentKey
+	}
+	return true
+}
+
 // executorFailureForTask reports whether the workflow holds terminal failure evidence for the
 // current attempt of the task's executor pod. It only ever looks at the executor pod, and it
 // stays silent when:
@@ -93,14 +121,6 @@ func executorFailureForTask(task *model.Task, nodes map[string]util.NodeStatus, 
 		podOrder[name] = i
 	}
 
-	// Node map keys differ from pod names, and Children refer to map keys.
-	parents := make(map[string]string, len(nodes))
-	for key, node := range nodes {
-		for _, child := range node.Children {
-			parents[child] = key
-		}
-	}
-
 	var (
 		currentKey string
 		current    util.NodeStatus
@@ -119,26 +139,8 @@ func executorFailureForTask(task *model.Task, nodes map[string]util.NodeStatus, 
 		return executorFailure{}, false
 	}
 
-	// Walk up to the nearest Retry group: the pod has to be its last child, and the group has to
-	// have given up too.
-	child := currentKey
-	visited := map[string]bool{currentKey: true}
-	for parentKey, ok := parents[child]; ok; parentKey, ok = parents[child] {
-		if visited[parentKey] {
-			return executorFailure{}, false
-		}
-		visited[parentKey] = true
-		parent := nodes[parentKey]
-		if parent.Type == nodeTypeRetry {
-			if len(parent.Children) == 0 || parent.Children[len(parent.Children)-1] != child {
-				return executorFailure{}, false
-			}
-			if !isTerminalFailureNodeState(parent.State) {
-				return executorFailure{}, false
-			}
-			break
-		}
-		child = parentKey
+	if !retryGroupAllowsFailure(currentKey, nodes) {
+		return executorFailure{}, false
 	}
 
 	msg := resolved[currentKey]

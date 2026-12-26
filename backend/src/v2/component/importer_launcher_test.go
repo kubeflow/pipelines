@@ -249,6 +249,54 @@ func TestImportLauncher_RefreshesRunBeforeUpdatingStatuses(t *testing.T) {
 }
 
 func TestImportLauncher_RetryReusesExistingTask(t *testing.T) {
+	importerLauncher, mockAPI, runID := newRetryImporterLauncher(t)
+
+	require.NoError(t, importerLauncher.Execute(context.Background()))
+
+	firstTasks, err := mockAPI.ListTasks(context.Background(), &apiv2.ListTasksRequest{RunId: runID})
+	require.NoError(t, err)
+	var firstImporter *apiv2.PipelineTask
+	for _, task := range firstTasks.GetTasks() {
+		if task.GetType() == apiv2.PipelineTask_IMPORTER {
+			firstImporter = task
+			break
+		}
+	}
+	require.NotNil(t, firstImporter)
+	require.Len(t, firstImporter.GetPods(), 1)
+	require.Equal(t, "test-pod", firstImporter.GetPods()[0].GetName())
+
+	// Simulate retry reset: clear attempt-local pods and reopen the task.
+	firstImporter.State = apiv2.PipelineTask_RUNNING
+	firstImporter.Pods = []*apiv2.PipelineTask_TaskPod{}
+	firstImporter.EndTime = nil
+	_, err = mockAPI.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
+		TaskId: firstImporter.GetTaskId(),
+		Task:   firstImporter,
+		RunId:  runID,
+	})
+	require.NoError(t, err)
+
+	importerLauncher.opts.PodName = "retry-pod"
+	importerLauncher.opts.PodUID = "retry-pod-uid"
+	require.NoError(t, importerLauncher.Execute(context.Background()))
+
+	refreshedRun, err := mockAPI.GetRun(context.Background(), &apiv2.GetRunRequest{RunId: runID})
+	require.NoError(t, err)
+	var importerTasks []*apiv2.PipelineTask
+	for _, task := range refreshedRun.GetTasks() {
+		if task.GetType() == apiv2.PipelineTask_IMPORTER {
+			importerTasks = append(importerTasks, task)
+		}
+	}
+	require.Len(t, importerTasks, 1)
+	require.Len(t, importerTasks[0].GetPods(), 1)
+	require.Equal(t, "retry-pod", importerTasks[0].GetPods()[0].GetName())
+	require.Equal(t, "retry-pod-uid", importerTasks[0].GetPods()[0].GetUid())
+}
+
+func newRetryImporterLauncher(t *testing.T) (*ImportLauncher, *importerTestAPI, string) {
+	t.Helper()
 	taskSpec := &pipelinespec.PipelineTaskSpec{
 		TaskInfo:     &pipelinespec.PipelineTaskInfo{Name: "importer"},
 		ComponentRef: &pipelinespec.ComponentRef{Name: "comp-importer"},
@@ -337,48 +385,42 @@ func TestImportLauncher_RetryReusesExistingTask(t *testing.T) {
 	}, clientManager)
 	require.NoError(t, err)
 
+	return importerLauncher, mockAPI, runID
+}
+
+// After an automatic retry the importer row still holds the failed attempt's state. The new
+// attempt must register its pod as RUNNING, so its SUCCEEDED update is a newer attempt and not a
+// change to the failed one.
+func TestImportLauncher_AutomaticRetryRegistersRunningAttempt(t *testing.T) {
+	importerLauncher, mockAPI, runID := newRetryImporterLauncher(t)
 	require.NoError(t, importerLauncher.Execute(context.Background()))
 
-	firstTasks, err := mockAPI.ListTasks(context.Background(), &apiv2.ListTasksRequest{RunId: runID})
+	tasks, err := mockAPI.ListTasks(context.Background(), &apiv2.ListTasksRequest{RunId: runID})
 	require.NoError(t, err)
-	var firstImporter *apiv2.PipelineTask
-	for _, task := range firstTasks.GetTasks() {
+	var importer *apiv2.PipelineTask
+	for _, task := range tasks.GetTasks() {
 		if task.GetType() == apiv2.PipelineTask_IMPORTER {
-			firstImporter = task
-			break
+			importer = task
 		}
 	}
-	require.NotNil(t, firstImporter)
-	require.Len(t, firstImporter.GetPods(), 1)
-	require.Equal(t, "test-pod", firstImporter.GetPods()[0].GetName())
-
-	// Simulate retry reset: clear attempt-local pods and reopen the task.
-	firstImporter.State = apiv2.PipelineTask_RUNNING
-	firstImporter.Pods = []*apiv2.PipelineTask_TaskPod{}
-	firstImporter.EndTime = nil
+	require.NotNil(t, importer)
+	// The first attempt failed; the row keeps its pod and FAILED state.
+	importer.State = apiv2.PipelineTask_FAILED
 	_, err = mockAPI.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
-		TaskId: firstImporter.GetTaskId(),
-		Task:   firstImporter,
-		RunId:  runID,
+		TaskId: importer.GetTaskId(), Task: importer, RunId: runID,
 	})
 	require.NoError(t, err)
 
+	mockAPI.updateTaskRequests = nil
 	importerLauncher.opts.PodName = "retry-pod"
 	importerLauncher.opts.PodUID = "retry-pod-uid"
 	require.NoError(t, importerLauncher.Execute(context.Background()))
 
-	refreshedRun, err := mockAPI.GetRun(context.Background(), &apiv2.GetRunRequest{RunId: runID})
-	require.NoError(t, err)
-	var importerTasks []*apiv2.PipelineTask
-	for _, task := range refreshedRun.GetTasks() {
-		if task.GetType() == apiv2.PipelineTask_IMPORTER {
-			importerTasks = append(importerTasks, task)
-		}
-	}
-	require.Len(t, importerTasks, 1)
-	require.Len(t, importerTasks[0].GetPods(), 1)
-	require.Equal(t, "retry-pod", importerTasks[0].GetPods()[0].GetName())
-	require.Equal(t, "retry-pod-uid", importerTasks[0].GetPods()[0].GetUid())
+	require.NotEmpty(t, mockAPI.updateTaskRequests)
+	registration := mockAPI.updateTaskRequests[0].GetTask()
+	require.Equal(t, "retry-pod", registration.GetPods()[0].GetName())
+	require.Equal(t, apiv2.PipelineTask_RUNNING, registration.GetState())
+	require.Nil(t, registration.GetEndTime())
 }
 
 func TestImportLauncher_UsesCanonicalTaskNameNotDisplayName(t *testing.T) {
@@ -500,6 +542,7 @@ type importerTestAPI struct {
 	getRunErr              error
 	failNextUpdateTask     error
 	updateTaskCalls        int
+	updateTaskRequests     []*apiv2.UpdateTaskRequest
 	updateStatusesCalls    int
 }
 
@@ -522,6 +565,7 @@ func (m *importerTestAPI) GetRun(ctx context.Context, req *apiv2.GetRunRequest) 
 
 func (m *importerTestAPI) UpdateTask(ctx context.Context, req *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
 	m.updateTaskCalls++
+	m.updateTaskRequests = append(m.updateTaskRequests, proto.Clone(req).(*apiv2.UpdateTaskRequest))
 	if m.failNextUpdateTask != nil {
 		err := m.failNextUpdateTask
 		m.failNextUpdateTask = nil
