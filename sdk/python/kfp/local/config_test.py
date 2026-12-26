@@ -169,6 +169,18 @@ class TestDockerRunner(unittest.TestCase):
         ):
             local.DockerRunner(image='spaghetti')
 
+    def test_reserved_container_args_rejected(self):
+        # These are set by the runner itself; passing them again would make
+        # containers.run fail with "got multiple values for keyword argument".
+        for arg in ['detach', 'stdout', 'stderr', 'auto_remove']:
+            with self.subTest(arg=arg):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'The following docker run arguments should not be specified: '
+                    + arg,
+                ):
+                    local.DockerRunner(**{arg: False})
+
 
 if __name__ == '__main__':
     unittest.main()

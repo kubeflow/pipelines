@@ -160,6 +160,18 @@ class DockerRunner:
         'working_dir',
     }
 
+    # Arguments that the runner passes to `containers.run` itself. Accepting
+    # them from the user would pass them twice and raise a TypeError later.
+    RESERVED_CONTAINER_RUN_ARGS = {
+        'image',
+        'command',
+        'volumes',
+        'detach',
+        'stdout',
+        'stderr',
+        'auto_remove',
+    }
+
     def __init__(
         self, max_concurrent_pip_installs: int = 1, **container_run_args
     ):
@@ -170,10 +182,15 @@ class DockerRunner:
             max_concurrent_pip_installs: Maximum number of concurrent pip installations across docker containers. Default is 1.
             **container_run_args: Keyword arguments that comport with `containers.run` in the `docker` SDK, with some exceptions (see below).
 
-        `containers.run` arguments are supported with the following exceptions:
+        `containers.run` arguments are supported with the following exceptions,
+        which the runner sets itself:
         - image
         - command
         - volumes
+        - detach
+        - stdout
+        - stderr
+        - auto_remove
 
         Raises:
             ImportError: Raised when `docker` is not installed
@@ -196,7 +213,7 @@ class DockerRunner:
             )
 
         excess_args: set = (
-            set(['image', 'command', 'volumes']) & container_run_args.keys()
+            self.RESERVED_CONTAINER_RUN_ARGS & container_run_args.keys()
         )
 
         if excess_args:
