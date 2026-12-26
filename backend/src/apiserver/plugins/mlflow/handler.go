@@ -145,16 +145,17 @@ func (h *Handler) OnBeforeRunCreation(ctx context.Context, run *apiserverPlugins
 	// managed outside the plugin config. Only InsecureSkipVerify is carried
 	// over because it is a boolean flag independent of filesystem context.
 	mlflowRuntimeConfig := commonmlflow.MLflowRuntimeConfig{
-		Endpoint:            mlflowRequestCtx.BaseURL.String(),
-		Workspace:           workspace,
-		WorkspacesEnabled:   settings.WorkspacesEnabled != nil && *settings.WorkspacesEnabled,
-		ParentRunID:         parentRunID,
-		ExperimentID:        mlflowExperiment.ID,
-		AuthType:            settings.AuthType,
-		CredentialSecretRef: runtimeCredentialSecretRef(settings),
-		Timeout:             resolvedRunCfg.Config.Timeout,
-		InsecureSkipVerify:  insecureSkipVerify,
-		InjectUserEnvVars:   settings.InjectUserEnvVars != nil && *settings.InjectUserEnvVars,
+		Endpoint:                 mlflowRequestCtx.BaseURL.String(),
+		Workspace:                workspace,
+		WorkspacesEnabled:        settings.WorkspacesEnabled != nil && *settings.WorkspacesEnabled,
+		ParentRunID:              parentRunID,
+		ExperimentID:             mlflowExperiment.ID,
+		AuthType:                 settings.AuthType,
+		CredentialSecretRef:      runtimeCredentialSecretRef(settings),
+		Timeout:                  resolvedRunCfg.Config.Timeout,
+		InsecureSkipVerify:       insecureSkipVerify,
+		InjectUserEnvVars:        settings.InjectUserEnvVars != nil && *settings.InjectUserEnvVars,
+		SuppressAutomaticLogging: mlflowPluginInput.SuppressAutomaticLogging,
 	}
 	mlflowConfigJSON, err := json.Marshal(mlflowRuntimeConfig)
 	if err != nil {
