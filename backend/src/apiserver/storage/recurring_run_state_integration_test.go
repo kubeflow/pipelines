@@ -433,7 +433,11 @@ func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dial
 func recurringWaitForLock(t *testing.T, db *sql.DB, driver string, sessionID int64) {
 	t.Helper()
 	query := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
+	pollInterval := 10 * time.Millisecond
 	if driver == "mariadb" {
+		// MariaDB only refreshes INNODB_TRX after more than 100 ms without
+		// a read. Polling faster can keep the initial empty snapshot alive.
+		pollInterval = 200 * time.Millisecond
 		query = `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = ? AND trx_state = 'LOCK WAIT'`
 	}
 	if driver == "pgx" {
@@ -441,7 +445,7 @@ func recurringWaitForLock(t *testing.T, db *sql.DB, driver string, sessionID int
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(10 * time.Millisecond)
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		var count int
@@ -452,7 +456,7 @@ func recurringWaitForLock(t *testing.T, db *sql.DB, driver string, sessionID int
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			t.Fatal("claim never reached the database row lock")
+			t.Fatalf("session %d never reached the database row lock", sessionID)
 		}
 	}
 }

@@ -117,6 +117,13 @@ type PipelineVersionReadyCreator interface {
 
 var _ PipelineVersionReadyCreator = (*PipelineStore)(nil)
 
+// PipelineWithVersionReadyCreator publishes a pipeline and its first version together.
+type PipelineWithVersionReadyCreator interface {
+	CreatePipelineAndPipelineVersionReady(p *model.Pipeline, pv *model.PipelineVersion) (*model.Pipeline, *model.PipelineVersion, error)
+}
+
+var _ PipelineWithVersionReadyCreator = (*PipelineStore)(nil)
+
 // EmptyPipelineDeleter checks for versions and deletes the parent in one transaction.
 type EmptyPipelineDeleter interface {
 	DeletePipelineIfEmpty(pipelineID string) error
@@ -576,6 +583,16 @@ func (s *PipelineStore) DeletePipelineAndVersions(pipelineID string) error {
 
 // Creates a pipeline and a pipeline version in a single transaction.
 func (s *PipelineStore) CreatePipelineAndPipelineVersion(p *model.Pipeline, pv *model.PipelineVersion) (*model.Pipeline, *model.PipelineVersion, error) {
+	return s.createPipelineAndPipelineVersion(p, pv, model.PipelineCreating, model.PipelineVersionCreating)
+}
+
+// CreatePipelineAndPipelineVersionReady uses the insert transaction for both
+// READY states, so deletion cannot observe a parent without its first version.
+func (s *PipelineStore) CreatePipelineAndPipelineVersionReady(p *model.Pipeline, pv *model.PipelineVersion) (*model.Pipeline, *model.PipelineVersion, error) {
+	return s.createPipelineAndPipelineVersion(p, pv, model.PipelineReady, model.PipelineVersionReady)
+}
+
+func (s *PipelineStore) createPipelineAndPipelineVersion(p *model.Pipeline, pv *model.PipelineVersion, status model.PipelineStatus, versionStatus model.PipelineVersionStatus) (*model.Pipeline, *model.PipelineVersion, error) {
 	newPipeline := *p
 	newPipelineVersion := *pv
 
@@ -596,9 +613,8 @@ func (s *PipelineStore) CreatePipelineAndPipelineVersion(p *model.Pipeline, pv *
 	newPipelineVersion.UUID = pvID.String()
 	newPipelineVersion.PipelineId = newPipeline.UUID
 
-	// Set temporal status. This needs to be updated in a follow-up call.
-	newPipeline.Status = model.PipelineCreating
-	newPipelineVersion.Status = model.PipelineVersionCreating
+	newPipeline.Status = status
+	newPipelineVersion.Status = versionStatus
 
 	// Create queries for the KFP DB
 	q := s.dbDialect.QuoteIdentifier
@@ -1245,8 +1261,7 @@ func (s *PipelineStore) getAnyPipelineVersionID(db sqlQuerier, pipelineID string
 		From(q("pipeline_versions")).
 		Where(sq.And{
 			sq.Eq{q("PipelineId"): pipelineID},
-			// A new pipeline becomes READY immediately before its first version.
-			sq.Eq{q("Status"): []model.PipelineVersionStatus{model.PipelineVersionCreating, model.PipelineVersionReady}},
+			sq.Eq{q("Status"): model.PipelineVersionReady},
 		}).
 		Limit(1).
 		ToSql()

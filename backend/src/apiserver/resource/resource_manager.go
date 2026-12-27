@@ -671,7 +671,15 @@ func (r *ResourceManager) CreatePipelineAndPipelineVersion(p *model.Pipeline, pv
 	pv.Parameters = model.LargeText(paramsJSON)
 	pv.PipelineSpec = model.LargeText(string(tmpl.Bytes()))
 
-	// Create records in KFP DB (both pipelines and pipeline_versions tables)
+	if creator, ok := r.pipelineStore.(storage.PipelineWithVersionReadyCreator); ok {
+		parent, version, err := creator.CreatePipelineAndPipelineVersionReady(p, pv)
+		if err != nil {
+			return nil, nil, util.Wrap(err, "Failed to create a pipeline and a pipeline version")
+		}
+		return parent, version, nil
+	}
+
+	// Other stores manage the two status changes separately.
 	newPipeline, newVersion, err := r.pipelineStore.CreatePipelineAndPipelineVersion(p, pv)
 	if err != nil {
 		return nil, nil, util.Wrap(err, "Failed to create a pipeline and a pipeline version")
