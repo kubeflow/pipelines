@@ -308,7 +308,14 @@ class ClassificationMetrics(Artifact):
         Args:
           categories: List of strings specifying the categories.
         """
-
+        duplicates = sorted(
+            {category for category in categories if categories.count(category) > 1}
+        )
+        if duplicates:
+            raise ValueError(
+                f'Duplicate categories: {", ".join(duplicates)}. '
+                'Confusion matrix categories must be unique.'
+            )
         self._categories = []
         annotation_specs = []
         for category in categories:
