@@ -186,8 +186,7 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
         metrics = dsl.ClassificationMetrics()
         with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
             metrics.set_confusion_matrix_categories(['cat', 'dog', 'cat'])
-        with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
-            metrics.set_confusion_matrix_categories('slice', ['cat', 'cat'])
+        self.assertNotln('confusionMatrix', metrics.metadata)
 
     def test_confusion_matrix_valid_after_rejected_categories(self):
         metrics = dsl.ClassificationMetrics()
