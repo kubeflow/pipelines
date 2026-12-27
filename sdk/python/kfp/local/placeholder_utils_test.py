@@ -457,6 +457,37 @@ class TestWorkspacePlaceholderResolution(unittest.TestCase):
             tempfile.gettempdir(), 'kfp-workspace-'
         )
 
+    def test_loop_field_preserves_runtime_workspace_path(self):
+        channel = 'pipelinechannel--records-loop-item-subvar-v'
+        reference = "{{$.inputs.parameters['pipelinechannel--records-loop-item-subvar-v']}}"
+        path = '{{$.workspace_path}}/file'
+        for channel_first in (True, False):
+            with self.subTest(channel_first=channel_first):
+                inputs = {'values': [reference], 'label': 'x-' + reference}
+                if channel_first:
+                    inputs = {channel: path, **inputs}
+                else:
+                    inputs[channel] = path
+                inputs['authored'] = path
+
+                command = placeholder_utils.replace_placeholders(
+                    full_command=['{{$}}'],
+                    executor_input_dict={
+                        'inputs': {'parameterValues': inputs},
+                        'outputs': {'outputFile': '/tmp/output'},
+                    },
+                    pipeline_resource_name='pipeline',
+                    task_resource_name='task',
+                    pipeline_root='/tmp/root',
+                    unique_pipeline_id='123',
+                )
+                values = json.loads(command[0])['inputs']['parameterValues']
+                self.assertEqual(values['values'], [path])
+                self.assertEqual(values['label'], 'x-' + path)
+                self.assertTrue(
+                    values['authored'].startswith(self._workspace_prefix)
+                )
+
     def test_workspace_path_placeholder_resolution(self):
         """Test that workspace path placeholder is correctly resolved."""
         executor_input_dict = {

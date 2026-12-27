@@ -117,12 +117,17 @@ def resolve_self_references_in_executor_input(
     parameters = executor_input_dict.get('inputs', {}).get(
         'parameterValues', {}
     )
+    channels = {
+        name for name in parameters if name.startswith('pipelinechannel--')
+    }
     channel_references = {
-        str(placeholders.InputValuePlaceholder(name))
-        for name in parameters
-        if name.startswith('pipelinechannel--')
+        str(placeholders.InputValuePlaceholder(name)) for name in channels
     }
     for name, value in parameters.items():
+        # Injected channels hold runtime data. Expanding them here would
+        # change what later references read depending on parameter order.
+        if name in channels:
+            continue
         if isinstance(value, str):
             parameters[name] = resolve_individual_placeholder(
                 value,
