@@ -19,6 +19,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -33,6 +34,10 @@ import (
 )
 
 func pipelineIOError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return util.NewPublicStatusError(codes.Canceled, "Pipeline file read canceled")
+	}
+
 	// Raw I/O errors may contain signed URLs or local paths. Log only the
 	// underlying error type and well-known causes.
 	cause := err

@@ -58,6 +58,24 @@ func (r *pipelineDownloadResponse) Close() error {
 	return nil
 }
 
+func createPipelineFromTestURL(ctx context.Context, server *PipelineServer, route string) error {
+	version := &apiv2.PipelineVersion{
+		PipelineId: DefaultFakeUUID, Name: "v1",
+		PackageUrl: &apiv2.Url{PipelineUrl: "https://source.example.test/spec.zip?test=source-marker"},
+	}
+	var err error
+	if route == "version" {
+		_, err = server.CreatePipelineVersion(ctx, &apiv2.CreatePipelineVersionRequest{
+			PipelineId: version.PipelineId, PipelineVersion: version,
+		})
+	} else {
+		_, err = server.CreatePipelineAndVersion(ctx, &apiv2.CreatePipelineAndVersionRequest{
+			Pipeline: &apiv2.Pipeline{Name: "pipeline"}, PipelineVersion: version,
+		})
+	}
+	return err
+}
+
 func TestPipelineDownloadErrors(t *testing.T) {
 	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
 	viper.Set(common.MultiUserMode, false)
@@ -77,6 +95,7 @@ func TestPipelineDownloadErrors(t *testing.T) {
 		{"source timed out", 504, nil, codes.DeadlineExceeded},
 		{"interrupted body", 200, io.ErrUnexpectedEOF, codes.Internal},
 		{"body timed out", 200, context.DeadlineExceeded, codes.DeadlineExceeded},
+		{"body canceled", 200, context.Canceled, codes.Canceled},
 		{"invalid package", 200, nil, codes.InvalidArgument},
 	} {
 		for _, route := range []string{"pipeline and version", "version"} {
@@ -86,20 +105,7 @@ func TestPipelineDownloadErrors(t *testing.T) {
 					upstream.Reader = iotest.ErrReader(tc.readErr)
 				}
 				server := createPipelineServer(manager, &http.Client{Transport: upstream})
-				version := &apiv2.PipelineVersion{
-					PipelineId: DefaultFakeUUID, Name: "v1",
-					PackageUrl: &apiv2.Url{PipelineUrl: "https://source.example.test/spec.zip?test=source-marker"},
-				}
-				var err error
-				if route == "version" {
-					_, err = server.CreatePipelineVersion(t.Context(), &apiv2.CreatePipelineVersionRequest{
-						PipelineId: version.PipelineId, PipelineVersion: version,
-					})
-				} else {
-					_, err = server.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
-						Pipeline: &apiv2.Pipeline{Name: "pipeline"}, PipelineVersion: version,
-					})
-				}
+				err := createPipelineFromTestURL(t.Context(), server, route)
 				require.Error(t, err)
 				st := status.Convert(util.ToGRPCError(err))
 				require.Equal(t, tc.want, st.Code())
@@ -209,4 +215,37 @@ func TestPipelineDownloadDialTimeout(t *testing.T) {
 	require.Equal(t, codes.DeadlineExceeded, st.Code())
 	require.NotContains(t, st.Proto().String(), "private")
 	require.NotContains(t, st.Proto().String(), "192.0.2.1")
+}
+
+type cancelingPipelineDownload struct {
+	cancel context.CancelFunc
+}
+
+func (d cancelingPipelineDownload) RoundTrip(req *http.Request) (*http.Response, error) {
+	d.cancel()
+	if req.Context().Err() == nil {
+		return nil, errors.New("download continued after the caller canceled")
+	}
+	return nil, req.Context().Err()
+}
+
+func TestPipelineDownloadCancellation(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+
+	for _, route := range []string{"pipeline and version", "version"} {
+		t.Run(route, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			server := createPipelineServer(manager, &http.Client{Transport: cancelingPipelineDownload{cancel}})
+			err := createPipelineFromTestURL(ctx, server, route)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			st := status.Convert(util.ToGRPCError(err))
+			require.Equal(t, codes.Canceled, st.Code())
+			require.NotContains(t, st.Proto().String(), "source-marker")
+		})
+	}
 }

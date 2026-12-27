@@ -188,7 +188,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 		return nil, nil, util.NewInvalidInputError("invalid pipeline spec URL: %v", pipelineURLStr)
 	}
 
-	pipelineFile, err := s.downloadPipelineFile(pipelineURL, pipelineFileName)
+	pipelineFile, err := s.downloadPipelineFile(ctx, pipelineURL, pipelineFileName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,11 +205,15 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 // Both create routes fetch a user-supplied package. A failure to retrieve
 // the bytes is distinct from a complete but invalid package.
-func (s *BasePipelineServer) downloadPipelineFile(source *url.URL, filename string) ([]byte, error) {
+func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL, filename string) ([]byte, error) {
 	if err := validation.ValidatePipelineURL(source.String()); err != nil {
 		return nil, pipelineDownloadError(err)
 	}
-	resp, err := s.httpClient.Get(source.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.String(), nil)
+	if err != nil {
+		return nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
+	}
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, pipelineDownloadError(err)
 	}
@@ -627,7 +631,7 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 	}
 
 	pipelineFileName := path.Base(pipelineUrl.String())
-	pipelineFile, err := s.downloadPipelineFile(pipelineUrl, pipelineFileName)
+	pipelineFile, err := s.downloadPipelineFile(ctx, pipelineUrl, pipelineFileName)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a pipeline version due error reading the pipeline spec")
 	}
