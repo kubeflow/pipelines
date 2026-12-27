@@ -387,23 +387,26 @@ func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, resou
 	return nil
 }
 
-// Keep authentication and authorization infrastructure details in the server logs.
-// Distinguish a missing identity from a malformed package. Preserve the existing
-// response for authenticated callers who lack upload permission.
+// Only an explicit denial means the caller lacks permission. Keep details of
+// failed access reviews in the server logs.
 func pipelineUploadAuthorizationError(err error, namespace string, shared bool) (int, error) {
 	if util.IsUserErrorCodeMatch(err, codes.Unauthenticated) {
 		return http.StatusUnauthorized, errors.New("Pipeline upload authentication failed. Authenticate the client and retry; ask your administrator to verify the authentication configuration if the problem persists")
 	}
 	if !util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
-		return http.StatusBadRequest, errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
+		status := http.StatusInternalServerError
+		if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		return status, errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
 	}
 	if namespace == "" {
-		return http.StatusBadRequest, errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
+		return http.StatusForbidden, errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
 	}
 	if shared {
-		return http.StatusBadRequest, fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
+		return http.StatusForbidden, fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
 	}
-	return http.StatusBadRequest, fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
+	return http.StatusForbidden, fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
 }
 
 // writePipelineReadError exposes only known size-limit details, never arbitrary

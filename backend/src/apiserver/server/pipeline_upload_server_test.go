@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -104,7 +105,7 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 					response := httptest.NewRecorder()
 					handler(response, request)
 					if tc.multiUser && !tc.allowed {
-						assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+						assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 						// Denials must not trigger a 100 Continue or parse the form.
 						assert.Nil(t, request.MultipartForm)
 						assert.Equal(t, buffer.Len(), body.Len())
@@ -176,7 +177,7 @@ type uploadTestRoute struct {
 	handler http.HandlerFunc
 }
 
-func multiUserUploadRoutes(t *testing.T, review *recordingSubjectAccessReviewClient) []uploadTestRoute {
+func multiUserUploadRoutes(t *testing.T, review client.SubjectAccessReviewInterface) []uploadTestRoute {
 	t.Helper()
 	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader, common.PodNamespace} {
 		previous := viper.Get(key)
@@ -195,6 +196,37 @@ func multiUserUploadRoutes(t *testing.T, review *recordingSubjectAccessReviewCli
 	return []uploadTestRoute{
 		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
 		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
+	}
+}
+
+func TestPipelineUploadAuthorizationOutage(t *testing.T) {
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, tc := range []struct {
+		name   string
+		review client.SubjectAccessReviewInterface
+		status int
+	}{
+		{"timeout", logReviewTimeout{}, http.StatusServiceUnavailable},
+		{"transport", client.NewFakeSubjectAccessReviewClientError(), http.StatusInternalServerError},
+		{"evaluation", &taskAccessReview{evaluationError: true}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, route := range multiUserUploadRoutes(t, tc.review) {
+				t.Run(route.path, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(buffer.Bytes()))
+					req.Header.Set("Content-Type", writer.FormDataContentType())
+					req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+					w := httptest.NewRecorder()
+					route.handler(w, req)
+					assert.Equal(t, tc.status, w.Code)
+					assert.Contains(t, w.Body.String(), "Retry later")
+					assert.NotContains(t, w.Body.String(), "tenant@example.com")
+					assert.NotContains(t, w.Body.String(), "SubjectAccessReview")
+					assert.Nil(t, req.MultipartForm)
+				})
+			}
+		})
 	}
 }
 
@@ -225,7 +257,7 @@ func TestRejectedUploadHTTPBody(t *testing.T) {
 				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 				w := httptest.NewRecorder()
 				route.handler(w, req)
-				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Equal(t, http.StatusForbidden, w.Code)
 				require.Contains(t, w.Body.String(), "permission to create")
 				require.Nil(t, req.MultipartForm)
 				require.Equal(t, tc.remaining, body.Len())
@@ -1199,9 +1231,9 @@ func TestPipelineUploadAuthorizationErrorDoesNotExposeInfrastructureDetails(t *t
 		want   string
 	}{
 		{"unauthenticated", util.NewUnauthenticatedError(fmt.Errorf("private authentication detail"), "private identity"), http.StatusUnauthorized, "Authenticate the client"},
-		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusBadRequest, "Retry later"},
-		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusBadRequest, "Retry later"},
-		{"unknown", fmt.Errorf("private unexpected error"), http.StatusBadRequest, "Retry later"},
+		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusServiceUnavailable, "Retry later"},
+		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusInternalServerError, "Retry later"},
+		{"unknown", fmt.Errorf("private unexpected error"), http.StatusInternalServerError, "Retry later"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, err := pipelineUploadAuthorizationError(util.Wrap(tc.err, "Authorization Failure"), "tenant-ns", false)
