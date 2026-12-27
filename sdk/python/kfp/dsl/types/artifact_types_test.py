@@ -182,5 +182,24 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
         self.assertEqual(actual, expected)
 
 
+    def test_confusion_matrix_duplicate_categories_raises(self):
+    metrics = dsl.ClassificationMetrics()
+    with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
+        metrics.set_confusion_matrix_categories(['cat', 'dog', 'cat'])
+    with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
+        metrics.set_confusion_matrix_categories('slice', ['cat', 'cat'])
+
+    def test_confusion_matrix_valid_after_rejected_categories(self):
+        metrics = dsl.ClassificationMetrics()
+        with self.assertRaises(ValueError):
+            metrics.set_confusion_matrix_categories(['cat', 'cat'])
+            metrics.set_confusion_matrix_categories(['cat', 'dog'])
+            metrics.log_confusion_matrix_row('dog', [1, 2])
+            self.assertEqual(
+                metrics.metadata['confusionMatrix']['rows'],
+                [{'row': [0, 0]}, {'row': [1, 2]}],
+            )
+
+
 if __name__ == '__main__':
     unittest.main()
