@@ -294,6 +294,9 @@ class PipelineTaskTest(parameterized.TestCase):
         # bool is a subclass of int; guard against it being accepted.
         {'limit': True},
         {'limit': False},
+        {'limit': None},
+        {'limit': ['1']},
+        {'limit': {'count': 1}},
     )
     def test_set_accelerator_limit_invalid(self, limit):
         task = pipeline_task.PipelineTask(
@@ -306,6 +309,27 @@ class PipelineTaskTest(parameterized.TestCase):
             ValueError, 'limit must be a non-negative integer.'
         ):
             task.set_accelerator_limit(limit)
+
+    @parameterized.parameters(
+        {'limit': None},
+        {'limit': ['1']},
+        {'limit': {'count': 1}},
+    )
+    def test_set_accelerator_limit_invalid_keeps_previous_limit(self, limit):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+        task.set_accelerator_limit(4)
+
+        with self.assertRaisesRegex(
+            ValueError, 'limit must be a non-negative integer.'
+        ):
+            task.set_accelerator_limit(limit)
+
+        self.assertEqual('4', task.container_spec.resources.accelerator_count)
 
     @parameterized.parameters(
         {

@@ -796,7 +796,7 @@ class PipelineTask:
                 if limit < 0:
                     raise ValueError('limit must be a non-negative integer.')
                 limit = str(limit)
-            if isinstance(limit, str) and re.match(r'^\d+$', limit) is None:
+            if not isinstance(limit, str) or re.match(r'^\d+$', limit) is None:
                 raise ValueError('limit must be a non-negative integer.')
 
         if self.container_spec.resources is not None:
