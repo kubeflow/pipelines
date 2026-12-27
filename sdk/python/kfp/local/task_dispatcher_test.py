@@ -24,6 +24,7 @@ import io
 import os
 import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from absl.testing import parameterized
@@ -708,6 +709,30 @@ class TestLocalCaching(testing_utilities.LocalRunnerEnvironmentTestCase):
         # Second run should be a cache hit — counter file unchanged.
         with open(counter_file) as f:
             self.assertEqual(len(f.read()), 1)
+
+    def test_malformed_cache_entry_is_replaced(self) -> None:
+        cache_root = Path(self.temp_dir.name) / 'cache'
+        local.init(
+            runner=local.SubprocessRunner(use_venv=False),
+            pipeline_root=self.temp_dir.name,
+            cache_root=str(cache_root),
+            enable_caching=True,
+        )
+
+        @dsl.component
+        def produce_value() -> str:
+            return 'hello'
+
+        @dsl.pipeline
+        def cached_pipeline() -> str:
+            return produce_value().output
+
+        cached_pipeline()
+        (entry,) = cache_root.glob('*.json')
+        original = entry.read_text()
+        entry.write_text('[]')
+        self.assertEqual(cached_pipeline().output, 'hello')
+        self.assertEqual(entry.read_text(), original)
 
     def test_per_task_disable_bypasses_cache(self):
         """A task with set_caching_options(False) always executes, even when
