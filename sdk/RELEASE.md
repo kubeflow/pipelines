@@ -151,6 +151,10 @@
   1980-02-01 UTC and belong to the user that runs the component. The cache key of these
   components changes once with this release.
 
+* Loading a compiled pipeline that shares its name with a task now keeps
+  the pipeline's steps, inputs and outputs. Previously, reusing it in another
+  pipeline could silently run only the matching task or reject valid inputs.
+
 * Local execution passes whole numbers inside `List` and `Dict` parameters
   and outputs as ints, as the remote backend does, instead of floats.
 
