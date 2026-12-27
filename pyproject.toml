@@ -77,7 +77,7 @@ test = [
   "pytest-cov>=7.1.0",
   "pytest-mock",
   "pytest-randomly>=5.1.0",
-  "pytest-xdist>=3.8.0",
+  "pytest-xdist>=3.9.0",
   "setuptools",
   "wheel",
 ]
