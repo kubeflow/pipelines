@@ -343,14 +343,27 @@ func (l *LauncherV2) persistExecutorPod(ctx context.Context) error {
 	// forever if the API server is unresponsive.
 	persistCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	registration := &apiV2.PipelineTask{
+		TaskId: task.GetTaskId(),
+		RunId:  task.GetRunId(),
+		Pods:   task.GetPods(),
+	}
+	// After an automatic retry the row still holds the failed attempt's state and message.
+	// Register this attempt as RUNNING with its pod, or its SUCCEEDED update would look like
+	// the failed attempt changing its result and be rejected.
+	if task.GetState() == apiV2.PipelineTask_FAILED {
+		task.State = apiV2.PipelineTask_RUNNING
+		task.EndTime = nil
+		if task.StatusMetadata != nil {
+			task.StatusMetadata.Message = ""
+		}
+		registration.State = apiV2.PipelineTask_RUNNING
+		registration.StatusMetadata = task.GetStatusMetadata()
+	}
 	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
 		TaskId: task.GetTaskId(),
 		RunId:  task.GetRunId(),
-		Task: &apiV2.PipelineTask{
-			TaskId: task.GetTaskId(),
-			RunId:  task.GetRunId(),
-			Pods:   task.GetPods(),
-		},
+		Task:   registration,
 	})
 	if err != nil {
 		return fmt.Errorf("record executor pod %q on task %s: %w", l.options.PodName, task.GetTaskId(), err)

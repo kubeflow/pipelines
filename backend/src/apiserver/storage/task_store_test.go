@@ -3235,3 +3235,91 @@ func TestUpdateTaskIfAttempt_GuardVerifiesRetriedAttemptWithoutPods(t *testing.T
 	})
 	require.Error(t, err)
 }
+
+// A driver pod retried by Argo (for example after an eviction) registers a new driver on a
+// driver-only row. The new driver takes over the row, and a late write from the old driver is
+// then rejected.
+func TestUpdateTaskWithRetryFence_RetriedDriverPodTakesOverDriverOnlyRow(t *testing.T) {
+	db, taskStore, _ := initializeTaskStore()
+	defer db.Close()
+
+	driver1 := createTaskPod("task-driver-1", "driver-uid-1", apiv2.PipelineTask_DRIVER)
+	driver2 := createTaskPod("task-driver-2", "driver-uid-2", apiv2.PipelineTask_DRIVER)
+	task, err := taskStore.CreateTask(&model.Task{
+		Namespace:   "ns1",
+		RunUUID:     "run-1",
+		Name:        "driver-retry",
+		Fingerprint: "fp-driver-retry",
+		State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Pods:        createTaskPodsAsJSONSlice(driver1),
+	})
+	require.NoError(t, err)
+
+	updated, err := taskStore.UpdateTaskWithRetryFence(&model.Task{
+		UUID:  task.UUID,
+		State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Pods:  createTaskPodsAsJSONSlice(driver1, driver2),
+	}, -1)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), updated.State)
+
+	_, err = taskStore.UpdateTaskWithRetryFence(&model.Task{
+		UUID:  task.UUID,
+		State: model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Pods:  createTaskPodsAsJSONSlice(driver1),
+	}, -1)
+	require.Error(t, err)
+	userErr, ok := err.(*util.UserError)
+	require.True(t, ok)
+	assert.Equal(t, codes.Aborted, userErr.ExternalStatusCode())
+}
+
+// The launcher of an automatic retry first registers its executor pod, then reports the result.
+// Registered as RUNNING, the new attempt can complete. Registered with its pod only, the row
+// stays FAILED and the later SUCCEEDED looks like the failed attempt changing its result.
+func TestUpdateTaskWithRetryFence_AutomaticRetryRegistrationThenCompletion(t *testing.T) {
+	driverPod := createTaskPod("task-driver", "driver-uid-1", apiv2.PipelineTask_DRIVER)
+	exec1Pod := createTaskPod("task-exec-1", "exec-uid-1", apiv2.PipelineTask_EXECUTOR)
+	exec2Pod := createTaskPod("task-exec-2", "exec-uid-2", apiv2.PipelineTask_EXECUTOR)
+
+	for _, tc := range []struct {
+		name              string
+		registrationState apiv2.PipelineTask_TaskState
+		wantCompletionErr bool
+	}{
+		{"registered as RUNNING", apiv2.PipelineTask_RUNNING, false},
+		{"registered with pods only", apiv2.PipelineTask_RUNTIME_STATE_UNSPECIFIED, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, taskStore, _ := initializeTaskStore()
+			defer db.Close()
+			task, err := taskStore.CreateTask(&model.Task{
+				Namespace:   "ns1",
+				RunUUID:     "run-1",
+				Name:        "retry-task",
+				Fingerprint: "fp-retry-registration",
+				State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+				Pods:        createTaskPodsAsJSONSlice(driverPod, exec1Pod),
+			})
+			require.NoError(t, err)
+
+			pods := createTaskPodsAsJSONSlice(driverPod, exec1Pod, exec2Pod)
+			_, err = taskStore.UpdateTaskWithRetryFence(&model.Task{
+				UUID: task.UUID, State: model.TaskStatus(tc.registrationState), Pods: pods,
+			}, -1)
+			require.NoError(t, err)
+
+			_, err = taskStore.UpdateTaskWithRetryFence(&model.Task{
+				UUID: task.UUID, State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), Pods: pods, FinishedInSec: 10,
+			}, -1)
+			if tc.wantCompletionErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			got, err := taskStore.GetTask(task.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), got.State)
+		})
+	}
+}

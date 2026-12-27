@@ -1491,38 +1491,54 @@ func podsMatch(p1, p2 podRecord) bool {
 	return false
 }
 
+// compareExecutorAttempts tells whether an update comes from the active attempt, an older one or
+// a newer one. Executor pods identify the attempt. A task that has no executor pod on either side
+// is identified by its driver pods instead, so a retried driver pod (for example after an
+// eviction) can take over a driver-only row while a late callback from the old driver is
+// still rejected.
 func compareExecutorAttempts(oldPods, newPods model.JSONSlice) executorAttemptRelation {
-	oldExecutors := filterExecutorPods(extractPodRecords(oldPods))
-	newExecutors := filterExecutorPods(extractPodRecords(newPods))
+	oldRecords := extractPodRecords(oldPods)
+	newRecords := extractPodRecords(newPods)
+	oldExecutors := filterExecutorPods(oldRecords)
+	newExecutors := filterExecutorPods(newRecords)
 
 	if len(newExecutors) == 0 {
+		if len(oldExecutors) == 0 {
+			return compareLatestPod(filterDriverPods(oldRecords), filterDriverPods(newRecords))
+		}
 		return attemptSame
 	}
 	if len(oldExecutors) == 0 {
 		return attemptNewer
 	}
+	return compareLatestPod(oldExecutors, newExecutors)
+}
 
-	latestOld := oldExecutors[len(oldExecutors)-1]
-	latestNew := newExecutors[len(newExecutors)-1]
-
-	if podsMatch(latestNew, latestOld) {
+// compareLatestPod compares the latest incoming pod with the recorded pods of one kind.
+func compareLatestPod(oldPods, newPods []podRecord) executorAttemptRelation {
+	if len(newPods) == 0 || len(oldPods) == 0 {
 		return attemptSame
 	}
-
-	// Check if latestNew matches any earlier attempt in oldExecutors
-	for i := 0; i < len(oldExecutors)-1; i++ {
-		if podsMatch(latestNew, oldExecutors[i]) {
-			return attemptOlder
-		}
+	latestNew := newPods[len(newPods)-1]
+	if podsMatch(latestNew, oldPods[len(oldPods)-1]) {
+		return attemptSame
 	}
-
-	for _, oldPod := range oldExecutors {
+	for _, oldPod := range oldPods {
 		if podsMatch(latestNew, oldPod) {
 			return attemptOlder
 		}
 	}
-
 	return attemptNewer
+}
+
+func filterDriverPods(records []podRecord) []podRecord {
+	var drivers []podRecord
+	for _, r := range records {
+		if !r.isExecutor {
+			drivers = append(drivers, r)
+		}
+	}
+	return drivers
 }
 
 func isTerminalTaskState(state model.TaskStatus) bool {

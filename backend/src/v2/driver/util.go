@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -464,6 +465,43 @@ func updateTaskAttemptLocalFieldsAfterCreate(
 		return nil, fmt.Errorf("failed to update attempt-local task fields after create: %w", err)
 	}
 	return updatedTask, nil
+}
+
+// driverRegistrationAttempts and driverRegistrationBackoff bound the retries of a driver attempt
+// registration.
+var (
+	driverRegistrationAttempts = 3
+	driverRegistrationBackoff  = 200 * time.Millisecond
+)
+
+// registerDriverAttempt records the driver attempt as RUNNING with its pods. Retry fencing rejects
+// a terminal update that does not follow a registration, so a transient failure is retried a few
+// times before the error is returned.
+func registerDriverAttempt(
+	ctx context.Context,
+	kfpAPI kfpapi.API,
+	task *apiV2.PipelineTask,
+	pods []*apiV2.PipelineTask_TaskPod,
+) (*apiV2.PipelineTask, error) {
+	var lastErr error
+	for attempt := 0; attempt < driverRegistrationAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("failed to register driver attempt for task %s: %w", task.GetName(), ctx.Err())
+			case <-time.After(time.Duration(attempt) * driverRegistrationBackoff):
+			}
+		}
+		registered, err := updateTaskAttemptLocalFieldsAfterCreate(ctx, kfpAPI, task, &apiV2.PipelineTask{
+			Pods:  pods,
+			State: apiV2.PipelineTask_RUNNING,
+		})
+		if err == nil {
+			return registered, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("failed to register driver attempt for task %s: %w", task.GetName(), lastErr)
 }
 
 // handleInputTaskArtifactsCreation creates a new ArtifactTask for each input artifact.

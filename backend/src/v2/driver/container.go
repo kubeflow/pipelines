@@ -17,6 +17,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -162,28 +163,41 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 			// existing RUNNING row unchanged and must be finalized to FAILED.
 			if taskIDToUpdate != "" {
 				// Establish current driver-attempt identity before terminal callbacks:
-				// If the task was reset for retry, register the driver pod in RUNNING state first.
-				if len(taskToCreate.GetPods()) == 0 {
-					runningAttempt := &apiV2.PipelineTask{
-						Pods:  driverPods,
-						State: apiV2.PipelineTask_RUNNING,
-					}
-					if regTask, regErr := updateTaskAttemptLocalFieldsAfterCreate(ctx, clientManager.KFPAPIClient(), taskToCreate, runningAttempt); regErr == nil {
+				// If the task was reset for retry, or an earlier driver pod left it, register this
+				// driver pod in RUNNING state first.
+				// Decide from the stored row, which may differ from the in-memory copy.
+				if stored, getErr := clientManager.KFPAPIClient().GetTask(ctx, &apiV2.GetTaskRequest{
+					TaskId: taskIDToUpdate,
+					RunId:  taskToCreate.GetRunId(),
+				}); getErr == nil && stored != nil {
+					taskToCreate.Pods = stored.GetPods()
+				}
+				attemptPods, register := driverAttemptPods(taskToCreate, driverPods)
+				registered := true
+				if register {
+					if regTask, regErr := registerDriverAttempt(ctx, clientManager.KFPAPIClient(), taskToCreate, attemptPods); regErr == nil {
 						taskToCreate = regTask
 					} else {
-						log.Warningf("Failed to establish driver attempt before failure for task %s: %v", taskToCreate.Name, regErr)
+						// Fencing would reject the terminal update; return the registration error with
+						// the driver error instead of writing a FAILED state the store refuses.
+						registered = false
+						log.Errorf("Failed to establish driver attempt before failure for task %s: %v", taskToCreate.Name, regErr)
+						driverErr = errors.Join(driverErr, regErr)
 					}
 				}
-				updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
-					ctx,
-					clientManager.KFPAPIClient(),
-					taskToCreate,
-					failedAttemptFields,
-				)
-				if updateErr != nil {
-					log.Errorf("Failed to update task %s: %v", taskToCreate.Name, updateErr)
-				} else {
-					taskToCreate = updatedTask
+				failedAttemptFields.Pods = attemptPods
+				if registered {
+					updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
+						ctx,
+						clientManager.KFPAPIClient(),
+						taskToCreate,
+						failedAttemptFields,
+					)
+					if updateErr != nil {
+						log.Errorf("Failed to update task %s: %v", taskToCreate.Name, updateErr)
+					} else {
+						taskToCreate = updatedTask
+					}
 				}
 			}
 		}
@@ -407,21 +421,19 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 			if createErr != nil {
 				return execution, fmt.Errorf("failed to update task: %w", createErr)
 			}
-			// On retry, CreateTask returns the reset RUNNING task with empty pods.
-			// Establish the current driver-attempt identity before terminal updates.
-			if len(createdTask.GetPods()) == 0 {
-				runningAttempt := &apiV2.PipelineTask{
-					Pods:  driverPods,
-					State: apiV2.PipelineTask_RUNNING,
-				}
-				regTask, regErr := updateTaskAttemptLocalFieldsAfterCreate(ctx, clientManager.KFPAPIClient(), createdTask, runningAttempt)
+			// On retry, CreateTask returns the reset RUNNING task with empty pods, or a row an
+			// earlier driver pod left. Establish the current driver-attempt identity before
+			// terminal updates.
+			attemptPods, register := driverAttemptPods(createdTask, driverPods)
+			if register {
+				regTask, regErr := registerDriverAttempt(ctx, clientManager.KFPAPIClient(), createdTask, attemptPods)
 				if regErr != nil {
 					return execution, fmt.Errorf("failed to register driver pod before cached completion: %w", regErr)
 				}
 				createdTask = regTask
 			}
 			taskToCreate = createdTask
-			taskToCreate.Pods = driverPods
+			taskToCreate.Pods = attemptPods
 			taskToCreate.State = apiV2.PipelineTask_CACHED
 			taskToCreate.CachedTaskId = util.StringPointer(cachedTask.GetTaskId())
 			taskToCreate.Outputs = cachedOutputs
@@ -515,15 +527,13 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 	if driverErr != nil {
 		return execution, driverErr
 	}
-	// On retry, CreateTask returns the reset RUNNING task with empty pods.
-	// Establish the current driver-attempt identity in RUNNING state first so that
-	// terminal updates (e.g. SKIPPED when condition not met) are accepted by retry fencing.
-	if len(createdTask.GetPods()) == 0 {
-		runningAttempt := &apiV2.PipelineTask{
-			Pods:  driverPods,
-			State: apiV2.PipelineTask_RUNNING,
-		}
-		regTask, regErr := updateTaskAttemptLocalFieldsAfterCreate(ctx, clientManager.KFPAPIClient(), createdTask, runningAttempt)
+	// On retry, CreateTask returns the reset RUNNING task with empty pods, or a row an earlier
+	// driver pod left. Establish the current driver-attempt identity in RUNNING state first so
+	// that terminal updates (e.g. SKIPPED when condition not met) are accepted by retry fencing.
+	attemptPods, register := driverAttemptPods(createdTask, driverPods)
+	attemptLocalFields.Pods = attemptPods
+	if register {
+		regTask, regErr := registerDriverAttempt(ctx, clientManager.KFPAPIClient(), createdTask, attemptPods)
 		if regErr != nil {
 			return execution, fmt.Errorf("failed to establish driver attempt before updating task attempt: %w", regErr)
 		}
@@ -909,4 +919,30 @@ func addValueToStructPBList(list *structpb.Value, value *structpb.Value) error {
 	default:
 		return fmt.Errorf("value of type %T cannot be appended to", v)
 	}
+}
+
+// driverAttemptPods returns the pods this driver attempt carries, and whether the attempt still
+// has to be registered. A reset retry row has no pods. A row an earlier driver pod left keeps that
+// pod, so a late write from it is still recognized as an older attempt.
+func driverAttemptPods(task *apiV2.PipelineTask, driverPods []*apiV2.PipelineTask_TaskPod) ([]*apiV2.PipelineTask_TaskPod, bool) {
+	existing := task.GetPods()
+	if len(existing) == 0 {
+		return driverPods, true
+	}
+	for _, current := range driverPods {
+		for _, pod := range existing {
+			if sameTaskPod(pod, current) {
+				return existing, false
+			}
+		}
+	}
+	pods := append(append([]*apiV2.PipelineTask_TaskPod{}, existing...), driverPods...)
+	return pods, true
+}
+
+func sameTaskPod(a, b *apiV2.PipelineTask_TaskPod) bool {
+	if a.GetUid() != "" && b.GetUid() != "" {
+		return a.GetUid() == b.GetUid()
+	}
+	return a.GetName() != "" && a.GetName() == b.GetName()
 }
