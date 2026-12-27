@@ -478,6 +478,23 @@ func (s *PipelineStore) lockReadyPipeline(tx *sql.Tx, id string) (bool, error) {
 	return true, nil
 }
 
+// lockPipeline serializes cascade deletion with version creation for any status.
+func (s *PipelineStore) lockPipeline(tx *sql.Tx, id string) error {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().
+		Select(q("UUID")).From(q("pipelines")).
+		Where(sq.Eq{q("UUID"): id}).ToSql()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to build pipeline lock")
+	}
+	var pipelineID string
+	err = tx.QueryRow(s.dbDialect.SelectForUpdate(query), args...).Scan(&pipelineID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return util.NewInternalServerError(err, "Failed to lock pipeline %v", id)
+	}
+	return nil
+}
+
 // DeletePipelineIfEmpty never relies on a version count read outside the transaction.
 func (s *PipelineStore) DeletePipelineIfEmpty(id string) error {
 	tx, err := s.db.Begin()
@@ -563,6 +580,10 @@ func (s *PipelineStore) DeletePipelineAndVersions(pipelineID string) error {
 		return util.NewInternalServerError(err, "Failed to start a transaction to delete pipeline %v and its versions", pipelineID)
 	}
 	defer tx.Rollback()
+
+	if err := s.lockPipeline(tx, pipelineID); err != nil {
+		return err
+	}
 
 	_, err = tx.Exec(versionSQL, versionArgs...)
 	if err != nil {
