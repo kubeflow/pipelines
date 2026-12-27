@@ -781,10 +781,14 @@ class PipelineTask:
 
         Args:
             limit: Maximum number of accelerators allowed. Must be a
-                non-negative integer.
+                non-negative integer, a string of digits, or a pipeline
+                parameter or task output. None is not accepted.
 
         Returns:
             Self return to allow chained setting calls.
+
+        Raises:
+            ValueError: If limit is not one of the accepted values.
         """
         self._ensure_container_spec_exists()
         if isinstance(limit, pipeline_channel.PipelineChannel):
@@ -796,7 +800,10 @@ class PipelineTask:
                 if limit < 0:
                     raise ValueError('limit must be a non-negative integer.')
                 limit = str(limit)
-            if not isinstance(limit, str) or re.match(r'^\d+$', limit) is None:
+            if (
+                not isinstance(limit, str)
+                or re.fullmatch(r'\d+', limit) is None
+            ):
                 raise ValueError('limit must be a non-negative integer.')
 
         if self.container_spec.resources is not None:

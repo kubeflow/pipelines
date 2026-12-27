@@ -297,6 +297,7 @@ class PipelineTaskTest(parameterized.TestCase):
         {'limit': None},
         {'limit': ['1']},
         {'limit': {'count': 1}},
+        {'limit': '2\n'},
     )
     def test_set_accelerator_limit_invalid(self, limit):
         task = pipeline_task.PipelineTask(
