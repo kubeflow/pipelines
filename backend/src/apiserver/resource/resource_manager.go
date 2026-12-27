@@ -1120,6 +1120,18 @@ func (r *ResourceManager) GetRun(runId string) (*model.Run, error) {
 // AuthorizeRunLog charges the authenticated caller before any SQL lookup or
 // access review. Return the persisted namespace only after authorization.
 func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, admit func(string) bool) (string, error) {
+	return r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadLog, admit)
+}
+
+// AuthorizeRunArtifact checks readArtifact against the stored run scope.
+func (r *ResourceManager) AuthorizeRunArtifact(ctx context.Context, runID string) error {
+	_, err := r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadArtifact, nil)
+	return err
+}
+
+// Authenticate before looking up the run so a missing identity always gets
+// the same response. Only log reads use caller admission.
+func (r *ResourceManager) authorizeRunRead(ctx context.Context, runID, verb string, admit func(string) bool) (string, error) {
 	if !common.IsMultiUserMode() {
 		return "", nil
 	}
@@ -1131,21 +1143,21 @@ func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, adm
 	if err := kfpauth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return "", err
 	}
-	if !admit(user) {
+	if admit != nil && !admit(user) {
 		return "", ErrLogCapacity
 	}
 	namespace, workflow, err := r.GetRunLogScope(ctx, runID)
 	if err != nil {
 		return "", err
 	}
-	if r.IsEmptyNamespace(namespace) || workflow == "" {
+	if r.IsEmptyNamespace(namespace) || (verb == common.RbacResourceVerbReadLog && workflow == "") {
 		return "", util.NewInvalidInputError("A run must have a namespace and workflow name in multi-user mode")
 	}
 	err = r.reviewAccess(ctx, user, &authorizationv1.ResourceAttributes{
 		Group:     common.RbacPipelinesGroup,
 		Version:   common.RbacPipelinesVersion,
 		Resource:  common.RbacResourceTypeRuns,
-		Verb:      common.RbacResourceVerbReadLog,
+		Verb:      verb,
 		Namespace: namespace,
 		Name:      workflow,
 	})

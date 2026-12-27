@@ -503,13 +503,73 @@ func TestReadArtifact_AuthorizedOverPlainHTTP(t *testing.T) {
 	})
 
 	rr := httptest.NewRecorder()
+	reviews := &recordingSubjectAccessReviewClient{allowed: true}
+	clientManager.SubjectAccessReviewClientFake = reviews
+	manager = resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{})
 	NewRunArtifactServer(manager).ReadArtifact(rr, req)
 
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Len(t, reviews.requests, 1)
+	require.Equal(t, common.RbacResourceVerbReadArtifact, reviews.requests[0].Verb)
+	require.Equal(t, run.Namespace, reviews.requests[0].Namespace)
+	require.Equal(t, run.K8SName, reviews.requests[0].Name)
 
 	var jsonResponse map[string]string
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &jsonResponse))
 	decodedData, err := base64.StdEncoding.DecodeString(jsonResponse["data"])
 	require.NoError(t, err)
 	require.Equal(t, expectedContent, string(decodedData))
+}
+
+func TestReadArtifactAccessErrors(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, true)
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+
+	for _, tc := range []struct {
+		name   string
+		review client.SubjectAccessReviewInterface
+		want   int
+	}{
+		{"missing identity", nil, http.StatusUnauthorized},
+		{"review timeout", logReviewTimeout{}, http.StatusServiceUnavailable},
+		{"review transport error", client.NewFakeSubjectAccessReviewClientError(), http.StatusInternalServerError},
+		{"review evaluation error", &taskAccessReview{evaluationError: true}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients.SubjectAccessReviewClientFake = tc.review
+			server := NewRunArtifactServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+			request := httptest.NewRequest(http.MethodGet, "/artifact", nil)
+			if tc.review != nil {
+				request.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+			}
+			request = mux.SetURLVars(request, map[string]string{RunKey: run.UUID, NodeKey: "node", ArtifactNameKey: "result"})
+			response := httptest.NewRecorder()
+			server.ReadArtifact(response, request)
+			require.Equal(t, tc.want, response.Code)
+			if tc.want == http.StatusUnauthorized {
+				require.Equal(t, "Bearer", response.Header().Get("WWW-Authenticate"))
+			}
+			var body apiError
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			require.NotEmpty(t, body.ErrorMessage)
+			require.Equal(t, body.ErrorMessage, body.ErrorDetails)
+			require.NotContains(t, body.ErrorMessage, "user@google.com")
+			require.NotContains(t, body.ErrorMessage, "SubjectAccessReview")
+			require.NotContains(t, body.ErrorMessage, run.UUID)
+
+			// Missing identity must give the same response for any run ID.
+			// Authenticated callers still need a scope before a review can run.
+			missing := mux.SetURLVars(request, map[string]string{RunKey: "missing", NodeKey: "node", ArtifactNameKey: "result"})
+			noRun := httptest.NewRecorder()
+			server.ReadArtifact(noRun, missing)
+			if tc.review == nil {
+				require.Equal(t, http.StatusUnauthorized, noRun.Code)
+				require.Equal(t, response.Body.String(), noRun.Body.String())
+			} else {
+				require.Equal(t, http.StatusForbidden, noRun.Code)
+			}
+		})
+	}
 }
