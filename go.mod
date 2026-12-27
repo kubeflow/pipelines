@@ -160,7 +160,7 @@ require (
 	github.com/go-openapi/swag/fileutils v0.30.1 // indirect
 	github.com/go-openapi/swag/loading v0.30.1 // indirect
 	github.com/go-openapi/swag/mangling v0.30.1 // indirect
-	github.com/go-openapi/swag/netutils v0.30.1 // indirect
+	github.com/go-openapi/swag/netutils v0.31.0 // indirect
 	github.com/go-openapi/swag/pools v0.30.1 // indirect
 	github.com/go-openapi/swag/yamlutils v0.30.1 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
