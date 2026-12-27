@@ -22,8 +22,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 
@@ -160,5 +163,29 @@ func TestPipelineUploadLocalReadFailure(t *testing.T) {
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 			require.NotContains(t, response.Body.String(), os.TempDir())
 		})
+	}
+}
+
+func TestPipelineIODiagnostics(t *testing.T) {
+	if os.Getenv("KFP_TEST_PIPELINE_IO_LOG") == "1" {
+		for _, cause := range []error{
+			&url.Error{Op: "Get", URL: "https://source.example.test/?marker=private", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}},
+			&os.PathError{Op: "read", Path: "private-file", Err: syscall.EIO},
+			io.ErrUnexpectedEOF,
+		} {
+			st := status.Convert(util.ToGRPCError(pipelineDownloadError(cause)))
+			require.Equal(t, codes.Internal, st.Code())
+			require.NotContains(t, st.Proto().String(), "private")
+			require.NotContains(t, st.Proto().String(), cause.Error())
+		}
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPipelineIODiagnostics$", "-logtostderr")
+	cmd.Env = append(os.Environ(), "KFP_TEST_PIPELINE_IO_LOG=1")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.NotContains(t, string(output), "private")
+	for _, cause := range []error{syscall.ECONNREFUSED, syscall.EIO, io.ErrUnexpectedEOF} {
+		require.Contains(t, string(output), cause.Error())
 	}
 }

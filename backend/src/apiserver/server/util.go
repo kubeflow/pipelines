@@ -22,14 +22,34 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"strings"
+	"syscall"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"google.golang.org/grpc/codes"
 )
 
 func pipelineIOError(err error) error {
+	// Raw I/O errors may contain signed URLs or local paths. Log only the
+	// underlying error type and well-known causes.
+	cause := err
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		cause = requestErr.Err
+	}
+	var errno syscall.Errno
+	switch {
+	case errors.As(cause, &errno):
+		glog.Errorf("Pipeline file read failed (%T): %v", cause, errno)
+	case errors.Is(cause, io.ErrUnexpectedEOF):
+		glog.Errorf("Pipeline file read failed: %v", io.ErrUnexpectedEOF)
+	default:
+		glog.Errorf("Pipeline file read failed (%T)", cause)
+	}
+
 	var networkErr net.Error
 	if errors.As(err, &networkErr) && networkErr.Timeout() {
 		return util.NewPublicStatusError(codes.DeadlineExceeded, "Reading the pipeline file timed out. Retry later")
