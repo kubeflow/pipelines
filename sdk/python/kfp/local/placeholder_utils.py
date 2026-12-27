@@ -18,13 +18,12 @@ import functools
 import json
 import random
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import AbstractSet, Any, Dict, List, Optional, Union
 
 from google.protobuf import struct_pb2
 
 from kfp import dsl
 from kfp.dsl import constants as dsl_constants
-from kfp.dsl import placeholders
 from kfp.local import config
 from kfp.pipeline_spec import pipeline_spec_pb2
 
@@ -41,6 +40,7 @@ def replace_placeholders(
     task_resource_name: str,
     pipeline_root: str,
     unique_pipeline_id: str,
+    runtime_inputs: AbstractSet[str] = frozenset(),
 ) -> List[str]:
     """Iterates over each element in the command and replaces placeholders.
 
@@ -57,6 +57,7 @@ def replace_placeholders(
         pipeline_root=pipeline_root,
         pipeline_job_id=unique_pipeline_id,
         pipeline_task_id=unique_task_id,
+        runtime_inputs=runtime_inputs,
     )
     provided_inputs = get_provided_inputs(executor_input_dict)
     full_command = [
@@ -98,6 +99,7 @@ def resolve_self_references_in_executor_input(
     pipeline_root: str,
     pipeline_job_id: str,
     pipeline_task_id: str,
+    runtime_inputs: AbstractSet[str] = frozenset(),
 ) -> Dict[str, Any]:
     """Resolve parameter placeholders that point to other parameter
     placeholders in the same ExecutorInput message.
@@ -117,16 +119,33 @@ def resolve_self_references_in_executor_input(
     parameters = executor_input_dict.get('inputs', {}).get(
         'parameterValues', {}
     )
-    channels = {
-        name for name in parameters if name.startswith('pipelinechannel--')
-    }
-    channel_references = {
-        str(placeholders.InputValuePlaceholder(name)) for name in channels
-    }
+
+    # Inputs bound to parent parameters, task outputs or static lists are
+    # already data. Only authored constants and defaults need expansion.
+    def replace_channel(match: re.Match) -> str:
+        name = match[1]
+        if name not in runtime_inputs or name not in parameters:
+            return match[0]
+        value = parameters[name]
+        return value if isinstance(value, str) else json.dumps(value)
+
+    def resolve_collection(value: Any) -> Any:
+        if isinstance(value, list):
+            return [resolve_collection(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                key: resolve_collection(item) for key, item in value.items()
+            }
+        if isinstance(value, str):
+            return re.sub(
+                r"\{\{\$\.inputs\.parameters\['(pipelinechannel--[^']+)'\]\}\}",
+                replace_channel,
+                value,
+            )
+        return value
+
     for name, value in parameters.items():
-        # Injected channels hold runtime data. Expanding them here would
-        # change what later references read depending on parameter order.
-        if name in channels:
+        if name in runtime_inputs:
             continue
         if isinstance(value, str):
             parameters[name] = resolve_individual_placeholder(
@@ -138,15 +157,8 @@ def resolve_self_references_in_executor_input(
                 pipeline_job_id=pipeline_job_id,
                 pipeline_task_id=pipeline_task_id,
             )
-        elif channel_references and isinstance(value, list):
-            # Resolve whole channel items before serializing the executor input.
-            # Substituting quoted text into the JSON would break its escaping.
-            parameters[name] = [
-                resolve_io_placeholders(executor_input_dict, item)
-                if isinstance(item, str) and item in channel_references
-                else item
-                for item in value
-            ]
+        elif runtime_inputs and isinstance(value, (list, dict)):
+            parameters[name] = resolve_collection(value)
     return executor_input_dict
 
 
@@ -351,14 +363,13 @@ def resolve_io_placeholders(
 
     executor_input should not contain any unresolved placeholders.
     """
-    placeholders = re.findall(r'\{\{\$\.(.*?)\}\}', command)
 
-    # e.g., placeholder = "inputs.parameters[''text'']"
-    for placeholder in placeholders:
-        # Authored workspace paths are already expanded, so this one is text in
-        # a runtime list or dict, which the backend passes on unchanged.
+    def replace(match: re.Match) -> str:
+        placeholder = match[1]
+        if placeholder is None:
+            return json.dumps(executor_input)
         if placeholder == 'workspace_path':
-            continue
+            return match[0]
 
         if 'json_escape' in placeholder:
             raise ValueError('JSON escape placeholders are not supported.')
@@ -378,9 +389,10 @@ def resolve_io_placeholders(
             # even if value is None, should json.dumps to null
             # and still resolve placeholder
             value = json.dumps(value)
-        command = command.replace('{{$.' + placeholder + '}}', value)
+        return value
 
-    return command
+    # Never scan the serialized executor input or inserted runtime data.
+    return re.sub(r'\{\{\$(?:\.(.*?))?\}\}', replace, command)
 
 
 def resolve_struct_placeholders(
@@ -473,7 +485,6 @@ def resolve_individual_placeholder(
         r'{{$.outputMetadataUri}}': executor_input_dict['outputs'][
             'outputFile'
         ],
-        r'{{$}}': json.dumps(executor_input_dict),
         dsl.PIPELINE_JOB_NAME_PLACEHOLDER: pipeline_resource_name,
         dsl.PIPELINE_JOB_ID_PLACEHOLDER: pipeline_job_id,
         dsl.PIPELINE_TASK_NAME_PLACEHOLDER: task_resource_name,

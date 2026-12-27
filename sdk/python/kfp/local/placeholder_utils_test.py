@@ -23,7 +23,7 @@ from absl.testing import parameterized
 from google.protobuf import json_format
 
 from kfp.dsl import constants as dsl_constants
-from kfp.local import placeholder_utils
+from kfp.local import config, placeholder_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 executor_input = pipeline_spec_pb2.ExecutorInput()
@@ -457,7 +457,32 @@ class TestWorkspacePlaceholderResolution(unittest.TestCase):
             tempfile.gettempdir(), 'kfp-workspace-'
         )
 
-    def test_loop_field_preserves_runtime_workspace_path(self):
+    def test_declared_channel_prefix_expands_workspace_path(self) -> None:
+        command = placeholder_utils.replace_placeholders(
+            full_command=["{{$.inputs.parameters['pipelinechannel--path']}}"],
+            executor_input_dict={
+                'inputs': {
+                    'parameterValues': {
+                        'pipelinechannel--path': '{{$.workspace_path}}/file',
+                    }
+                },
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        self.assertEqual(
+            command,
+            [
+                os.path.join(
+                    config.LocalExecutionConfig.instance.workspace_root, 'file'
+                )
+            ],
+        )
+
+    def test_loop_field_preserves_runtime_workspace_path(self) -> None:
         channel = 'pipelinechannel--records-loop-item-subvar-v'
         reference = "{{$.inputs.parameters['pipelinechannel--records-loop-item-subvar-v']}}"
         path = '{{$.workspace_path}}/file'
@@ -471,6 +496,7 @@ class TestWorkspacePlaceholderResolution(unittest.TestCase):
                 inputs['authored'] = path
 
                 command = placeholder_utils.replace_placeholders(
+                    runtime_inputs={channel},
                     full_command=['{{$}}'],
                     executor_input_dict={
                         'inputs': {'parameterValues': inputs},

@@ -140,9 +140,10 @@
 * When `dsl.ParallelFor` iterates over a pipeline input or task output
   such as `List[dict]`, recompiling `[record.v]` now uses a placeholder
   for an untyped field. This avoids rejecting list-valued fields as
-  non-scalar static list items. Local runs pass the field as text and
-  preserve quotes in the value. To keep numbers typed, declare the field
-  type, for example `List[Dict[str, int]]`.
+  non-scalar static list items. Local runs and the updated V2 launcher
+  preserve quotes in field text, including in nested lists and dictionaries.
+  To keep numbers typed, declare the field type, for example
+  `List[Dict[str, int]]`.
 
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of

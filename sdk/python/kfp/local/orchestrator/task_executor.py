@@ -165,6 +165,11 @@ def execute_single_task(
                     component_spec=component_spec,
                     executor_spec=executor_spec,
                     arguments=task_arguments,
+                    runtime_inputs={
+                        name
+                        for name, binding in task_spec.inputs.parameters.items()
+                        if not binding.HasField('runtime_value')
+                    },
                     pipeline_root=pipeline_root,
                     runner=runner,
                     raise_on_error=False,

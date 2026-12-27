@@ -15,7 +15,7 @@
 
 import copy
 import logging
-from typing import Any, Dict, Tuple
+from typing import AbstractSet, Any, Dict, Tuple
 
 from kfp import local
 from kfp.local import config
@@ -151,6 +151,7 @@ def run_single_task_implementation(
     raise_on_error: bool,
     block_input_artifact: bool,
     unique_pipeline_id: str,
+    runtime_inputs: AbstractSet[str] = frozenset(),
 ) -> Tuple[Outputs, status.Status]:
 
     task_resource_name = executor_input_utils.get_local_task_resource_name(
@@ -182,6 +183,7 @@ def run_single_task_implementation(
     full_command = placeholder_utils.replace_placeholders(
         full_command=full_command,
         executor_input_dict=executor_input_dict,
+        runtime_inputs=runtime_inputs,
         pipeline_resource_name=pipeline_resource_name,
         task_resource_name=task_resource_name,
         pipeline_root=pipeline_root,

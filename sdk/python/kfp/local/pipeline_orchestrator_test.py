@@ -673,6 +673,44 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         result = my_pipeline(records=[{'v': value} for value in fields])
         self.assertEqual([json.loads(value) for value in result.output], fields)
 
+    def test_loop_record_field_in_nested_and_runtime_lists(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def consume(values: list, raw: list) -> str:
+            import json
+
+            return json.dumps([values, raw])
+
+        @dsl.pipeline
+        def example(records: List[dict], raw: list) -> List[str]:
+            with dsl.ParallelFor(records) as record:
+                task = consume(
+                    values=[
+                        record.v,
+                        f'x-{record.v}',
+                        [record.v],
+                        {'k': record.v},
+                    ],
+                    raw=raw,
+                )
+            return dsl.Collected(task.output)
+
+        raw = [
+            "{{$.inputs.parameters['pipelinechannel--records-loop-item-subvar-v']}}"
+        ]
+        for field in ['plain', 'say "hi"\nC:\\tmp']:
+            with self.subTest(field=field):
+                result = example(records=[{'v': field}], raw=raw)
+                values, received = json.loads(result.output[0])
+                self.assertEqual(received, raw)
+                self.assertEqual(
+                    values, [field, 'x-' + field, [field], {'k': field}]
+                )
+
     def test_parallel_for_uses_iterator_policy_parallelism_limit(self):
         local.init(
             local.SubprocessRunner(use_venv=False),
