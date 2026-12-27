@@ -218,14 +218,14 @@ class TestConditionValidation(unittest.TestCase):
                     self.noop()
 
     def _assert_both_reject(self, value, error, message):
-        for entry_point in ('If', 'Elif'):
+        for entry_point in ('If', 'Elif', 'Condition'):
             with self.subTest(entry_point=entry_point, value=value):
                 with self.assertRaisesRegex(error, message):
 
                     @dsl.pipeline
                     def my_pipeline(flag: bool):
-                        if entry_point == 'If':
-                            with dsl.If(value):
+                        if entry_point != 'Elif':
+                            with getattr(dsl, entry_point)(value):
                                 self.noop()
                         else:
                             with dsl.If(flag == True):

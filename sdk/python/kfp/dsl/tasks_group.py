@@ -216,7 +216,7 @@ class _ConditionBase(TasksGroup):
         self.conditions: List[pipeline_channel.ConditionOperation] = conditions
 
 
-def _validate_condition(condition) -> None:
+def _validate_condition(condition: object) -> None:
     """Raises if condition is not a comparison on a pipeline channel."""
     if isinstance(condition, bool):
         raise ValueError(
@@ -224,7 +224,7 @@ def _validate_condition(condition) -> None:
         )
     if not isinstance(condition, pipeline_channel.ConditionOperation):
         raise TypeError(
-            f'Expected a condition expression, but got {type(condition).__name__}. Compare an upstream task output or pipeline parameter to a value, for example: task.output == True.'
+            f'Expected a condition expression, but got {type(condition).__name__}. Compare an output parameter of an upstream task, or a pipeline parameter, to a value, for example: task.output == True.'
         )
 
 

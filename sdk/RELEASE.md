@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
+
 * With local caching enabled, a malformed cache entry now causes the task to
   run again and replace the entry on success. Previously, reading the entry
   could stop the pipeline or return incomplete artifact outputs.
