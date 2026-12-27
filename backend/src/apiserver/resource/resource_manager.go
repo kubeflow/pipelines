@@ -365,6 +365,9 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 }
 
 func (r *ResourceManager) getWorkflowClient(namespace string) util.ExecutionInterface {
+	if r.execClient == nil {
+		return nil
+	}
 	return r.execClient.Execution(namespace)
 }
 
@@ -1159,9 +1162,30 @@ func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, adm
 // If hydrateTasks is true, full task details are loaded (expensive operation).
 // If hydrateTasks is false, only task count is populated (lightweight operation).
 func (r *ResourceManager) GetRunWithHydration(runID string, hydrateTasks bool) (*model.Run, error) {
+	return r.GetRunWithHydrationContext(context.Background(), runID, hydrateTasks)
+}
+
+// GetRunWithHydrationContext fetches a run with optional task hydration using the provided context.
+// Ordinary hydrated reads remain strictly read-only from database storage.
+// Live workflow synchronization is an explicit server-owned operation triggered only when authoritative
+// final status is required (e.g. exit-handler input resolution via common.IsAuthoritativeFinalStatusRequired(ctx)).
+// If synchronization fails, it fails closed and returns an error to prevent returning stale, unverified task state.
+func (r *ResourceManager) GetRunWithHydrationContext(ctx context.Context, runID string, hydrateTasks bool) (*model.Run, error) {
 	run, err := r.runStore.GetRun(runID, hydrateTasks)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to fetch run %v", runID)
+	}
+	if common.IsAuthoritativeFinalStatusRequired(ctx) && run != nil && run.K8SName != "" {
+		performed, err := r.synchronizeRunFromLiveWorkflow(ctx, run)
+		if err != nil {
+			return nil, util.Wrapf(err, "Failed to synchronize run %v from live workflow", runID)
+		}
+		if performed {
+			run.Tasks = nil
+			if err := r.runStore.HydrateTasksForRuns([]*model.Run{run}); err != nil {
+				return nil, util.Wrapf(err, "Failed to re-hydrate tasks after synchronization for run %s", runID)
+			}
+		}
 	}
 	return run, nil
 }

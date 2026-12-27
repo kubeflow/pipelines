@@ -11253,3 +11253,448 @@ func TestReconcileStrandedTasks_PartialFailureRecovery(t *testing.T) {
 	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), updatedDag.State,
 		"parent DAG must converge to FAILED on second invocation even when leaf is already terminal")
 }
+
+func TestSynchronousExitHandlerBarrier_GetRunWithHydration(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+
+	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{{
+		Name: "worker-executor", Type: apiv2.PipelineTask_EXECUTOR,
+	}})
+	require.NoError(t, err)
+
+	dagTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   "ns1",
+		RunUUID:     run.UUID,
+		Name:        "dag",
+		ScopePath:   "root.dag",
+		Type:        model.TaskType(apiv2.PipelineTask_DAG),
+		State:       model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Fingerprint: "fp-dag-barrier",
+	})
+	require.NoError(t, err)
+
+	workerTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:      "ns1",
+		RunUUID:        run.UUID,
+		ParentTaskUUID: &dagTask.UUID,
+		Name:           "worker",
+		ScopePath:      "root.dag.worker",
+		Type:           model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:          model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Fingerprint:    "fp-worker-barrier",
+		Pods:           pods,
+	})
+	require.NoError(t, err)
+
+	workflow := util.NewWorkflow(&v1alpha1.Workflow{
+		TypeMeta: v1.TypeMeta{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow"},
+		ObjectMeta: v1.ObjectMeta{
+			Name:        run.K8SName,
+			UID:         types.UID(run.UUID),
+			Namespace:   "ns1",
+			Labels:      map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+			Annotations: map[string]string{"workflows.argoproj.io/pod-name-format": "v1"},
+		},
+		Status: v1alpha1.WorkflowStatus{
+			Phase: v1alpha1.WorkflowFailed,
+			Nodes: map[string]v1alpha1.NodeStatus{
+				"worker-executor": {
+					ID:          "worker-executor",
+					Name:        "worker-executor",
+					DisplayName: "worker",
+					Phase:       v1alpha1.NodeFailed,
+					Message:     "Process crashed with exit code 137",
+				},
+			},
+		},
+	})
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+	authCtx := common.WithAuthoritativeRequirement(context.Background())
+	hydratedRun, err := manager.GetRunWithHydrationContext(authCtx, run.UUID, true)
+	require.NoError(t, err)
+	require.NotNil(t, hydratedRun)
+
+	var foundWorker *model.Task
+	var foundDag *model.Task
+	for _, tsk := range hydratedRun.Tasks {
+		switch tsk.UUID {
+		case workerTask.UUID:
+			foundWorker = tsk
+		case dagTask.UUID:
+			foundDag = tsk
+		}
+	}
+	require.NotNil(t, foundWorker)
+	require.NotNil(t, foundDag)
+
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), foundWorker.State, "exit handler must see worker FAILED")
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), foundDag.State, "exit handler must see parent DAG FAILED")
+
+	dbWorker, err := manager.GetTask(workerTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), dbWorker.State)
+
+	dbDag, err := manager.GetTask(dagTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), dbDag.State)
+}
+
+func TestGetRunWithHydration_OrdinaryRead_PreservesRetryClaim(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+
+	// Simulate that the run was claimed for retry: RetryGeneration = 2, State = PENDING
+	_, err := store.DB().Exec("UPDATE run_details SET RetryGeneration = 2, State = 'PENDING', Conditions = 'PENDING' WHERE UUID = ?", run.UUID)
+	require.NoError(t, err)
+
+	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{{
+		Name: "worker-driver", Type: apiv2.PipelineTask_DRIVER,
+	}})
+	require.NoError(t, err)
+
+	task, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   "ns1",
+		RunUUID:     run.UUID,
+		Name:        "worker",
+		ScopePath:   "root.worker",
+		Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:       model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Fingerprint: "fp-worker-retry",
+		Pods:        pods,
+	})
+	require.NoError(t, err)
+
+	// Live workflow in the cluster is from older generation 1 and in Failed state
+	oldWorkflow := util.NewWorkflow(&v1alpha1.Workflow{
+		TypeMeta: v1.TypeMeta{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow"},
+		ObjectMeta: v1.ObjectMeta{
+			Name:      run.K8SName,
+			UID:       types.UID(run.UUID),
+			Namespace: "ns1",
+			Labels:    map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+			Annotations: map[string]string{
+				"workflows.argoproj.io/pod-name-format": "v1",
+				util.AnnotationKeyRetryGeneration:       "1",
+			},
+		},
+		Status: v1alpha1.WorkflowStatus{
+			Phase: v1alpha1.WorkflowFailed,
+			Nodes: map[string]v1alpha1.NodeStatus{
+				"worker-driver": {
+					ID:          "worker-driver",
+					Name:        "worker-driver",
+					DisplayName: "worker",
+					Phase:       v1alpha1.NodeFailed,
+					Message:     "OOM killed",
+				},
+			},
+		},
+	})
+	syncWorkflowReportWithFakeCluster(t, store, oldWorkflow)
+
+	// 1. Ordinary hydrated read (common.IsAuthoritativeFinalStatusRequired is false):
+	// Must remain strictly read-only from DB and must NOT trigger live workflow synchronization.
+	ordinaryRead, err := manager.GetRunWithHydrationContext(context.Background(), run.UUID, true)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStatePending, ordinaryRead.State.ToV2(), "ordinary read must not undo retry claim")
+
+	dbRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStatePending, dbRun.State.ToV2(), "run in database must remain PENDING")
+
+	dbTask, err := manager.GetTask(task.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), dbTask.State, "task in database must remain RUNNING")
+
+	// 2. Authoritative read (e.g. exit handler input resolution):
+	// Must inspect reported retry generation against run.RetryGeneration (1 < 2)
+	// and reject the older generation observation without marking the run FAILED.
+	authCtx := common.WithAuthoritativeRequirement(context.Background())
+	authRead, err := manager.GetRunWithHydrationContext(authCtx, run.UUID, true)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStatePending, authRead.State.ToV2(), "authoritative read must reject older retry generation")
+
+	dbRunAfterAuth, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStatePending, dbRunAfterAuth.State.ToV2(), "run in database must not be marked FAILED by older generation")
+
+	dbTaskAfterAuth, err := manager.GetTask(task.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), dbTaskAfterAuth.State, "task must remain RUNNING")
+}
+
+func TestSynchronizeRunFromLiveWorkflow_TaskLevelRejectionPreventsRunLevelFailure(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+
+	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{{
+		Name: "worker-driver", Type: apiv2.PipelineTask_DRIVER,
+	}})
+	require.NoError(t, err)
+
+	task, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   "ns1",
+		RunUUID:     run.UUID,
+		Name:        "worker",
+		ScopePath:   "root.worker",
+		Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:       model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Fingerprint: "fp-worker-fenced",
+		Pods:        pods,
+	})
+	require.NoError(t, err)
+
+	// In-memory run observation believes RetryGeneration is 1
+	run.RetryGeneration = 1
+	run.State = model.RuntimeStateRunning
+	run.Conditions = string(model.RuntimeStateRunning)
+
+	// Concurrently in the database, a retry claim already advanced to RetryGeneration = 2
+	_, err = store.DB().Exec("UPDATE run_details SET RetryGeneration = 2, State = 'PENDING', Conditions = 'PENDING' WHERE UUID = ?", run.UUID)
+	require.NoError(t, err)
+
+	// Live workflow reports generation 1 and is in Failed state
+	workflow := util.NewWorkflow(&v1alpha1.Workflow{
+		TypeMeta: v1.TypeMeta{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow"},
+		ObjectMeta: v1.ObjectMeta{
+			Name:      run.K8SName,
+			UID:       types.UID(run.UUID),
+			Namespace: "ns1",
+			Labels:    map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+			Annotations: map[string]string{
+				"workflows.argoproj.io/pod-name-format": "v1",
+				util.AnnotationKeyRetryGeneration:       "1",
+			},
+		},
+		Status: v1alpha1.WorkflowStatus{
+			Phase: v1alpha1.WorkflowFailed,
+			Nodes: map[string]v1alpha1.NodeStatus{
+				"worker-driver": {
+					ID:          "worker-driver",
+					Name:        "worker-driver",
+					DisplayName: "worker",
+					Phase:       v1alpha1.NodeFailed,
+					Message:     "Failed node",
+				},
+			},
+		},
+	})
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+
+	authCtx := common.WithAuthoritativeRequirement(context.Background())
+	performed, err := manager.synchronizeRunFromLiveWorkflow(authCtx, run)
+	require.NoError(t, err)
+	assert.False(t, performed, "synchronization must not perform update when tasks are rejected")
+
+	dbRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStatePending, dbRun.State.ToV2(), "run in database must not be marked FAILED")
+	assert.Equal(t, int64(2), dbRun.RetryGeneration)
+
+	dbTask, err := manager.GetTask(task.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), dbTask.State, "task in database must remain RUNNING")
+}
+
+func TestSynchronizeRunFromLiveWorkflow_SelectsCurrentRunningRetry_DoesNotFallBackToOlderFailed(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+
+	dagTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   run.UUID,
+		Name:      "dag",
+		ScopePath: "root.dag",
+		Type:      model.TaskType(apiv2.PipelineTask_DAG),
+		State:     model.TaskStatus(apiv2.PipelineTask_RUNNING),
+	})
+	require.NoError(t, err)
+
+	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{
+		{Name: "worker-driver", Type: apiv2.PipelineTask_DRIVER},
+		{Name: "worker-exec-0", Type: apiv2.PipelineTask_EXECUTOR},
+	})
+	require.NoError(t, err)
+
+	workerTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:      "ns1",
+		RunUUID:        run.UUID,
+		ParentTaskUUID: &dagTask.UUID,
+		Name:           "worker",
+		ScopePath:      "root.dag.worker",
+		Type:           model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:          model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec:  100,
+		Pods:           pods,
+	})
+	require.NoError(t, err)
+
+	// Workflow has driver succeeded, with a Retry node containing Attempt 0 (Failed) and Attempt 1 (Running)
+	workflow := util.NewWorkflow(&v1alpha1.Workflow{
+		TypeMeta: v1.TypeMeta{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow"},
+		ObjectMeta: v1.ObjectMeta{
+			Name:        run.K8SName,
+			UID:         types.UID(run.UUID),
+			Namespace:   "ns1",
+			Labels:      map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+			Annotations: map[string]string{"workflows.argoproj.io/pod-name-format": "v1"},
+		},
+		Status: v1alpha1.WorkflowStatus{
+			Phase: v1alpha1.WorkflowRunning,
+			Nodes: map[string]v1alpha1.NodeStatus{
+				"worker-driver": {
+					ID:          "worker-driver",
+					Name:        "worker-driver",
+					DisplayName: "worker-driver",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeSucceeded,
+					Children:    []string{"worker-retry"},
+				},
+				"worker-retry": {
+					ID:          "worker-retry",
+					Name:        "worker-retry",
+					DisplayName: "worker",
+					Type:        v1alpha1.NodeTypeRetry,
+					Phase:       v1alpha1.NodeRunning,
+					Children:    []string{"worker-exec-0", "worker-exec-1"},
+				},
+				"worker-exec-0": {
+					ID:          "worker-exec-0",
+					Name:        "worker-exec-0",
+					DisplayName: "worker(0)",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeFailed,
+					Message:     "OOM killed in attempt 0",
+					FinishedAt:  v1.Time{Time: time.Unix(100, 0)},
+				},
+				"worker-exec-1": {
+					ID:          "worker-exec-1",
+					Name:        "worker-exec-1",
+					DisplayName: "worker(1)",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeRunning,
+				},
+			},
+		},
+	})
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+
+	authCtx := common.WithAuthoritativeRequirement(context.Background())
+	performed, err := manager.synchronizeRunFromLiveWorkflow(authCtx, run)
+	require.NoError(t, err)
+	assert.True(t, performed)
+
+	dbWorker, err := manager.GetTask(workerTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), dbWorker.State,
+		"reconciler must select current running attempt and transition task to RUNNING")
+	assert.Equal(t, int64(0), dbWorker.FinishedInSec, "finished time must be reset to 0 while retrying")
+	assert.Nil(t, dbWorker.LifecycleMessage, "stale error message from older attempt must be cleared")
+
+	dbDag, err := manager.GetTask(dagTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), dbDag.State,
+		"parent DAG must remain RUNNING and not be falsely failed by older attempt")
+}
+
+func TestSynchronizeRunFromLiveWorkflow_SelectsCurrentSucceededRetry_RestoresParentDAG(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+
+	dagTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:     "ns1",
+		RunUUID:       run.UUID,
+		Name:          "dag",
+		ScopePath:     "root.dag",
+		Type:          model.TaskType(apiv2.PipelineTask_DAG),
+		State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec: 100,
+	})
+	require.NoError(t, err)
+
+	pods, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_TaskPod{
+		{Name: "worker-driver", Type: apiv2.PipelineTask_DRIVER},
+		{Name: "worker-exec-0", Type: apiv2.PipelineTask_EXECUTOR},
+	})
+	require.NoError(t, err)
+
+	workerTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:      "ns1",
+		RunUUID:        run.UUID,
+		ParentTaskUUID: &dagTask.UUID,
+		Name:           "worker",
+		ScopePath:      "root.dag.worker",
+		Type:           model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:          model.TaskStatus(apiv2.PipelineTask_FAILED),
+		FinishedInSec:  100,
+		Pods:           pods,
+	})
+	require.NoError(t, err)
+
+	// Workflow completes successfully: driver succeeded, Attempt 0 failed, Attempt 1 succeeded
+	workflow := util.NewWorkflow(&v1alpha1.Workflow{
+		TypeMeta: v1.TypeMeta{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow"},
+		ObjectMeta: v1.ObjectMeta{
+			Name:        run.K8SName,
+			UID:         types.UID(run.UUID),
+			Namespace:   "ns1",
+			Labels:      map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+			Annotations: map[string]string{"workflows.argoproj.io/pod-name-format": "v1"},
+		},
+		Status: v1alpha1.WorkflowStatus{
+			Phase: v1alpha1.WorkflowSucceeded,
+			Nodes: map[string]v1alpha1.NodeStatus{
+				"worker-driver": {
+					ID:          "worker-driver",
+					Name:        "worker-driver",
+					DisplayName: "worker-driver",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeSucceeded,
+					Children:    []string{"worker-retry"},
+				},
+				"worker-retry": {
+					ID:          "worker-retry",
+					Name:        "worker-retry",
+					DisplayName: "worker",
+					Type:        v1alpha1.NodeTypeRetry,
+					Phase:       v1alpha1.NodeSucceeded,
+					Children:    []string{"worker-exec-0", "worker-exec-1"},
+				},
+				"worker-exec-0": {
+					ID:          "worker-exec-0",
+					Name:        "worker-exec-0",
+					DisplayName: "worker(0)",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeFailed,
+					Message:     "OOM killed in attempt 0",
+					FinishedAt:  v1.Time{Time: time.Unix(100, 0)},
+				},
+				"worker-exec-1": {
+					ID:          "worker-exec-1",
+					Name:        "worker-exec-1",
+					DisplayName: "worker(1)",
+					Type:        v1alpha1.NodeTypePod,
+					Phase:       v1alpha1.NodeSucceeded,
+					FinishedAt:  v1.Time{Time: time.Unix(200, 0)},
+				},
+			},
+		},
+	})
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+
+	authCtx := common.WithAuthoritativeRequirement(context.Background())
+	performed, err := manager.synchronizeRunFromLiveWorkflow(authCtx, run)
+	require.NoError(t, err)
+	assert.True(t, performed)
+
+	dbWorker, err := manager.GetTask(workerTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), dbWorker.State,
+		"reconciler must select current succeeded attempt and transition task to SUCCEEDED")
+
+	dbDag, err := manager.GetTask(dagTask.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), dbDag.State,
+		"parent DAG must be restored to SUCCEEDED after child retry success")
+}
