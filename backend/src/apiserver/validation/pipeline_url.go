@@ -285,11 +285,17 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 
 	// Connect using the resolved IPs directly
 	var dialer net.Dialer
+	var lastErr error
 	for _, a := range addrs {
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
 		if err == nil {
 			return conn, nil
 		}
+		lastErr = err
 	}
-	return nil, fmt.Errorf("failed to connect to any resolved address for %q", host)
+	// Preserve net.Error so the client can distinguish a dial timeout.
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("no addresses resolved for the pipeline source")
 }

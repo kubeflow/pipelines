@@ -29,11 +29,13 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -188,4 +190,23 @@ func TestPipelineIODiagnostics(t *testing.T) {
 	for _, cause := range []error{syscall.ECONNREFUSED, syscall.EIO, io.ErrUnexpectedEOF} {
 		require.Contains(t, string(output), cause.Error())
 	}
+}
+
+func TestPipelineDownloadDialTimeout(t *testing.T) {
+	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
+	viper.Set(common.PipelineURLValidationEnabled, true)
+
+	// A literal address avoids DNS. The expired deadline stops the dial before
+	// any connection, independent of the HTTP client's overall timeout.
+	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+	defer cancel()
+	transport := validation.SafePipelineHTTPClient().Transport.(*http.Transport)
+	_, err := transport.DialContext(ctx, "tcp", "192.0.2.1:443")
+	require.Error(t, err)
+	// net/http wraps the dial error in a URL error.
+	err = pipelineDownloadError(&url.Error{Op: "Get", URL: "https://source.example.test/?marker=private", Err: err})
+	st := status.Convert(util.ToGRPCError(err))
+	require.Equal(t, codes.DeadlineExceeded, st.Code())
+	require.NotContains(t, st.Proto().String(), "private")
+	require.NotContains(t, st.Proto().String(), "192.0.2.1")
 }
