@@ -3,7 +3,6 @@ kind: Kustomization
 
 components:
   - ../../components/preloaded-alpine
-  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../base

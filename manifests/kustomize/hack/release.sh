@@ -37,7 +37,6 @@ kustomization_yamls_with_images=(
   "base/pipeline/kustomization.yaml"
   "base/installs/multi-user/pipelines-profile-controller/kustomization.yaml"
   "env/gcp/inverse-proxy/kustomization.yaml"
-  "third-party/seaweedfs/base/kustomization.yaml"
 )
 for path in "${kustomization_yamls_with_images[@]}"
 do
