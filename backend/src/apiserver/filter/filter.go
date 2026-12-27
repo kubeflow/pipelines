@@ -17,9 +17,13 @@
 package filter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/squirrel"
@@ -41,6 +45,10 @@ type Predicate struct {
 // Filter represents a filter that can be applied when querying an arbitrary API
 // resource.
 type Filter struct {
+	// Previous servers compare token predicates with the original request by
+	// structural equality. Keep their wire representation only when it differs.
+	original *Filter
+
 	eq  map[string][]interface{}
 	neq map[string][]interface{}
 	gt  map[string][]interface{}
@@ -104,6 +112,9 @@ type filterForMarshaling struct {
 
 // MarshalJSON implements JSON Marshaler for Filter.
 func (f *Filter) MarshalJSON() ([]byte, error) {
+	if f.original != nil {
+		return f.original.MarshalJSON()
+	}
 	return json.Marshal(&filterForMarshaling{
 		EQ:                  f.eq,
 		NEQ:                 f.neq,
@@ -120,11 +131,14 @@ func (f *Filter) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON implements JSON Unmarshaler for Filter.
 func (f *Filter) UnmarshalJSON(b []byte) error {
 	ffm := filterForMarshaling{}
-	err := json.Unmarshal(b, &ffm)
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	err := decoder.Decode(&ffm)
 	if err != nil {
 		return err
 	}
 
+	f.original = nil
 	f.eq = ffm.EQ
 	f.neq = ffm.NEQ
 	f.gt = ffm.GT
@@ -135,6 +149,21 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 	f.substring = ffm.SUBSTRING
 	f.caseInsensitiveKeys = ffm.CaseInsensitiveKeys
 
+	// Keep integer precision before deduplication, including adjacent int64s
+	// beyond the exact range of float64.
+	for _, m := range []map[string][]any{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.substring} {
+		for _, values := range m {
+			if err := restoreNumbers(values); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Serialized filters come from client-supplied page tokens.
+	if err := f.normalizeComparisons(); err != nil {
+		return err
+	}
+
 	// json.Unmarshal decodes JSON arrays into []interface{}.
 	// These codes normalize them back to []string when possible,
 	// so that AddToSelect always sees []string and applies LOWER() correctly.
@@ -142,15 +171,26 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		for i, v := range vs {
 			iface, ok := v.([]interface{})
 			if !ok {
-				continue
+				if v == nil {
+					// An empty repeated field may be encoded as null.
+					f.in[k][i] = []string{}
+					continue
+				}
+				return util.NewInvalidInputError("IN requires a list of scalar values")
+			}
+			if err := restoreNumbers(iface); err != nil {
+				return err
 			}
 			strs := make([]string, len(iface))
 			allStrings := true
 			for j, elem := range iface {
 				s, isStr := elem.(string)
 				if !isStr {
+					if !isScalar(elem) {
+						return util.NewInvalidInputError("filter lists must contain only scalar values")
+					}
 					allStrings = false
-					break
+					continue
 				}
 				strs[j] = s
 			}
@@ -160,6 +200,25 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	return nil
+}
+
+func restoreNumbers(values []any) error {
+	for i, v := range values {
+		n, ok := v.(json.Number)
+		if !ok {
+			continue
+		}
+		var err error
+		if strings.ContainsAny(n.String(), ".eE") {
+			values[i], err = n.Float64()
+		} else {
+			values[i], err = n.Int64()
+		}
+		if err != nil {
+			return util.NewInvalidInputError("filter number out of range")
+		}
+	}
 	return nil
 }
 
@@ -219,7 +278,62 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 	if err := f.parsePredicates(predicates); err != nil {
 		return nil, err
 	}
+	if err := f.normalizeComparisons(); err != nil {
+		return nil, err
+	}
 	return f, nil
+}
+
+// Repeating an AND predicate adds no information. Remove exact duplicates
+// before generating SQL or applying a filter to each Kubernetes object.
+// Preserve order and let the database decide collation and numeric equality.
+func (f *Filter) normalizeComparisons() error {
+	for _, m := range []map[string][]any{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.substring} {
+		for key, values := range m {
+			if len(values) == 1 && isScalar(values[0]) {
+				continue
+			}
+			seen := make(map[any]struct{})
+			var unique []any
+			for i, value := range values {
+				// Tokens can carry JSON types that never occur in the API.
+				if !isScalar(value) {
+					return util.NewInvalidInputError("filter comparisons require scalar values")
+				}
+				if _, found := seen[value]; found {
+					if unique == nil {
+						unique = slices.Clone(values[:i])
+					}
+					continue
+				}
+				seen[value] = struct{}{}
+				if unique != nil {
+					unique = append(unique, value)
+				}
+			}
+			if unique != nil {
+				if f.original == nil {
+					f.original = &Filter{
+						eq: maps.Clone(f.eq), neq: maps.Clone(f.neq),
+						gt: maps.Clone(f.gt), gte: maps.Clone(f.gte),
+						lt: maps.Clone(f.lt), lte: maps.Clone(f.lte),
+						substring: maps.Clone(f.substring), in: maps.Clone(f.in),
+						caseInsensitiveKeys: f.caseInsensitiveKeys,
+					}
+				}
+				m[key] = unique
+			}
+		}
+	}
+	return nil
+}
+
+func isScalar(value any) bool {
+	switch value.(type) {
+	case nil, string, bool, float64, int32, int64:
+		return true
+	}
+	return false
 }
 
 // ValidateKeys checks all filter keys using the provided validator function.
@@ -227,7 +341,10 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 	for _, m := range []map[string][]interface{}{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.in, f.substring} {
 		for k := range m {
-			for _, segment := range strings.Split(k, ".") {
+			for segment := range strings.SplitSeq(k, ".") {
+				if segment == "" {
+					return util.NewInvalidInputError("filter keys must have nonempty identifiers")
+				}
 				if err := validator(segment); err != nil {
 					return fmt.Errorf("invalid filter key %q: %w", k, err)
 				}
@@ -242,36 +359,88 @@ func (f *Filter) ValidateKeys(validator func(segment string) error) error {
 // field names (e.g. "name", "display_name") that should use case-insensitive
 // comparison; it may be nil when no fields need this treatment.
 func (f *Filter) ReplaceKeys(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) error {
+	_, err := f.QualifyForPagination(keyMap, prefix, caseInsensitiveAPIFields)
+	return err
+}
+
+// An older reader must both bind the exact number and write it unchanged
+// into another page token. For example, 1<<60 is exactly representable but
+// encoding/json emits 1152921504606847000 after conversion to float64.
+func needsExactInteger(n int64) bool {
+	if n >= -(1<<53) && n <= 1<<53 {
+		return false
+	}
+	f := float64(n)
+	if f >= 1<<63 || int64(f) != n {
+		return true
+	}
+	encoded, err := json.Marshal(f)
+	return err != nil || string(encoded) != strconv.FormatInt(n, 10)
+}
+
+func needsExactNumbers(values []any) bool {
+	for _, value := range values {
+		switch v := value.(type) {
+		case int64:
+			if needsExactInteger(v) {
+				return true
+			}
+		case []int64:
+			if slices.ContainsFunc(v, needsExactInteger) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// QualifyForPagination also reports whether a previous server would lose
+// criteria by overwriting aliases or rounding large integers during decoding.
+func (f *Filter) QualifyForPagination(keyMap map[string]string, prefix string, caseInsensitiveAPIFields map[string]struct{}) (bool, error) {
+	protected := false
+	// Qualify the full wire criteria once, then derive the SQL and Kubernetes
+	// comparisons from them. Two aliases can map to the same column.
+	normalize := f.original != nil
+	if normalize {
+		*f = *f.original
+	}
 	f.SetCaseInsensitiveFields(keyMap, prefix, caseInsensitiveAPIFields)
 	if prefix != "" {
-		prefix = prefix + "."
+		prefix += "."
 	}
-
-	if err := replaceMapKeys(f.eq, keyMap, prefix); err != nil {
-		return err
+	for _, field := range []*map[string][]any{&f.eq, &f.neq, &f.gt, &f.gte, &f.lt, &f.lte, &f.in, &f.substring} {
+		values := *field
+		if len(values) == 0 {
+			continue
+		}
+		qualified := make(map[string][]any, len(values))
+		// Stable alias order keeps resubmitted criteria identical to the token.
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			column, ok := keyMap[key]
+			if !ok {
+				return false, util.NewInvalidInputError("no support for filtering on unrecognized field %q", key)
+			}
+			protected = protected || needsExactNumbers(values[key])
+			name := prefix + column
+			if previous, ok := qualified[name]; ok {
+				// When both aliases supply identical criteria, the previous
+				// reader keeps one of the lists, regardless of iteration order.
+				if reflect.DeepEqual(previous, values[key]) {
+					continue
+				}
+				qualified[name] = append(previous, values[key]...)
+				normalize = true
+				protected = true
+			} else {
+				qualified[name] = values[key]
+			}
+		}
+		*field = qualified
 	}
-	if err := replaceMapKeys(f.neq, keyMap, prefix); err != nil {
-		return err
+	if normalize {
+		return protected, f.normalizeComparisons()
 	}
-	if err := replaceMapKeys(f.gt, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.gte, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.lt, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.lte, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.in, keyMap, prefix); err != nil {
-		return err
-	}
-	if err := replaceMapKeys(f.substring, keyMap, prefix); err != nil {
-		return err
-	}
-	return nil
+	return protected, nil
 }
 
 // SetCaseInsensitiveFields rebuilds derived comparison metadata from the server's
@@ -292,23 +461,9 @@ func (f *Filter) SetCaseInsensitiveFields(keyMap map[string]string, prefix strin
 			}
 		}
 	}
-}
-
-// Replaces string keys in a map and adds a prefix.
-func replaceMapKeys(m map[string][]interface{}, keyMap map[string]string, prefix string) error {
-	keys := make([]string, 0)
-	for k := range m {
-		keys = append(keys, k)
+	if f.original != nil {
+		f.original.caseInsensitiveKeys = f.caseInsensitiveKeys
 	}
-	for _, k := range keys {
-		newKey, ok := keyMap[k]
-		if !ok {
-			return util.NewInvalidInputError("no support for filtering on unrecognized field %q", k)
-		}
-		m[prefix+newKey] = m[k]
-		delete(m, k)
-	}
-	return nil
 }
 
 func (f *Filter) FilterK8sPipelines(pipeline v2beta1.Pipeline) (bool, error) {
@@ -441,56 +596,61 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 	var andExprs []squirrel.Sqlizer
 
 	for k, vs := range f.eq {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			if s, ok := v.(string); ok && f.isCaseInsensitive(k) {
-				col := QualifyIdentifier(quote, k)
 				andExprs = append(andExprs, squirrel.Expr(
 					fmt.Sprintf("LOWER(%s) = LOWER(?)", col), s,
 				))
 			} else {
-				andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.Eq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.neq {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			if s, ok := v.(string); ok && f.isCaseInsensitive(k) {
-				col := QualifyIdentifier(quote, k)
 				andExprs = append(andExprs, squirrel.Expr(
 					fmt.Sprintf("LOWER(%s) <> LOWER(?)", col), s,
 				))
 			} else {
-				andExprs = append(andExprs, squirrel.NotEq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.NotEq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.gt {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.Gt{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.Gt{col: v})
 		}
 	}
 
 	for k, vs := range f.gte {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.GtOrEq{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.GtOrEq{col: v})
 		}
 	}
 
 	for k, vs := range f.lt {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.Lt{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.Lt{col: v})
 		}
 	}
 
 	for k, vs := range f.lte {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			andExprs = append(andExprs, squirrel.LtOrEq{QualifyIdentifier(quote, k): v})
+			andExprs = append(andExprs, squirrel.LtOrEq{col: v})
 		}
 	}
 
 	for k, vs := range f.in {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
 			switch ss := v.(type) {
 			case []string:
@@ -502,7 +662,6 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 					continue
 				}
 				if f.isCaseInsensitive(k) {
-					col := QualifyIdentifier(quote, k)
 					placeholders := make([]string, len(ss))
 					args := make([]interface{}, len(ss))
 					for i, s := range ss {
@@ -514,19 +673,19 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 						args...,
 					))
 				} else {
-					andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): ss})
+					andExprs = append(andExprs, squirrel.Eq{col: ss})
 				}
 			default:
 				// squirrel.Eq renders an empty slice as a match-nothing
 				// predicate ("(1=0)"), so empty int lists are handled here.
-				andExprs = append(andExprs, squirrel.Eq{QualifyIdentifier(quote, k): v})
+				andExprs = append(andExprs, squirrel.Eq{col: v})
 			}
 		}
 	}
 
 	for k, vs := range f.substring {
+		col := QualifyIdentifier(quote, k)
 		for _, v := range vs {
-			col := QualifyIdentifier(quote, k)
 			andExprs = append(andExprs, squirrel.Expr(
 				fmt.Sprintf("LOWER(%s) LIKE LOWER(?)", col),
 				fmt.Sprintf("%%%s%%", v),
