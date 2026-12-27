@@ -358,10 +358,10 @@ func (s *BaseRunServer) getRunWithHydration(ctx context.Context, runID string, h
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
-	if run != nil {
+	if run != nil && !common.IsAuthoritativeFinalStatusRequired(ctx) {
 		return run, nil
 	}
-	run, err = s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
+	run, err = s.resourceManager.GetRunWithHydrationContext(ctx, runID, hydrateTasks)
 	if err != nil {
 		return nil, err
 	}
