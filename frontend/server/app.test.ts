@@ -459,11 +459,11 @@ describe('UIServer apis', () => {
         .expect(422, 'podname argument is required');
     });
 
-    it('rejects repeated podname query parameters', async () => {
+    it('rejects repeated podname query parameters with 400', async () => {
       await request
         .get('/k8s/pod?podname=a&podname=b&podnamespace=test-ns')
         .expect('Content-Type', /^text\/plain\b/)
-        .expect(422, 'podname argument is required');
+        .expect(400, 'podname argument must be a single string');
     });
 
     it('asks for podnamespace if not provided', async () => {
@@ -473,11 +473,11 @@ describe('UIServer apis', () => {
         .expect(422, 'podnamespace argument is required');
     });
 
-    it('rejects repeated podnamespace query parameters', async () => {
+    it('rejects repeated podnamespace query parameters with 400', async () => {
       await request
         .get('/k8s/pod?podname=test-pod&podnamespace=a&podnamespace=b')
         .expect('Content-Type', /^text\/plain\b/)
-        .expect(422, 'podnamespace argument is required');
+        .expect(400, 'podnamespace argument must be a single string');
     });
 
     it('responds with pod info in JSON', async () => {
@@ -498,6 +498,22 @@ describe('UIServer apis', () => {
         .expect('Content-Type', /^application\/json\b/)
         .expect(200, '{"kind":"Pod"}');
       expect(readPodSpy).toHaveBeenCalledWith({ name: 'test%2Dpod', namespace: 'test%2Dns' });
+    });
+
+    it('preserves literal percent signs in podname and podnamespace', async () => {
+      const readPodSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod');
+      readPodSpy.mockImplementation(() => Promise.resolve({ kind: 'Pod' } as any));
+      await request
+        .get('/k8s/pod?podname=test%25pod&podnamespace=test%25ns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"Pod"}');
+      expect(readPodSpy).toHaveBeenCalledWith({ name: 'test%pod', namespace: 'test%ns' });
+
+      await request
+        .get('/k8s/pod?podname=test%2&podnamespace=test%2')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"Pod"}');
+      expect(readPodSpy).toHaveBeenCalledWith({ name: 'test%2', namespace: 'test%2' });
     });
 
     it('responds with error when failed to retrieve pod info', async () => {
@@ -590,11 +606,11 @@ describe('UIServer apis', () => {
         .expect(422, 'podname argument is required');
     });
 
-    it('rejects repeated podname query parameters', async () => {
+    it('rejects repeated podname query parameters with 400', async () => {
       await request
         .get('/k8s/pod/events?podname=a&podname=b&podnamespace=test-ns')
         .expect('Content-Type', /^text\/plain\b/)
-        .expect(422, 'podname argument is required');
+        .expect(400, 'podname argument must be a single string');
     });
 
     it('asks for podnamespace if not provided', async () => {
@@ -604,11 +620,11 @@ describe('UIServer apis', () => {
         .expect(422, 'podnamespace argument is required');
     });
 
-    it('rejects repeated podnamespace query parameters', async () => {
+    it('rejects repeated podnamespace query parameters with 400', async () => {
       await request
         .get('/k8s/pod/events?podname=test-pod&podnamespace=a&podnamespace=b')
         .expect('Content-Type', /^text\/plain\b/)
-        .expect(422, 'podnamespace argument is required');
+        .expect(400, 'podnamespace argument must be a single string');
     });
 
     it('responds with pod info in JSON', async () => {
@@ -636,6 +652,30 @@ describe('UIServer apis', () => {
         namespace: 'test%2Dns',
         fieldSelector:
           'involvedObject.namespace=test%2Dns,involvedObject.name=test%2Dpod,involvedObject.kind=Pod',
+      });
+    });
+
+    it('preserves literal percent signs in podname and podnamespace', async () => {
+      const listEventSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'listNamespacedEvent');
+      listEventSpy.mockImplementation(() => Promise.resolve({ kind: 'EventList' } as any));
+      await request
+        .get('/k8s/pod/events?podname=test%25pod&podnamespace=test%25ns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"EventList"}');
+      expect(listEventSpy).toHaveBeenCalledWith({
+        namespace: 'test%ns',
+        fieldSelector:
+          'involvedObject.namespace=test%ns,involvedObject.name=test%pod,involvedObject.kind=Pod',
+      });
+
+      await request
+        .get('/k8s/pod/events?podname=test%2&podnamespace=test%2')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"EventList"}');
+      expect(listEventSpy).toHaveBeenCalledWith({
+        namespace: 'test%2',
+        fieldSelector:
+          'involvedObject.namespace=test%2,involvedObject.name=test%2,involvedObject.kind=Pod',
       });
     });
 

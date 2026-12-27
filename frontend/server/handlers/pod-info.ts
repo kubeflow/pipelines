@@ -23,13 +23,21 @@ import { AuthorizeFn } from '../helpers/auth.js';
 export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
   const podInfoHandler: Handler = async (req, res) => {
     const { podname, podnamespace } = req.query;
-    if (!podname || typeof podname !== 'string') {
+    if (!podname) {
       // 422 status code "Unprocessable entity", refer to https://stackoverflow.com/a/42171674
       res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
-    if (!podnamespace || typeof podnamespace !== 'string') {
+    if (typeof podname !== 'string') {
+      res.status(400).type('text/plain').send('podname argument must be a single string');
+      return;
+    }
+    if (!podnamespace) {
       res.status(422).type('text/plain').send('podnamespace argument is required');
+      return;
+    }
+    if (typeof podnamespace !== 'string') {
+      res.status(400).type('text/plain').send('podnamespace argument must be a single string');
       return;
     }
 
@@ -65,12 +73,20 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
 
   const podEventsHandler: Handler = async (req, res) => {
     const { podname, podnamespace } = req.query;
-    if (!podname || typeof podname !== 'string') {
+    if (!podname) {
       res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
-    if (!podnamespace || typeof podnamespace !== 'string') {
+    if (typeof podname !== 'string') {
+      res.status(400).type('text/plain').send('podname argument must be a single string');
+      return;
+    }
+    if (!podnamespace) {
       res.status(422).type('text/plain').send('podnamespace argument is required');
+      return;
+    }
+    if (typeof podnamespace !== 'string') {
+      res.status(400).type('text/plain').send('podnamespace argument must be a single string');
       return;
     }
 
