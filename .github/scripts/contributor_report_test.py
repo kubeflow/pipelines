@@ -160,24 +160,27 @@ class ContributorReportTest(unittest.TestCase):
             [None, 'next'],
         )
 
-    def test_denied_comment_page_discards_partial_count_and_stops_pagination(
+    def test_incomplete_comment_page_discards_partial_count_and_stops_pagination(
         self,
     ):
-        for denied_page in (0, 1):
-            with self.subTest(denied_page=denied_page):
-                pages = [
-                    stats_response([comment_node()], cursor='next')
-                ] * denied_page
+        for page, error_type in (
+            (0, 'FORBIDDEN'),
+            (1, 'FORBIDDEN'),
+            (0, 'INTERNAL'),
+            (1, 'INTERNAL'),
+        ):
+            with self.subTest(page=page, error_type=error_type):
+                pages = [stats_response([comment_node()], cursor='next')] * page
                 pages.append(
                     stats_response(
                         [None, comment_node(), None],
                         cursor='more',
                         errors=[
-                            denied_comment_error(),
                             {
-                                **denied_comment_error(),
-                                'path': ['user', 'issueComments', 'nodes', 2],
-                            },
+                                'type': error_type,
+                                'path': ['user', 'issueComments', 'nodes', i],
+                            }
+                            for i in (0, 2)
                         ],
                     )
                 )
@@ -192,7 +195,7 @@ class ContributorReportTest(unittest.TestCase):
                     stats,
                     MODULE.ContributorStats('2020-01-01T00:00:00Z', 1, 2, None),
                 )
-                self.assertEqual(request.call_count, denied_page + 1)
+                self.assertEqual(request.call_count, page + 1)
                 rows = MODULE.build_user_rows(True, stats)
                 values = {row.metric: row.value for row in rows}
                 self.assertEqual(values['Kubeflow org member'], 'Yes')
@@ -204,13 +207,15 @@ class ContributorReportTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     values['PR comments in kubeflow/pipelines'],
-                    'Unavailable (GitHub access restrictions)',
+                    'Unavailable (incomplete GitHub history)',
                 )
 
     def test_other_or_mixed_graphql_errors_are_not_partial_success(self):
         denied = denied_comment_error()
         other_errors = [
             {**denied, 'type': 'RATE_LIMITED'},
+            {'type': 'INTERNAL', 'path': ['mergedPrs']},
+            {'type': 'INTERNAL', 'path': ['user', 'issueComments']},
             {**denied, 'path': ['issuesOpened']},
             {**denied, 'path': ['user', 'issueComments']},
             {**denied, 'path': ['user', 'issueComments', 'nodes']},

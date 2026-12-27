@@ -84,6 +84,66 @@ Online DDL can still consume substantial resources and briefly delay writes at
 metadata locks. Review the [preparation and recovery procedure](https://github.com/kubeflow/pipelines/blob/master/docs/agents/development.md#run-garbage-collection-database-migration)
 for capacity planning, PostgreSQL invalid-index recovery and staged activation.
 
+### Run GC metrics
+
+The API server exports these metrics on `/metrics` on every replica, at zero
+until that replica collects. Only the lease holder collects. Aggregate gauges
+(`kfp_run_gc_leader`, `kfp_run_gc_last_success_timestamp_seconds`) with `max`,
+and counters with `sum`, since each replica counts only its own leadership terms.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `kfp_run_gc_runs_archived_total` | counter | Runs archived by the archive pass. |
+| `kfp_run_gc_runs_deleted_total` | counter | Archived runs deleted by the delete pass. |
+| `kfp_run_gc_pass_errors_total{pass}` | counter | Failed batches; `pass` is `archive` or `delete`. The next interval retries. |
+| `kfp_run_gc_skipped_passes_total{reason}` | counter | Passes not run or stopped between batches: `config_error`, `prepare_only`, `index_preparation_failed` or `index_unavailable`. |
+| `kfp_run_gc_pass_duration_seconds` | histogram | Duration of passes that ran to completion, including passes with failed batches. |
+| `kfp_run_gc_last_success_timestamp_seconds` | gauge | Unix time of the last pass on this replica in which every enabled batch succeeded. |
+| `kfp_run_gc_leader` | gauge | 1 while the replica holds the `kfp-apiserver-gc` lease and collects; set to 0 as soon as the lease is lost, even if a batch is still finishing. |
+
+The wait after index preparation or a leadership change, and retention cleared
+at runtime, are not skips. `kfp_run_gc_last_success_timestamp_seconds` keeps its
+value when a replica loses the lease, and is 0 only on replicas that have not
+completed a pass since they started. A new leader can wait a full
+`RUNS_GC_INTERVAL` before its first pass, so alert only once some replica has
+succeeded.
+
+Retention has not completed a pass on any replica in a day:
+
+```promql
+max(kfp_run_gc_leader) == 1
+  and max(kfp_run_gc_last_success_timestamp_seconds) > 0
+  and time() - max(kfp_run_gc_last_success_timestamp_seconds) > 86400
+```
+
+The leader keeps reporting 1 while `RUNS_GC_INDEX_PREPARE_ONLY` is set, or after
+both retention values are cleared without a restart, but no pass completes, so
+this alert fires after a day. Silence it while staging indexes with prepare-only,
+and restart the API server after disabling retention.
+
+Batches keep failing:
+
+```promql
+sum by (pass) (increase(kfp_run_gc_pass_errors_total[12h])) > 0
+```
+
+Collection keeps being skipped:
+
+```promql
+sum by (reason) (increase(kfp_run_gc_skipped_passes_total{reason!="prepare_only"}[12h])) > 0
+```
+
+With retention enabled, no replica is collecting (use `for: 30m` in the alert
+rule):
+
+```promql
+max(kfp_run_gc_leader) == 0
+```
+
+Keep the stale-success threshold above `RUNS_GC_INTERVAL`, and the `increase`
+windows at about twice it, so a failure that repeats once per interval stays in
+the window. The values above assume the default six-hour interval.
+
 ## API Server workflow service-account checks
 
 By default, the API server enforces the service-account policy for all identities

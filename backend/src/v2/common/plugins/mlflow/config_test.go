@@ -78,6 +78,26 @@ func TestParseKfpMLflowRuntimeConfig_Success(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestParseKfpMLflowRuntimeConfig_SuppressAutomaticLogging(t *testing.T) {
+	cfg := commonmlflow.MLflowRuntimeConfig{
+		Endpoint:                 "http://localhost",
+		ParentRunID:              "test-parent-run-id",
+		ExperimentID:             "test-exp",
+		AuthType:                 "kubernetes",
+		Timeout:                  "10s",
+		InjectUserEnvVars:        true,
+		SuppressAutomaticLogging: true,
+	}
+
+	setRuntimeCfg(cfg)
+	runtimeCfg, err := ParseKfpMLflowRuntimeConfig()
+
+	require.NoError(t, err)
+	require.NotNil(t, runtimeCfg)
+	assert.True(t, runtimeCfg.SuppressAutomaticLogging)
+	assert.True(t, runtimeCfg.InjectUserEnvVars)
+}
+
 func TestParseKfpMLflowRuntimeConfig_NoEnvVar_Failure(t *testing.T) {
 	viper.Set(commonmlflow.EnvMLflowConfig, "")
 
