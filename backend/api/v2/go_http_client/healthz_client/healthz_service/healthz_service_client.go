@@ -55,16 +55,16 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// HealthzServiceGetHealthz get healthz data.
+	// HealthzServiceGetHealthz get healthz data dot.
 	HealthzServiceGetHealthz(params *HealthzServiceGetHealthzParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*HealthzServiceGetHealthzOK, error)
 
-	// HealthzServiceGetHealthzContext get healthz data.
+	// HealthzServiceGetHealthzContext get healthz data dot.
 	HealthzServiceGetHealthzContext(ctx context.Context, params *HealthzServiceGetHealthzParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*HealthzServiceGetHealthzOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// HealthzServiceGetHealthz gets healthz data.
+// HealthzServiceGetHealthz gets healthz data dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -81,7 +81,7 @@ func (a *Client) HealthzServiceGetHealthz(params *HealthzServiceGetHealthzParams
 	return a.HealthzServiceGetHealthzContext(ctx, params, authInfo, opts...)
 }
 
-// HealthzServiceGetHealthzContext gets healthz data.
+// HealthzServiceGetHealthzContext gets healthz data dot.
 //
 // Do not use the deprecated [HealthzServiceGetHealthzParams.Context] with this method: it would be ignored.
 func (a *Client) HealthzServiceGetHealthzContext(ctx context.Context, params *HealthzServiceGetHealthzParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*HealthzServiceGetHealthzOK, error) {

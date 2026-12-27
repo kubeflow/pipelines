@@ -90,7 +90,7 @@
         ],
         "artifact_tasks": [
           {
-            "uuid": "6d88f60e-4e30-5474-b78d-d49ad2ebf6ec",
+            "uuid": "cf488448-e1e6-5ec9-aaf5-a69bfb152674",
             "artifact_id": "8252fe42-9cd7-570d-9be9-3cbface7753e",
             "task_id": "ea90e2f5-74e2-5c64-b0a0-434a8a749741",
             "type": "OUTPUT",
@@ -282,8 +282,7 @@
           {
             "source": "event:40",
             "reason": "dependent task execution:200 was skipped",
-            "severity": "error",
-            "target_uuid": "6d88f60e-4e30-5474-b78d-d49ad2ebf6ec"
+            "severity": "error"
           }
         ]
       },

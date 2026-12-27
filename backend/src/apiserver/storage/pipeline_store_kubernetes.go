@@ -202,6 +202,25 @@ func sortValueAsString(value interface{}) string {
 	return strings.ToLower(fmt.Sprint(value))
 }
 
+func (k *PipelineStoreKubernetes) GetPipelineName(ctx context.Context, id string) (string, error) {
+	pipeline, err := k.getK8sPipelineWithContext(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return pipeline.Name, nil
+}
+
+func (k *PipelineStoreKubernetes) GetPipelineVersionName(ctx context.Context, id string) (string, error) {
+	version, err := k.getK8sPipelineVersion(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if version.Spec.VersionName != "" {
+		return version.Spec.VersionName, nil
+	}
+	return version.Name, nil
+}
+
 func (k *PipelineStoreKubernetes) GetPipeline(pipelineId string) (*model.Pipeline, error) {
 	k8sPipeline, err := k.getK8sPipeline(pipelineId)
 	if err != nil {
@@ -750,6 +769,10 @@ func (k *PipelineStoreKubernetes) updateWithTimeout(updated ctrlclient.Object) e
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipeline(pipelineId string) (*v2beta1.Pipeline, error) {
+	return k.getK8sPipelineWithContext(context.Background(), pipelineId)
+}
+
+func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context, pipelineID string) (*v2beta1.Pipeline, error) {
 	pipelines := v2beta1.PipelineList{}
 
 	// Be careful, the deep copy is disabled here to reduce memory allocations.
@@ -760,30 +783,30 @@ func (k *PipelineStoreKubernetes) getK8sPipeline(pipelineId string) (*v2beta1.Pi
 		listOptions = append(listOptions, ctrlclient.InNamespace(common.GetPodNamespace()))
 	}
 
-	err := k.client.List(context.TODO(), &pipelines, listOptions...)
+	err := k.client.List(ctx, &pipelines, listOptions...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to list the pipelines")
 	}
 
 	for _, k8sPipeline := range pipelines.Items {
-		if string(k8sPipeline.UID) == pipelineId {
+		if string(k8sPipeline.UID) == pipelineID {
 			return &k8sPipeline, nil
 		}
 	}
 
 	// Fallback to not using the cache
-	err = k.clientNoCache.List(context.TODO(), &pipelines, listOptions...)
+	err = k.clientNoCache.List(ctx, &pipelines, listOptions...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to list the pipelines")
 	}
 
 	for _, k8sPipeline := range pipelines.Items {
-		if string(k8sPipeline.UID) == pipelineId {
+		if string(k8sPipeline.UID) == pipelineID {
 			return &k8sPipeline, nil
 		}
 	}
 
-	return nil, util.NewResourceNotFoundError("Pipeline", pipelineId)
+	return nil, util.NewResourceNotFoundError("Pipeline", pipelineID)
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipelineVersions(

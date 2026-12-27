@@ -511,8 +511,7 @@ func TestArtifactServer_ReplayAfterRetryCleanupFailsPrecondition(t *testing.T) {
 	_, _, _, generation, err := clientManager.RunStore().ClaimRunForRetry(runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), generation)
-	require.NoError(t, clientManager.ArtifactTaskStore().DeleteOutputArtifactTasksByTaskIDs([]string{task.UUID}))
-	require.NoError(t, clientManager.TaskStore().ResetTasksForRetry([]string{task.UUID}))
+	require.NoError(t, clientManager.TaskStore().ResetTasksForRetry(runID, generation, []string{task.UUID}))
 
 	_, err = s.CreateArtifact(context.Background(), staleRequest)
 	require.Error(t, err)
@@ -909,14 +908,6 @@ func (s *countingArtifactTaskStore) GetArtifactTask(id string) (*model.ArtifactT
 func (s *countingArtifactTaskStore) ListArtifactTasks(filterContexts []*model.FilterContext, ioType *model.IOType, opts *list.Options) ([]*model.ArtifactTask, int, string, error) {
 	s.listCalls++
 	return s.inner.ListArtifactTasks(filterContexts, ioType, opts)
-}
-
-func (s *countingArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteOutputArtifactTasksByTaskIDs(taskIDs)
-}
-
-func (s *countingArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteInputArtifactTasksByTaskIDs(taskIDs)
 }
 
 func TestArtifactServer_ListArtifactTasks_RejectsEmptyRunIDs(t *testing.T) {
@@ -2581,6 +2572,127 @@ func TestArtifactServer_ListArtifactTasks_PartialDenialOnTasks(t *testing.T) {
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied), "expected PermissionDenied, got %v", err)
 	assert.Nil(t, resp, "expected no associations returned on denial")
 	assert.Equal(t, 0, atsWrapper.listCalls, "expected storage list query not to be executed on denial")
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsEmptyNamespaceArtifactInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         serverRunID1,
+		K8SName:      "r1",
+		DisplayName:  "r1",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   serverRunID1,
+		Name:      "t1",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	emptyNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u1"),
+		Name:        "legacy-art",
+		Description: "single-user/legacy artifact",
+	})
+	require.NoError(t, err)
+
+	dashNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "-",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u2"),
+		Name:        "dash-art",
+		Description: "dash sentinel artifact",
+	})
+	require.NoError(t, err)
+
+	_, err = clientManager.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+		ArtifactID:  emptyNsArtifact.UUID,
+		TaskID:      task.UUID,
+		RunUUID:     serverRunID1,
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	// Single-user mode continues to allow querying legacy empty-namespace artifacts.
+	singleResp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		ArtifactIds: []string{emptyNsArtifact.UUID},
+	})
+	require.NoError(t, err)
+	require.Len(t, singleResp.GetArtifactTasks(), 1)
+	assert.Equal(t, 1, atsWrapper.listCalls)
+
+	// Multi-user mode must fail closed for both authenticated and unauthenticated requests.
+	viper.Set(common.MultiUserMode, "true")
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		artifactID string
+	}{
+		{"empty namespace unauthenticated", context.Background(), emptyNsArtifact.UUID},
+		{"empty namespace authenticated", ctxWithUser(), emptyNsArtifact.UUID},
+		{"dash namespace unauthenticated", context.Background(), dashNsArtifact.UUID},
+		{"dash namespace authenticated", ctxWithUser(), dashNsArtifact.UUID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atsWrapper.listCalls = 0
+			resp, err := s.ListArtifactTasks(tc.ctx, &apiv2.ListArtifactTasksRequest{
+				ArtifactIds: []string{tc.artifactID},
+			})
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "empty namespace")
+			assert.Nil(t, resp)
+			assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
+		})
+	}
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsTaskWithEmptyRunIDInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	orphanTask, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   "",
+		Name:      "orphan",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	resp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		TaskIds: []string{orphanTask.UUID},
+	})
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+	assert.Contains(t, err.Error(), "empty run ID")
+	assert.Nil(t, resp)
+	assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
 }
 
 func TestArtifactServer_RejectsOverlongOperationID(t *testing.T) {

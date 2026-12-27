@@ -105,10 +105,7 @@ func (f productionWriteFixture) retry(t *testing.T) {
 	_, _, _, generation, err := NewRunStore(f.dbs[0], util.NewFakeTimeForEpoch(), f.d).ClaimRunForRetry(f.runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), generation)
-	links := NewArtifactTaskStore(f.dbs[0], util.NewUUIDGenerator(), f.d)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{f.task.UUID}))
-	require.NoError(t, links.DeleteInputArtifactTasksByTaskIDs([]string{f.task.UUID}))
-	require.NoError(t, NewTaskStore(f.dbs[1], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), f.d).ResetTasksForRetry([]string{f.task.UUID}))
+	require.NoError(t, NewTaskStore(f.dbs[1], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), f.d).ResetTasksForRetry(f.runID, generation, []string{f.task.UUID}))
 }
 
 func countRetryCleanupRows(t *testing.T, db *sql.DB) (artifacts, links, identities int) {

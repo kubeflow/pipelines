@@ -21,11 +21,17 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+      checks: read
       statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.workflow_sha }}
+          # checkout v7 rejects an explicit fork merge SHA. Leave ref empty
+          # only when the default checkout pins the same trusted revision.
+          ref: >-
+            ${{ !(github.event_name == 'pull_request_target' &&
+                 github.event.action == 'closed' && github.event.pull_request.merged &&
+                 github.sha == github.workflow_sha) && github.workflow_sha || '' }}
           persist-credentials: false
       - id: policy
         name: Read inactive-by-default queue policy

@@ -79,6 +79,21 @@ class DependabotConfigTest(unittest.TestCase):
                 )
             )
 
+    def test_third_party_images_are_unquoted_for_dependabot(self):
+        # Dependabot parses quoted images but cannot rewrite them in YAML.
+        root = REPOSITORY_ROOT / 'manifests/kustomize/third-party'
+        quoted_image = re.compile(
+            r"""^\s*(?:-\s+)?image:\s+["']""", re.MULTILINE
+        )
+        for manifest in root.rglob('*'):
+            if manifest.suffix in {'.yaml', '.yml'}:
+                with self.subTest(manifest=manifest.relative_to(root)):
+                    self.assertIsNone(
+                        quoted_image.search(
+                            manifest.read_text(encoding='utf-8')
+                        )
+                    )
+
     def test_mysql_updates_stay_on_lts_without_blocking_patches(self):
         docker_updates = {
             update.get('target-branch', 'main'): update
@@ -394,6 +409,13 @@ class DependabotConfigTest(unittest.TestCase):
                 {'dependency-name': 'protobuf', 'versions': ['>=7']},
                 job['ignore'],
             )
+        for job in self.release_pip_updates():
+            sdk_job = '/sdk/python' in job['directories']
+            for rule in (
+                {'dependency-name': 'docformatter', 'versions': ['1.7.8']},
+                {'dependency-name': 'isort', 'versions': ['>=7']},
+            ):
+                self.assertEqual(rule in job['ignore'], sdk_job)
         self.assertIn(
             {
                 'dependency-name': 'https://github.com/pycqa/docformatter',

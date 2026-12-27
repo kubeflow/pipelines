@@ -13,6 +13,8 @@
 # limitations under the License.
 """Constants."""
 
+import re
+
 # KFP Python executor flags. Component and pipeline preview opt-outs both
 # compile to the disable flag because task arguments always reach the producer.
 DISABLE_ARTIFACT_PREVIEWS_FLAG = '--disable_artifact_previews'
@@ -20,6 +22,16 @@ ARTIFACT_PREVIEW_SCHEMA_ONLY_FLAG = '--artifact_preview_schema_only'
 
 # Workspace-related constants
 WORKSPACE_MOUNT_PATH = '/kfp-workspace'
+# Matches the workspace mount path as a path of its own, as
+# mentionsWorkspacePath does in the backend driver, which mounts the workspace
+# for such a value. It matches in --out=/kfp-workspace/data and
+# /kfp-workspace:/opt/lib, but not in /kfp-workspace-backup/x or
+# s3://bucket/kfp-workspace/x.
+WORKSPACE_MOUNT_PATH_PATTERN = re.compile(
+    r'(?<![a-zA-Z0-9/._~-])'
+    + re.escape(WORKSPACE_MOUNT_PATH)
+    + r'(?![a-zA-Z0-9._~-])'
+)
 
 # Unit constants for k8s size string.
 _E = 10**18  # Exa

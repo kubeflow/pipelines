@@ -44,12 +44,21 @@ PACKAGE_PATHS = {
 
 
 class PythonPackagingTest(unittest.TestCase):
+    def test_soupsieve_is_patched_across_all_python_markers(self) -> None:
+        lock = tomllib.loads((ROOT / 'uv.lock').read_text())
+        for package in lock['package']:
+            if package['name'] == 'soupsieve':
+                with self.subTest(version=package['version']):
+                    self.assertGreaterEqual(
+                        int(package['version'].split('.')[0]), 4
+                    )
+
     def test_gcpc_and_protobuf_supported_dependency_graph(self) -> None:
         workspace = tomllib.loads((ROOT / 'pyproject.toml').read_text())
         sdk = tomllib.loads((ROOT / 'sdk/python/pyproject.toml').read_text())
         lock = tomllib.loads((ROOT / 'uv.lock').read_text())
         self.assertIn(
-            'google-cloud-pipeline-components>=2.23.0',
+            'google-cloud-pipeline-components>=2.23.1',
             workspace['project']['optional-dependencies']['test'],
         )
         for requirements in (
@@ -69,9 +78,55 @@ class PythonPackagingTest(unittest.TestCase):
                     int, versions['google-cloud-pipeline-components'].split('.')
                 )
             ),
-            (2, 23, 0),
+            (2, 23, 1),
         )
         self.assertEqual(versions['protobuf'].split('.')[0], '6')
+
+    def test_status_proto_frontend_script_triggers_ci(self) -> None:
+        workflow = yaml.load(
+            (ROOT / '.github/workflows/ci-scripts-tests.yml').read_text(),
+            Loader=yaml.BaseLoader,
+        )
+        self.assertIn(
+            'frontend/scripts/pipelinespec.sh',
+            workflow['on']['pull_request']['paths'],
+        )
+
+    def test_status_proto_offline(self) -> None:
+        source = Path('backend/api/v2/google/rpc/status.proto')
+        for directory, command in (
+            ('api', ['make', 'fetch-googleapis']),
+            ('frontend', ['bash', 'scripts/pipelinespec.sh']),
+        ):
+            with (
+                self.subTest(directory=directory),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                for path in (
+                    source,
+                    Path('api/Makefile'),
+                    Path('frontend/scripts/pipelinespec.sh'),
+                ):
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / path, root / path)
+                for tool in ('wget', 'curl', 'protoc'):
+                    stub = root / tool
+                    code = 0 if tool == 'protoc' else 22
+                    stub.write_text(f'#!/bin/sh\nexit {code}\n')
+                    stub.chmod(0o755)
+                target = root / 'api/v2alpha1/google/rpc/status.proto'
+                target.parent.mkdir(parents=True)
+                target.write_text('partial download')
+                subprocess.run(
+                    command,
+                    cwd=root / directory,
+                    env={'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'},
+                    check=True,
+                )
+                self.assertEqual(
+                    target.read_bytes(), (ROOT / source).read_bytes()
+                )
 
     def test_backend_compiler_reuses_proto_downloader(self) -> None:
         """Keep compiler dependencies and retry behavior in the API
@@ -83,6 +138,8 @@ class PythonPackagingTest(unittest.TestCase):
             .split('# 3. Start', 1)[0]
         )
         self.assertIn('COPY api/Makefile ./api/Makefile', compiler)
+        source = 'backend/api/v2/google/rpc/status.proto'
+        self.assertIn(f'COPY {source} ./{source}', compiler)
         self.assertIn(
             'RUN make -C api fetch-protos && \\\n'
             '    python3 /workspace/api/v2alpha1/python/generate_proto.py',
@@ -504,14 +561,14 @@ class PythonPackagingTest(unittest.TestCase):
                 swagger.write_text(canonical_spec)
                 fake_bin = root / 'bin'
                 fake_bin.mkdir()
+                bundled_jar = root / 'openapi-generator-cli-4.3.1.jar'
+                bundled_jar.write_bytes(b'fixture generator')
                 curl = fake_bin / 'curl'
                 curl.write_text(
-                    f'#!{sys.executable}\n'
-                    'from pathlib import Path\n'
-                    'import sys\n'
-                    "Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(b'fake jar')\n"
+                    '#!/bin/sh\necho "unexpected Maven request" >&2\nexit 22\n'
                 )
                 curl.chmod(0o755)
+                (fake_bin / 'sleep').symlink_to(shutil.which('true'))
                 java = fake_bin / 'java'
                 java.write_text(
                     f'#!{sys.executable}\n'
@@ -520,6 +577,8 @@ class PythonPackagingTest(unittest.TestCase):
                     from pathlib import Path
                     import sys
                     args = sys.argv[1:]
+                    assert args[0] == '-jar'
+                    assert Path(args[1]).read_bytes() == b'fixture generator'
                     config = json.loads(Path(args[args.index('-c') + 1]).read_text())
                     spec = json.loads(Path(args[args.index('-i') + 1]).read_text())
                     assert set(spec['paths']) == {'/apis/v2beta1/healthz', '/apis/v2beta1/runs/{run_id}'}
@@ -548,6 +607,7 @@ class PythonPackagingTest(unittest.TestCase):
                         'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}',
                         'API_VERSION': api_version,
                         'TMPDIR': str(root),
+                        'KFP_OPENAPI_GENERATOR_JAR': './' + bundled_jar.name,
                     },
                     capture_output=True,
                     text=True,

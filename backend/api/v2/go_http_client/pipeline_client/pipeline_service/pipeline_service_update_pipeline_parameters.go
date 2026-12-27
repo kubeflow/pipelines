@@ -148,7 +148,7 @@ func (o *PipelineServiceUpdatePipelineParams) WithPipelinePipelineID(pipelinePip
 	return o
 }
 
-// SetPipelinePipelineID adds the pipelinePipelineId to the pipeline service update pipeline params.
+// SetPipelinePipelineID adds the pipelinePipelineID to the pipeline service update pipeline params.
 func (o *PipelineServiceUpdatePipelineParams) SetPipelinePipelineID(pipelinePipelineID string) {
 	o.PipelinePipelineID = pipelinePipelineID
 }

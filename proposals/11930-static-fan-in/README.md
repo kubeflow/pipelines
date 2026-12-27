@@ -357,13 +357,19 @@ or artifact list.
 
 KFP v3 stores artifacts and task relationships in the native KFP task and
 artifact APIs rather than ML Metadata. Static artifact lists must preserve
-authored order and duplicates through those APIs and across nested DAG
-boundaries. `ArtifactTask` in `backend/api/v2/artifact.proto` therefore gains
-an `optional int64 collection_position`. The v2beta1 compatibility aliases
-expose the same field, and already-built clients ignore it. Hydration orders
-static list members by that position, and relationship uniqueness includes
-the position so a list such as `[a, b, a]` remains valid. Loop collection
-continues to use its existing iteration identity.
+authored order and duplicates across nested DAG boundaries without changing the
+`ArtifactTask` API or database schema. Two list items can resolve to the same
+artifact ID, either because the same output is repeated or because separate
+tasks share an artifact, such as two importers of the same URI with
+`reimport=False`. The compiled pipeline specification already records the
+order, so the resolver keeps every item.
+The driver therefore builds a list consumer's executor input from the list
+items in specification order. When a nested DAG forwards a list input, the
+driver follows the component-input bindings up through parent DAG task
+specifications to the original list and resolves its items in the scope that
+defined it. Task relationships record each distinct member once, so the run API
+does not define list order or repetition; the pipeline specification does.
+Loop collection continues to use its existing iteration identity.
 
 ### KFP Local Considerations
 
@@ -413,8 +419,8 @@ values, missing or scalar destinations, incompatible
 artifact schemas, dependency inference, and ordered resolution. Resolution
 tests will verify that numbers, booleans, and strings containing quotes or
 backslashes keep their types and values. A nested remote artifact regression
-will verify exact count, order, and duplicates with `[a, b, a]` through the
-native task and artifact APIs. `kfp.local` tests will execute both input kinds.
+will verify exact count, order, and duplicates with `[a, b, a]` in the
+consumer's executor input. `kfp.local` tests will execute both input kinds.
 
 Frontend tests will use multiple producers with the same output key and a
 repeated member, verifying every unique dependency edge and the exact ordered

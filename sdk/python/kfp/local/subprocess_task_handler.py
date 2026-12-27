@@ -148,32 +148,31 @@ def run_local_subprocess(
 def replace_python_executable(
     full_command: List[str], new_executable: str
 ) -> List[str]:
-    """Replaces the 'python3' string in each element of the full_command with
-    the new_executable. It does not replace the python executable in the user
-    code.
+    """Replaces Python executables in SDK-generated command strings, not
+    arguments.
 
     Args:
-        full_command: Commands and args.
+        full_command: SDK-generated split argv command and arguments.
         new_executable: The Python executable to use for local execution.
 
     Returns:
         The updated commands and args.
     """
-    user_code_index = None
     new_full_command = []
 
     for i, el in enumerate(full_command):
-        if (
-            user_code_index is None
-            and '"$program_path/ephemeral_component.py"' in el
-            and '"$@"' in el
-        ):
-            user_code_index = i + 1
+        is_command_string = (i == 0 and el == 'python3') or (
+            i > 0 and full_command[i - 1] in ('-c', '-ec')
+        )
 
-        if i != user_code_index:
-            new_full_command.append(el.replace('python3', f'{new_executable}'))
+        if is_command_string:
+            if i == 0:
+                new_full_command.append(new_executable)
+            else:
+                new_full_command.append(
+                    el.replace('python3 -m ', f'{new_executable} -m ')
+                )
         else:
-            # It's important to skip the user code so we don't errantly replace the Jupyter Notebook kernel name.
             new_full_command.append(el)
 
     return new_full_command
@@ -228,7 +227,6 @@ def environment(
                     # Then install setuptools and wheel
                     # For Python 3.13+, require setuptools>=70.0.0 (needed for 3.13 compatibility)
                     # For older versions, just upgrade to latest compatible version
-                    # Check the venv Python version (venv.create uses current interpreter, so this matches)
                     if sys.version_info >= (3, 13):
                         setuptools_req = 'setuptools>=70.0.0'
                     else:

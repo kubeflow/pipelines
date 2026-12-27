@@ -17,6 +17,14 @@ import * as k8sHelper from '../k8s-helper.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 
+function decodePodQueryParams(podname: unknown, podnamespace: unknown): [string, string] | null {
+  try {
+    return [decodeURIComponent(podname as string), decodeURIComponent(podnamespace as string)];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Get pod info handlers.
  */
@@ -25,11 +33,11 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
     const { podname, podnamespace } = req.query;
     if (!podname) {
       // 422 status code "Unprocessable entity", refer to https://stackoverflow.com/a/42171674
-      res.status(422).send('podname argument is required');
+      res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
     if (!podnamespace) {
-      res.status(422).send('podnamespace argument is required');
+      res.status(422).type('text/plain').send('podnamespace argument is required');
       return;
     }
 
@@ -44,36 +52,40 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
         req,
       );
       if (authError) {
-        res.status(403).send('Access denied to namespace');
+        res.status(403).type('text/plain').send('Access denied to namespace');
         return;
       }
     } catch (error) {
       console.error('Authorization error:', error);
-      res.status(500).send('Authorization check failed');
+      res.status(500).type('text/plain').send('Authorization check failed');
       return;
     }
 
-    const podName = decodeURIComponent(podname as string);
-    const podNamespace = decodeURIComponent(podnamespace as string);
+    const decoded = decodePodQueryParams(podname, podnamespace);
+    if (!decoded) {
+      res.status(400).type('text/plain').send('Invalid URL-encoded podname or podnamespace');
+      return;
+    }
+    const [podName, podNamespace] = decoded;
 
     const [pod, err] = await k8sHelper.getPod(podName, podNamespace);
     if (err) {
       const { message, additionalInfo } = err;
       console.error(message, additionalInfo);
-      res.status(500).send(message);
+      res.status(500).type('text/plain').send(message);
       return;
     }
-    res.status(200).send(JSON.stringify(pod));
+    res.status(200).json(pod);
   };
 
   const podEventsHandler: Handler = async (req, res) => {
     const { podname, podnamespace } = req.query;
     if (!podname) {
-      res.status(422).send('podname argument is required');
+      res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
     if (!podnamespace) {
-      res.status(422).send('podnamespace argument is required');
+      res.status(422).type('text/plain').send('podnamespace argument is required');
       return;
     }
 
@@ -88,26 +100,30 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
         req,
       );
       if (authError) {
-        res.status(403).send('Access denied to namespace');
+        res.status(403).type('text/plain').send('Access denied to namespace');
         return;
       }
     } catch (error) {
       console.error('Authorization error:', error);
-      res.status(500).send('Authorization check failed');
+      res.status(500).type('text/plain').send('Authorization check failed');
       return;
     }
 
-    const podName = decodeURIComponent(podname as string);
-    const podNamespace = decodeURIComponent(podnamespace as string);
+    const decoded = decodePodQueryParams(podname, podnamespace);
+    if (!decoded) {
+      res.status(400).type('text/plain').send('Invalid URL-encoded podname or podnamespace');
+      return;
+    }
+    const [podName, podNamespace] = decoded;
 
     const [eventList, err] = await k8sHelper.listPodEvents(podName, podNamespace);
     if (err) {
       const { message, additionalInfo } = err;
       console.error(message, additionalInfo);
-      res.status(500).send(message);
+      res.status(500).type('text/plain').send(message);
       return;
     }
-    res.status(200).send(JSON.stringify(eventList));
+    res.status(200).json(eventList);
   };
 
   return { podInfoHandler, podEventsHandler };

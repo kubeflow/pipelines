@@ -33,6 +33,60 @@ def pod(image: str, *, deleting: bool = False, ready: bool = True) -> dict:
     }
 
 
+class AuthorizationRolloutTest(unittest.TestCase):
+    def test_rollout_waits_for_only_authorized_ready_pods(self):
+        def replica(app, container, flag):
+            return {
+                'metadata': {'name': app + '-new', 'labels': {'app': app}},
+                'spec': {
+                    'containers': [
+                        {
+                            'name': container,
+                            'env': [
+                                {'name': flag, 'value': 'true'},
+                                {
+                                    'name': 'KUBEFLOW_USERID_HEADER',
+                                    'value': 'kubeflow-userid',
+                                },
+                                {'name': 'KUBEFLOW_USERID_PREFIX'},
+                            ],
+                        }
+                    ]
+                },
+                'status': {'conditions': [{'type': 'Ready', 'status': 'True'}]},
+            }
+
+        api = replica('ml-pipeline', 'ml-pipeline-api-server', 'MULTIUSER')
+        ui = replica('ml-pipeline-ui', 'ml-pipeline-ui', 'ENABLE_AUTHZ')
+        for current, peer in [(ui, api), (api, ui)]:
+            with self.subTest(app=current['metadata']['name']):
+                draining = copy.deepcopy(current)
+                draining['metadata'].update(name='old', deletionTimestamp='now')
+                stale = copy.deepcopy(current)
+                stale['spec']['containers'][0]['env'][0]['value'] = 'false'
+                starting = copy.deepcopy(current)
+                starting['status']['conditions'] = []
+                snapshots = [
+                    [current, peer, draining],
+                    [peer],
+                    [stale, peer],
+                    [starting, peer],
+                    [current, peer],
+                ]
+
+                def kube(*args, **kwargs):
+                    if 'pods' in args:
+                        return json.dumps({'items': snapshots.pop(0)})
+                    return '{}'
+
+                with (
+                    mock.patch.object(deployed, 'kube', side_effect=kube),
+                    mock.patch.object(deployed.time, 'sleep'),
+                ):
+                    deployed.enable_multiuser_authz()
+                self.assertEqual(len(snapshots), 0)
+
+
 class ViewerLifecycleTest(unittest.TestCase):
     def create_with_pods(
         self, snapshots: list[list[dict]]

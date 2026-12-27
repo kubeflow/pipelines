@@ -126,6 +126,7 @@ swagger_version=$(cd /tmp/api-generator-tools && go mod edit -json | jq -er '.Re
 swagger version | grep -F "${swagger_version#v}"
 go version
 java -version
+test "$(java -jar /usr/local/share/openapi-generator-cli-4.3.1.jar version)" = 4.3.1
 python3 -c 'import setuptools'
 backend/api/hack/generator.sh
 backend/api/build_kfp_server_api_python_package.sh

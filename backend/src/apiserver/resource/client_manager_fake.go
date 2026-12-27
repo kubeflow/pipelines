@@ -156,6 +156,11 @@ func (f *FakeClientManager) SetPipelineStore(pipelineStore storage.PipelineStore
 	f.pipelineStore = pipelineStore
 }
 
+// SetJobStore replaces the job store. Intended for tests that count lookups.
+func (f *FakeClientManager) SetJobStore(jobStore storage.JobStoreInterface) {
+	f.jobStore = jobStore
+}
+
 func (f *FakeClientManager) ObjectStore() storage.ObjectStore {
 	return f.objectStore
 }

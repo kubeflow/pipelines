@@ -799,18 +799,31 @@ func (c *Controller) updateStatus(
 	workHistoryWasUpdated := !equality.Semantic.DeepEqual(swf.Status.WorkflowHistory, swfCopy.Status.WorkflowHistory)
 	triggerWasUpdated := !equality.Semantic.DeepEqual(swf.Status.Trigger, swfCopy.Status.Trigger)
 	labelsWasUpdated := !equality.Semantic.DeepEqual(swf.Labels, swfCopy.Labels)
-	var updated = conditionsWasUpdated ||
+	observedGenerationWasUpdated := swf.Status.ObservedGeneration != swfCopy.Status.ObservedGeneration
+	statusWasUpdated := conditionsWasUpdated ||
 		workHistoryWasUpdated ||
 		triggerWasUpdated ||
-		labelsWasUpdated
+		observedGenerationWasUpdated
 
-	// Until #38113 is merged, we must use Update instead of UpdateStatus to
-	// update the Status block of the ScheduledWorkflow. UpdateStatus will not
-	// allow changes to the Spec of the resource, which is ideal for ensuring
-	// nothing other than resource status has been updated.
-	if updated {
+	// Persist metadata labels via Update (without altering metadata.generation) and
+	// status changes via the /status subresource so status writes do not bump
+	// metadata.generation.
+	if labelsWasUpdated {
+		desiredStatus := swfCopy.Status.DeepCopy()
 		startTime := time.Now()
 		err := c.swfClient.Update(ctx, swf.Namespace, swfCopy)
+		if err != nil {
+			processNextItemOperationDuration.WithLabelValues("swfupdate", "error").Observe(time.Since(startTime).Seconds())
+			return err
+		}
+		processNextItemOperationDuration.WithLabelValues("swfupdate", "ok").Observe(time.Since(startTime).Seconds())
+		if desiredStatus != nil {
+			swfCopy.Status = *desiredStatus
+		}
+	}
+	if statusWasUpdated {
+		startTime := time.Now()
+		err := c.swfClient.UpdateStatus(ctx, swf.Namespace, swfCopy)
 		if err != nil {
 			processNextItemOperationDuration.WithLabelValues("swfupdate", "error").Observe(time.Since(startTime).Seconds())
 		} else {

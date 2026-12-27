@@ -140,6 +140,7 @@ for (const path of JSON.parse(process.argv[1])) {
             'ci-passed-stale-revoke.yml',
             'merge-queue-admission.yml',
             'merge-queue-recovery.yml',
+            'ci-image-recovery.yml',
         ]:
             workflow = yaml.safe_load(
                 (root / '.github/workflows' / name).read_text()
@@ -169,6 +170,7 @@ for (const path of JSON.parse(process.argv[1])) {
                 'merge_group',
                 'queue_admission',
                 'wake_admission',
+                'image_recovery',
             },
         )
         action = yaml.safe_load(

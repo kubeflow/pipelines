@@ -135,7 +135,7 @@ func (o *RunServiceRetryRunParams) WithExperimentID(experimentID *string) *RunSe
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service retry run params.
+// SetExperimentID adds the experimentID to the run service retry run params.
 func (o *RunServiceRetryRunParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }
@@ -146,7 +146,7 @@ func (o *RunServiceRetryRunParams) WithRunID(runID string) *RunServiceRetryRunPa
 	return o
 }
 
-// SetRunID adds the runId to the run service retry run params.
+// SetRunID adds the runID to the run service retry run params.
 func (o *RunServiceRetryRunParams) SetRunID(runID string) {
 	o.RunID = runID
 }

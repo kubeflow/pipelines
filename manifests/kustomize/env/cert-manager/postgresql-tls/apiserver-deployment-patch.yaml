@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline
+spec:
+  template:
+    spec:
+      containers:
+        - name: ml-pipeline-api-server
+          volumeMounts:
+            - name: postgres-tls-ca
+              mountPath: /etc/postgres-tls-ca
+              readOnly: true
+      volumes:
+        - name: postgres-tls-ca
+          secret:
+            secretName: postgres-tls-ca
+            # Only the CA certificate; never the CA's private key.
+            items:
+              - key: ca.crt
+                path: ca.crt

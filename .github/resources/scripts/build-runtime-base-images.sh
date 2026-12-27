@@ -24,6 +24,7 @@ pull_and_save_runtime_base_images \
   "${artifacts_path}/runtime-base-images.tar"
 
 retry 3 30 env DOCKER_BUILDKIT=1 docker build \
+  --network=none \
   --file test_data/sdk_compiled_pipelines/valid/critical/modelcar/Dockerfile \
   --tag registry.domain.local/modelcar:test \
   .

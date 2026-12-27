@@ -68,20 +68,23 @@ export const queryKeys = {
     ['artifact_visualization_key', { id: artifactId }] as const,
 
   taskLogs: (
+    runId: string | undefined,
     taskId?: string,
     taskState?: string,
     namespace?: string,
     sourceIdentity?: string,
     sourceFinished?: boolean,
-  ) => ['task_logs', { taskId, taskState, namespace, sourceIdentity, sourceFinished }] as const,
+  ) =>
+    ['task_logs', { runId, taskId, taskState, namespace, sourceIdentity, sourceFinished }] as const,
 
   driverLogs: (
+    runId: string | undefined,
     taskId?: string,
     taskState?: string,
     namespace?: string,
     logUri?: string,
     sourceFinished?: boolean,
-  ) => ['driver_logs', { taskId, taskState, namespace, logUri, sourceFinished }] as const,
+  ) => ['driver_logs', { runId, taskId, taskState, namespace, logUri, sourceFinished }] as const,
 
   // --- Pipeline & version ---
 

@@ -43,7 +43,7 @@ type failingArchiveExperimentStore struct {
 	storage.ExperimentStoreInterface
 }
 
-func (f *failingArchiveExperimentStore) ArchiveExperiment(_ string) error {
+func (f *failingArchiveExperimentStore) ArchiveExperiment(_ string, _ map[string]int64) error {
 	return errors.New("injected DB failure on ArchiveExperiment")
 }
 
@@ -101,7 +101,7 @@ func useStatefulSwfClient(manager *ResourceManager, failOn ...string) *statefulP
 	return swf
 }
 
-// addSecondJob seeds a second enabled job, sorted after "j1", and its enabled
+// addSecondJob seeds a second enabled job, with a UUID sorted after the first job, and its enabled
 // ScheduledWorkflow. They are written to the stores directly because the fake
 // ScheduledWorkflow client gives every created object the same UID, which
 // CreateJob uses as the job UUID.
@@ -194,7 +194,7 @@ func TestArchiveExperiment_LaterPatchFails_SplitStateAndRetryConverges(t *testin
 
 	err := manager.ArchiveExperiment(context.Background(), first.ExperimentId)
 	require.ErrorContains(t, err, "Failed to disable job")
-	require.Equal(t, []string{first.K8SName}, swf.patched, "jobs are processed in display-name order")
+	require.Equal(t, []string{first.K8SName}, swf.patched, "jobs are processed in UUID order")
 	require.False(t, swfEnabled(t, store, first), "the successful patch is not rolled back")
 	require.True(t, swfEnabled(t, store, second))
 	requireJobEnabledInDB(t, manager, first, true)
@@ -229,4 +229,25 @@ func TestArchiveExperiment_DBWriteFails_SplitStateAndRetryConverges(t *testing.T
 	manager.experimentStore = realExperimentStore
 	require.NoError(t, manager.ArchiveExperiment(context.Background(), first.ExperimentId))
 	requireArchivedConsistently(t, store, manager, first.ExperimentId, first, second)
+}
+
+func TestArchiveExperiment_DelayedEnablePreservesArchivedMode(t *testing.T) {
+	store, manager, job := initWithJob(t)
+	defer store.Close()
+	ctx := context.Background()
+	manager.swfClient = generationSwfClient{SwfClientInterface: manager.swfClient}
+	require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, false))
+	manager.swfClient = generationSwfClient{
+		SwfClientInterface: store.SwfClient(),
+		afterPatch: func(patched *swfapi.ScheduledWorkflow) {
+			if patched.Spec.Enabled {
+				// Enable is already applied in Kubernetes. Complete the newer
+				// archive before letting Enable persist its stale response.
+				require.NoError(t, manager.ArchiveExperiment(ctx, job.ExperimentId))
+				requireArchivedConsistently(t, store, manager, job.ExperimentId, job)
+			}
+		},
+	}
+	require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, true))
+	requireArchivedConsistently(t, store, manager, job.ExperimentId, job)
 }

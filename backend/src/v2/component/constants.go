@@ -27,4 +27,7 @@ const (
 	// Workspace-related constants
 	WorkspaceVolumeName = "kfp-workspace"
 	WorkspaceMountPath  = "/kfp-workspace"
+	// WorkspacePathPlaceholder is replaced by WorkspaceMountPath in parameter
+	// values.
+	WorkspacePathPlaceholder = "{{$.workspace_path}}"
 )

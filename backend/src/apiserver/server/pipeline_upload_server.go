@@ -18,7 +18,6 @@ Package server contains the implementation of the pipeline upload server.
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -188,6 +187,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	}
 
 	if s.options.CollectMetrics {
+		pipelineCount.Inc()
 		pipelineVersionCount.Inc()
 	}
 
@@ -372,12 +372,11 @@ func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, pipel
 	resourceAttributes.Version = common.RbacPipelinesVersion
 	resourceAttributes.Resource = common.RbacResourceTypePipelines
 
-	ctx := context.Background()
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
-	ctx = metadata.NewIncomingContext(ctx, md)
+	ctx := metadata.NewIncomingContext(r.Context(), md)
 
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {

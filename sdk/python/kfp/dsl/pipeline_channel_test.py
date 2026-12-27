@@ -13,10 +13,16 @@
 # limitations under the License.
 """Tests for kfp.dsl.pipeline_channel."""
 
+import operator
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from typing import List
 
 from absl.testing import parameterized
+from google.protobuf import json_format
 
 from kfp import dsl
 from kfp.dsl import Artifact, Dataset, Output, pipeline_channel
@@ -53,6 +59,55 @@ class PipelineChannelTest(parameterized.TestCase):
                 task_name='task1',
                 value=123,
             )
+
+    @parameterized.parameters(
+        ('Integer', 0),
+        ('Boolean', False),
+        ('String', ''),
+    )
+    def test_task_name_and_falsey_value_both_set(self, channel_type, value):
+        with self.assertRaisesRegex(
+            ValueError, 'task_name and value cannot be both set.'
+        ):
+            pipeline_channel.PipelineParameterChannel(
+                name='channel',
+                channel_type=channel_type,
+                task_name='task',
+                value=value,
+            )
+
+    @parameterized.parameters(
+        ('Integer', 0),
+        ('Boolean', False),
+        ('String', ''),
+    )
+    def test_falsey_value_without_task_name_is_valid(self, channel_type, value):
+        channel = pipeline_channel.PipelineParameterChannel(
+            name='channel',
+            channel_type=channel_type,
+            value=value,
+        )
+        self.assertEqual(channel.value, value)
+        self.assertIsNone(channel.task_name)
+
+    def test_task_name_without_value_is_valid(self):
+        channel = pipeline_channel.PipelineParameterChannel(
+            name='channel',
+            channel_type='String',
+            task_name='task',
+        )
+        self.assertEqual(channel.task_name, 'task')
+        self.assertIsNone(channel.value)
+
+    def test_empty_task_name_with_falsey_value_is_valid(self):
+        channel = pipeline_channel.create_pipeline_channel(
+            name='channel',
+            channel_type='Integer',
+            task_name='',
+            value=0,
+        )
+        self.assertIsNone(channel.task_name)
+        self.assertEqual(channel.value, 0)
 
     def test_invalid_type(self):
         with self.assertRaisesRegex(
@@ -534,6 +589,154 @@ class TestOneOfInputValidation(unittest.TestCase):
             return dsl.OneOf(t1.output, t2.output)
 
         self.assertIsNotNone(my_pipeline.pipeline_spec)
+
+
+class TestConditionNoneOperand(unittest.TestCase):
+    OPERATORS = (
+        operator.eq,
+        operator.ne,
+        operator.lt,
+        operator.le,
+        operator.gt,
+        operator.ge,
+    )
+    MESSAGE = r'None is not a supported operand'
+
+    def test_pipeline_parameter_compared_to_none_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline(x: str):
+                        with dsl.If(op(x, None)):
+                            print_and_return(text='a')
+
+    def test_task_output_compared_to_none_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline():
+                        t = print_and_return(text='a')
+                        with dsl.If(op(t.output, None)):
+                            print_and_return(text='b')
+
+    def test_none_on_the_left_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline(x: str):
+                        with dsl.If(op(None, x)):
+                            print_and_return(text='a')
+
+    def test_elif_and_condition_raise(self):
+        with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+            @dsl.pipeline
+            def my_pipeline(x: str):
+                with dsl.If(x == 'a'):
+                    print_and_return(text='a')
+                with dsl.Elif(x == None):
+                    print_and_return(text='b')
+
+        with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+            @dsl.pipeline
+            def my_pipeline_condition(x: str):
+                with dsl.Condition(x != None):
+                    print_and_return(text='a')
+
+    def test_string_none_still_works(self):
+
+        @dsl.pipeline
+        def my_pipeline(x: str):
+            with dsl.If(x == 'None'):
+                print_and_return(text='a')
+
+        # the literal string 'None' must still reach the compiled condition
+        spec_json = json_format.MessageToJson(my_pipeline.pipeline_spec)
+        self.assertIn(
+            "inputs.parameter_values['pipelinechannel--x'] == 'None'",
+            spec_json,
+        )
+
+    def test_none_operand_raises_under_python_O(self):
+        # assert statements are stripped under -O, so the check must be a
+        # real raise. Run in a subprocess to exercise the -O interpreter.
+        # The script goes in a file because @dsl.component reads the
+        # source of the decorated function.
+        script = """
+import operator
+import sys
+
+# under -O asserts are stripped and __debug__ is False
+if __debug__:
+    sys.exit(2)
+
+from kfp import dsl
+
+
+@dsl.component
+def echo(text: str) -> str:
+    return text
+
+
+def raises_value_error(build):
+    try:
+        build()
+    except ValueError as e:
+        return 'None is not a supported operand' in str(e)
+    return False
+
+
+def param_case(op):
+    @dsl.pipeline
+    def p(x: str):
+        with dsl.If(op(x, None)):
+            echo(text='a')
+
+
+def output_case(op):
+    @dsl.pipeline
+    def p():
+        t = echo(text='a')
+        with dsl.If(op(t.output, None)):
+            echo(text='b')
+
+
+OPERATORS = (
+    operator.eq,
+    operator.ne,
+    operator.lt,
+    operator.le,
+    operator.gt,
+    operator.ge,
+)
+failures = []
+for op in OPERATORS:
+    for name, case in (('parameter', param_case), ('output', output_case)):
+        if not raises_value_error(lambda: case(op)):
+            failures.append(f'{name} {op.__name__}')
+if failures:
+    print('did not raise ValueError:', failures)
+    sys.exit(1)
+"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            script_path = os.path.join(tmp_dir, 'none_operand_script.py')
+            with open(script_path, 'w') as f:
+                f.write(script)
+            result = subprocess.run(
+                [sys.executable, '-O', script_path],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(
+            result.returncode, 0, msg=result.stdout + result.stderr
+        )
 
 
 if __name__ == '__main__':

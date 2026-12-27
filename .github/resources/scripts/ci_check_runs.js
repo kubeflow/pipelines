@@ -14,6 +14,8 @@
 
 'use strict';
 
+const {setTimeout: sleep} = require('node:timers/promises');
+const {REGISTRATION_GRACE_MS} = require('./ci_expected_workflows');
 const EXCLUDED = /^(?:check_ci_status(?: \(.*\))?|queue_admission|Cleanup artifacts|Upload results|Agent|Prepare)$/;
 const OWN_WORKFLOW_PATH = '.github/workflows/ci-checks.yml';
 const ACTIVE = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -33,27 +35,53 @@ function validateState(item, label) {
   }
 }
 
+class CollectionChanged extends Error {}
+
+// New checks can shift page boundaries during registration. Never combine
+// pages from different attempts or retry unrelated GitHub API errors.
+async function readPages(route, field, options) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await readSnapshot(route, field, options);
+    } catch (error) {
+      if (!(error instanceof CollectionChanged) || retry >= 3) throw error;
+      const backoff = 250 * 2 ** retry;
+      await sleep(backoff + Math.floor(Math.random() * backoff));
+    }
+  }
+}
+
 // Validate total_count on every page instead of approving a partial snapshot.
 // The head-filtered Actions endpoint caps results at 1,000. Reject the boundary
 // for every collection so an API limit never silently omits evidence.
-async function readPages(route, field, options) {
+async function readSnapshot(route, field, options) {
   const records = [];
-  const ids = new Set();
+  const firstPage = new Map();
   let total = null;
   for (let page = 1; page <= 10; page++) {
     const response = await route({...options, per_page: 100, page});
     const data = response?.data;
     if (!Number.isSafeInteger(data?.total_count) || data.total_count < 0 ||
-        data.total_count >= 1000 || !Array.isArray(data[field]) || data[field].length > 100 ||
-        (total !== null && total !== data.total_count)) {
-      throw new Error(`${field}: incomplete or changing API collection`);
+        data.total_count >= 1000 || !Array.isArray(data[field]) || data[field].length > 100) {
+      throw new Error(`${field}: incomplete API collection`);
+    }
+    // Validate the entire page before drift can trigger a retry.
+    const pageIds = new Set();
+    for (const record of data[field]) {
+      if (!positiveId(record?.id) || pageIds.has(record.id)) {
+        throw new Error(`${field}: missing or duplicate record ID`);
+      }
+      pageIds.add(record.id);
+    }
+    if (total !== null && total !== data.total_count) {
+      throw new CollectionChanged(`${field}: total changed from ${total} to ${data.total_count} on page ${page}`);
     }
     total = data.total_count;
     for (const record of data[field]) {
-      if (!positiveId(record?.id) || ids.has(record.id)) {
-        throw new Error(`${field}: missing or duplicate record ID`);
+      if (firstPage.has(record.id)) {
+        throw new CollectionChanged(`${field}: duplicate record across pages ${firstPage.get(record.id)} and ${page}`);
       }
-      ids.add(record.id);
+      firstPage.set(record.id, page);
       records.push(record);
     }
     if (records.length === total) return records;
@@ -160,7 +188,7 @@ async function workflowFailures(options) {
     `Workflow run ${run.id}, attempt ${run.run_attempt}: ${run.conclusion}`);
 }
 
-async function verifyCheckRuns({github, owner, repo, sha}) {
+async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
   const failures = [];
   const pending = [];
   const addState = (item, label) => {
@@ -188,6 +216,7 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
   const {bySuite, latestRuns} = selected;
   failures.push(...selected.failures);
 
+  const unmatched = [];
   const candidates = [];
   for (const check of checks) {
     try {
@@ -200,7 +229,14 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
       validateState(check, `Check ${check.name}`);
       if (check.app.slug === 'github-actions') {
         const run = bySuite.get(check.check_suite.id);
-        if (!run) throw new Error(`Check ${check.name}: workflow run metadata is missing`);
+        if (!run) {
+          // The publisher can cancel its own redundant jobs. Only a matched
+          // workflow can identify them as excluded. Other failures win now.
+          if (FAILED.has(check.conclusion) && check.conclusion !== 'cancelled') {
+            addState(check, `Check ${check.name}`);
+          } else unmatched.push(check);
+          continue;
+        }
         if (run.path === OWN_WORKFLOW_PATH) continue;
         if (latestRuns.get(run.workflow_id)?.id !== run.id) continue;
       }
@@ -262,6 +298,20 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
     if (!latestChecks.has(key) || latestChecks.get(key).id < check.id) latestChecks.set(key, check);
   }
   for (const check of latestChecks.values()) addState(check, `Check ${check.name} (app ${check.app.id})`);
+  if (unmatched.length && !failures.length) {
+    for (const {name, started_at: startedAt} of unmatched) {
+      // The callback returns null for invalid or future timestamps, false
+      // after the grace period, and true while registration can still finish.
+      const open = await registrationOpen?.(startedAt);
+      if (open === null) {
+        failures.push(`Check ${name}: invalid or future start time`);
+        continue;
+      }
+      if (open) pending.push(`Check ${name}: waiting for workflow run metadata`);
+      else failures.push(`Check ${name}: workflow run metadata is missing` +
+        (registrationOpen ? ` after ${REGISTRATION_GRACE_MS / 60000} minutes` : ''));
+    }
+  }
   if (latestChecks.size === 0) pending.push('No eligible check runs have registered');
   const reasons = [...new Set(failures.length ? failures.concat(pending) : pending)];
   return {state: failures.length ? 'failure' : pending.length ? 'pending' : 'success', reasons};

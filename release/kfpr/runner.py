@@ -30,13 +30,20 @@ class CommandRunner:
             return subprocess.CompletedProcess(command, 0, '', '')
         return subprocess.run(command, cwd=cwd, check=check, text=True)
 
-    def capture(self, command: list[str], cwd: Path | None = None) -> str:
+    def capture(
+        self,
+        command: list[str],
+        cwd: Path | None = None,
+        *,
+        encoding: str | None = None,
+    ) -> str:
         """Capture command output, recording command and optionally executing
         it.
 
         Args:
          command: Command as a list of strings.
          cwd: Working directory for command execution.
+         encoding: Output encoding when specified by the command.
 
         Returns:
          Command output as string (empty string in dry-run mode).
@@ -45,4 +52,6 @@ class CommandRunner:
         print(f'+ {" ".join(command)}')
         if self.dry_run:
             return ''
-        return subprocess.check_output(command, cwd=cwd, text=True).strip()
+        return subprocess.check_output(
+            command, cwd=cwd, text=True, encoding=encoding
+        ).strip()

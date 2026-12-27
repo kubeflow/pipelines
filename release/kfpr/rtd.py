@@ -211,7 +211,13 @@ def publish_backend_docs(tag: str, sha: str, token: str) -> None:
             f'No successful {project} build for tag {tag} at {sha}.'
         )
 
-    url = f'https://{project}.readthedocs.io/en/{tag}/'
+    url = verify_tag_url(tag)
+    print(f'Verified {url} at {sha} (Read the Docs build {build["id"]}).')
+
+
+def verify_tag_url(tag: str) -> str:
+    """Verify that the public tag URL serves docs without a redirect."""
+    url = f'https://kubeflow-pipelines.readthedocs.io/en/{tag}/'
     request = urllib.request.Request(
         url,
         method='HEAD',
@@ -223,4 +229,4 @@ def publish_backend_docs(tag: str, sha: str, token: str) -> None:
                 raise ReadTheDocsError(f'Expected the tagged docs at {url}.')
     except urllib.error.URLError as error:
         raise ReadTheDocsError(f'Cannot open {url}: {error}') from error
-    print(f'Verified {url} at {sha} (Read the Docs build {build["id"]}).')
+    return url

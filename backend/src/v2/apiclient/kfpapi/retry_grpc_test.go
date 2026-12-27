@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -83,14 +82,7 @@ func newTestGRPCClient(t *testing.T, register func(*grpc.Server), opts ...grpc.S
 	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 
-	// Connect before the test starts timing calls, so connection setup never
-	// consumes a test's attempt or caller deadline.
-	readyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn.Connect()
-	for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
-		require.True(t, conn.WaitForStateChange(readyCtx, state), "test gRPC server did not become ready")
-	}
+	waitConnReady(t, conn)
 
 	client := &apiclient.Client{
 		Run:      gc.NewRunServiceClient(conn),

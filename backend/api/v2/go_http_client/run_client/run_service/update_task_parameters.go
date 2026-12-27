@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/runtime"
 	cr "github.com/go-openapi/runtime/client"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/run_model"
 )
 
@@ -137,7 +138,7 @@ func (o *UpdateTaskParams) WithRunID(runID string) *UpdateTaskParams {
 	return o
 }
 
-// SetRunID adds the runId to the update task params.
+// SetRunID adds the runID to the update task params.
 func (o *UpdateTaskParams) SetRunID(runID string) {
 	o.RunID = runID
 }
@@ -159,7 +160,7 @@ func (o *UpdateTaskParams) WithTaskID(taskID string) *UpdateTaskParams {
 	return o
 }
 
-// SetTaskID adds the taskId to the update task params.
+// SetTaskID adds the taskID to the update task params.
 func (o *UpdateTaskParams) SetTaskID(taskID string) {
 	o.TaskID = taskID
 }

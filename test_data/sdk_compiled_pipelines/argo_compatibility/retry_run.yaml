@@ -1,0 +1,182 @@
+# PIPELINE DEFINITION
+# Name: argo-compatibility-retry
+# Inputs:
+#    config_map_name: str
+components:
+  comp-check-readiness:
+    executorLabel: exec-check-readiness
+  comp-check-readiness-2:
+    executorLabel: exec-check-readiness-2
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      artifacts:
+        dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-exit-handler-1:
+    dag:
+      tasks:
+        nested-tasks:
+          cachingOptions: {}
+          componentRef:
+            name: comp-nested-tasks
+          inputs:
+            parameters:
+              config_map_name:
+                componentInputParameter: pipelinechannel--config_map_name
+          taskInfo:
+            name: nested-tasks
+    inputDefinitions:
+      parameters:
+        pipelinechannel--config_map_name:
+          parameterType: STRING
+  comp-nested-tasks:
+    dag:
+      tasks:
+        check-readiness:
+          cachingOptions: {}
+          componentRef:
+            name: comp-check-readiness
+          dependentTasks:
+          - produce
+          taskInfo:
+            name: check-readiness
+        consume:
+          cachingOptions: {}
+          componentRef:
+            name: comp-consume
+          dependentTasks:
+          - check-readiness
+          - produce
+          inputs:
+            artifacts:
+              dataset:
+                taskOutputArtifact:
+                  outputArtifactKey: output
+                  producerTask: produce
+          taskInfo:
+            name: consume
+        produce:
+          cachingOptions: {}
+          componentRef:
+            name: comp-produce
+          taskInfo:
+            name: produce
+    inputDefinitions:
+      parameters:
+        config_map_name:
+          parameterType: STRING
+  comp-produce:
+    executorLabel: exec-produce
+    outputDefinitions:
+      artifacts:
+        output:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-check-readiness:
+      container:
+        args:
+        - echo "readiness=$READINESS"; test "$READINESS" = ready
+        command:
+        - sh
+        - -c
+        image: alpine:3.23
+    exec-check-readiness-2:
+      container:
+        args:
+        - echo "readiness=$READINESS"; test "$READINESS" = ready
+        command:
+        - sh
+        - -c
+        image: alpine:3.23
+    exec-consume:
+      container:
+        args:
+        - uid=$(cat "$0"); echo "consumed=$uid"
+        - '{{$.inputs.artifacts[''dataset''].path}}'
+        command:
+        - sh
+        - -ec
+        image: alpine:3.23
+    exec-produce:
+      container:
+        args:
+        - mkdir -p "$(dirname "$0")"; printf "%s" "${POD_UID:?}" > "$0"
+        - '{{$.outputs.artifacts[''output''].path}}'
+        command:
+        - sh
+        - -ec
+        image: alpine:3.23
+pipelineInfo:
+  name: argo-compatibility-retry
+root:
+  dag:
+    tasks:
+      check-readiness:
+        cachingOptions: {}
+        componentRef:
+          name: comp-check-readiness-2
+        dependentTasks:
+        - exit-handler-1
+        taskInfo:
+          name: check-readiness
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      exit-handler-1:
+        componentRef:
+          name: comp-exit-handler-1
+        inputs:
+          parameters:
+            pipelinechannel--config_map_name:
+              componentInputParameter: config_map_name
+        taskInfo:
+          name: exit-handler-1
+  inputDefinitions:
+    parameters:
+      config_map_name:
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-check-readiness:
+          configMapAsEnv:
+          - configMapNameParameter:
+              componentInputParameter: config_map_name
+            keyToEnv:
+            - configMapKey: readiness
+              envVar: READINESS
+            optional: false
+          podMetadata:
+            labels:
+              kfp-retry-stage: readiness
+        exec-check-readiness-2:
+          configMapAsEnv:
+          - configMapNameParameter:
+              componentInputParameter: config_map_name
+            keyToEnv:
+            - configMapKey: readiness
+              envVar: READINESS
+            optional: false
+          podMetadata:
+            labels:
+              kfp-retry-stage: cleanup
+        exec-consume:
+          podMetadata:
+            labels:
+              kfp-retry-stage: consumer
+        exec-produce:
+          fieldPathAsEnv:
+          - fieldPath: metadata.uid
+            name: POD_UID
+          podMetadata:
+            labels:
+              kfp-retry-stage: producer

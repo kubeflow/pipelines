@@ -279,48 +279,105 @@ func (a *LogArchive) CopyLogFromArchiveReader(logReader io.Reader, dst io.Writer
 		defer closeReader()
 	}
 
+	// Send the first record promptly, then batch small writes to the response.
+	out := bufio.NewWriterSize(dst, 32<<10)
+	first := true
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxArchivedLogLineBytes)
 	for scanner.Scan() {
-		// line := strings.Trim(scanner.LogFormatText(), "\n\r\t ")
-		bytes := scanner.Bytes()
-		if len(bytes) == 0 {
+		line := scanner.Bytes()
+		if len(line) == 0 {
 			continue
 		}
-		var err error
-		// Probe with a *string log field so Docker JSON log wrappers are detected,
-		// and preserve valid non-wrapper JSON lines before attempting text-prefix parsers
-		// (e.g. CRI-O / K8s) so embedded CRI-like text is not misparsed.
-		var entry struct {
-			Log       *string   `json:"log"`
-			Timestamp time.Time `json:"timestamp,omitempty"`
-		}
-		if json.Unmarshal(bytes, &entry) == nil && entry.Log != nil {
-			if opts.LogFormat == LogFormatJSON {
-				err = writeBytesLn(dst, bytes)
-			} else if opts.Timestamps && !entry.Timestamp.IsZero() {
-				_, err = fmt.Fprintf(dst, "%s %s\n", entry.Timestamp.Format(time.RFC3339), *entry.Log)
-			} else {
-				_, err = fmt.Fprintln(dst, *entry.Log)
-			}
-		} else if json.Valid(bytes) {
-			err = writeLogLn(dst, bytes, nil, opts)
-		} else if result := crioLogPrefixExp.FindSubmatch(bytes); len(result) == 4 {
-			err = writeLogLn(dst, result[3], result[1], opts)
-		} else if result := k8sLogPrefixExp.FindSubmatch(bytes); len(result) == 3 {
-			err = writeLogLn(dst, result[2], result[1], opts)
-		} else {
-			err = writeLogLn(dst, bytes, nil, opts)
-		}
-		if err != nil {
+		if err := writeArchiveRecord(out, line, opts); err != nil {
 			return util.NewInternalServerError(err, "error in parsing the log lines")
 		}
+		if first {
+			first = false
+			if err := out.Flush(); err != nil {
+				return util.NewInternalServerError(err, "error flushing archived log")
+			}
+		}
 	}
+	// Deliver processed records even on a read failure. Preserve the source
+	// error if flushing the buffered tail also fails.
+	flushErr := out.Flush()
 	if err := scanner.Err(); err != nil {
 		return util.NewInternalServerError(err, "error in scanning the log lines")
 	}
-
+	if flushErr != nil {
+		return util.NewInternalServerError(flushErr, "error flushing archived log")
+	}
 	return nil
+}
+
+// splitTextRecord recognizes unambiguous text without decoding JSON or
+// running the prefix regexps over the entire message. A nil message asks
+// the caller to use the full parser.
+func splitTextRecord(line []byte) (message, timestamp []byte) {
+	if bytes.HasPrefix(bytes.TrimLeft(line, " \t\r\n"), []byte("{")) {
+		return nil, nil
+	}
+	message = line
+	if len(line) > 10 && line[4] == '-' && line[7] == '-' && line[10] == 'T' {
+		// Match the same date shape as k8sLogPrefixExp. Leave unusual
+		// whitespace and malformed dates to the original expressions.
+		for _, i := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
+			if line[i] < '0' || line[i] > '9' {
+				return nil, nil
+			}
+		}
+		timestamp, message, _ = bytes.Cut(line, []byte(" "))
+		if len(timestamp) < 12 || bytes.ContainsAny(timestamp, "\t\r\f\n") {
+			return nil, nil
+		}
+		for _, prefix := range []string{"stdout F ", "stdout P ", "stderr F ", "stderr P "} {
+			if rest, ok := bytes.CutPrefix(message, []byte(prefix)); ok {
+				message = rest
+				break
+			}
+		}
+	}
+	// CRI's greedy prefix selects the last matching marker. JSON strings
+	// and arrays can also contain markers that must remain literal.
+	if len(message) == 0 || bytes.Contains(message, []byte("stdout")) || bytes.Contains(message, []byte("stderr")) {
+		return nil, nil
+	}
+	return message, timestamp
+}
+
+func writeArchiveRecord(dst io.Writer, line []byte, opts ExtractLogOptions) error {
+	if message, timestamp := splitTextRecord(line); message != nil {
+		return writeLogLn(dst, message, timestamp, opts)
+	}
+	// Decode a Docker wrapper once. A valid JSON record can still fail
+	// decoding into this struct (for example, a numeric log field).
+	var entry struct {
+		Log       *string   `json:"log"`
+		Timestamp time.Time `json:"timestamp,omitempty"`
+	}
+	decodeErr := json.Unmarshal(line, &entry)
+	if decodeErr == nil && entry.Log != nil {
+		if opts.LogFormat == LogFormatJSON {
+			return writeBytesLn(dst, line)
+		}
+		if opts.Timestamps && !entry.Timestamp.IsZero() {
+			_, err := fmt.Fprintf(dst, "%s %s\n", entry.Timestamp.Format(time.RFC3339), *entry.Log)
+			return err
+		}
+		_, err := fmt.Fprintln(dst, *entry.Log)
+		return err
+	}
+	if decodeErr == nil || json.Valid(line) {
+		return writeLogLn(dst, line, nil, opts)
+	}
+	if result := crioLogPrefixExp.FindSubmatch(line); len(result) == 4 {
+		return writeLogLn(dst, result[3], result[1], opts)
+	}
+	if result := k8sLogPrefixExp.FindSubmatch(line); len(result) == 3 {
+		return writeLogLn(dst, result[2], result[1], opts)
+	}
+	return writeLogLn(dst, line, nil, opts)
 }
 
 func decompressLogArchiveReader(logReader io.Reader) (io.Reader, func() error, error) {

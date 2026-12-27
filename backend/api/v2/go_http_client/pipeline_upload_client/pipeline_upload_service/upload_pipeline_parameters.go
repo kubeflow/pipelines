@@ -152,7 +152,7 @@ func (o *UploadPipelineParams) WithCodeSourceURL(codeSourceURL *string) *UploadP
 	return o
 }
 
-// SetCodeSourceURL adds the codeSourceUrl to the upload pipeline params.
+// SetCodeSourceURL adds the codeSourceURL to the upload pipeline params.
 func (o *UploadPipelineParams) SetCodeSourceURL(codeSourceURL *string) {
 	o.CodeSourceURL = codeSourceURL
 }

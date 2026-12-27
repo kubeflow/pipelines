@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mlmd-ingress-test-client
+  namespace: kubeflow
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: mlmd-upgrade
+  namespace: kubeflow
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+  - port:
+      number: 80
+      name: http
+      protocol: HTTP
+    hosts: [primary.kfp.test, alternate.kfp.test]
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: ml-pipeline-ui
+  namespace: kubeflow
+spec:
+  gateways: [mlmd-upgrade]
+  hosts: [primary.kfp.test]
+  http:
+  - match:
+    - uri:
+        prefix: /pipeline
+    route:
+    - destination:
+        host: ml-pipeline-ui.kubeflow.svc.cluster.local
+        port:
+          number: 80
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mlmd-open-alternate
+  namespace: kubeflow
+spec:
+  gateways: [mlmd-upgrade]
+  hosts: [alternate.kfp.test]
+  http:
+  - match:
+    - uri:
+        prefix: /pipeline
+    route:
+    - destination:
+        host: ml-pipeline-ui.kubeflow.svc.cluster.local
+        port:
+          number: 80

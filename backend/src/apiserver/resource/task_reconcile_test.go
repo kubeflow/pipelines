@@ -358,7 +358,7 @@ func TestReconcileTaskFailure_DoesNotFailARetryThatResetTheTask(t *testing.T) {
 	staleSnapshot, err := manager.GetTask(task.UUID)
 	require.NoError(t, err)
 
-	require.NoError(t, store.TaskStore().ResetTasksForRetry([]string{task.UUID}))
+	require.NoError(t, store.TaskStore().ResetTasksForRetry(run.UUID, run.RetryGeneration, []string{task.UUID}))
 
 	nodes := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes()).ExecutionStatus().NodeStatuses()
 	applied, err := manager.reconcileTaskFailure(staleSnapshot, nodes, util.ResolveNodeLifecycleMessages(nodes))

@@ -44,6 +44,9 @@ from kfp.dsl.component_task_config import TaskConfigField
 from kfp.dsl.types import type_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
+# Largest integer the pipeline spec's double-valued numbers compare exactly.
+_MAX_SAFE_INTEGER = 2**53 - 1
+
 # must be defined here to avoid circular imports
 group_type_to_dsl_class = {
     tasks_group.TasksGroupType.PIPELINE: pipeline_context.Pipeline,
@@ -97,10 +100,149 @@ def to_protobuf_value(
         )
 
 
+def _build_artifact_input_spec(
+    input_value: pipeline_channel.PipelineArtifactChannel,
+    parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
+    tasks_in_current_dag: List[str],
+) -> pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec:
+    """Builds an artifact input reference for a task."""
+    artifact_spec = pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec()
+    if input_value.task_name:
+        if input_value.task_name in tasks_in_current_dag:
+            artifact_spec.task_output_artifact.producer_task = (
+                utils.sanitize_task_name(input_value.task_name)
+            )
+            artifact_spec.task_output_artifact.output_artifact_key = (
+                input_value.name
+            )
+        else:
+            component_input_artifact = (
+                compiler_utils.additional_input_name_for_pipeline_channel(
+                    input_value
+                )
+            )
+            assert (
+                component_input_artifact in parent_component_inputs.artifacts
+            ), (
+                f'component_input_artifact: {component_input_artifact} not found. All inputs: {parent_component_inputs}'
+            )
+            artifact_spec.component_input_artifact = component_input_artifact
+    else:
+        component_input_artifact = input_value.full_name
+        if component_input_artifact not in parent_component_inputs.artifacts:
+            component_input_artifact = (
+                compiler_utils.additional_input_name_for_pipeline_channel(
+                    input_value
+                )
+            )
+        artifact_spec.component_input_artifact = component_input_artifact
+    return artifact_spec
+
+
+def _build_parameter_input_spec(
+    input_value: pipeline_channel.PipelineParameterChannel,
+    parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
+    tasks_in_current_dag: List[str],
+) -> pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec:
+    """Builds a parameter input reference for a task."""
+    parameter_spec = pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec()
+    if input_value.task_name:
+        if input_value.task_name in tasks_in_current_dag:
+            parameter_spec.task_output_parameter.producer_task = (
+                utils.sanitize_task_name(input_value.task_name)
+            )
+            parameter_spec.task_output_parameter.output_parameter_key = (
+                input_value.name
+            )
+        else:
+            component_input_parameter = (
+                compiler_utils.additional_input_name_for_pipeline_channel(
+                    input_value
+                )
+            )
+            assert (
+                component_input_parameter in parent_component_inputs.parameters
+            ), (
+                f'component_input_parameter: {component_input_parameter} not found. All inputs: {parent_component_inputs}'
+            )
+            parameter_spec.component_input_parameter = component_input_parameter
+    else:
+        component_input_parameter = input_value.full_name
+        if component_input_parameter not in parent_component_inputs.parameters:
+            component_input_parameter = (
+                compiler_utils.additional_input_name_for_pipeline_channel(
+                    input_value
+                )
+            )
+        parameter_spec.component_input_parameter = component_input_parameter
+    return parameter_spec
+
+
+def _build_artifact_list_item_spec(
+    input_value: pipeline_channel.PipelineArtifactChannel,
+    parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
+    tasks_in_current_dag: List[str],
+) -> pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec.ArtifactListItemSpec:
+    """Builds a scalar artifact reference within a static list binding."""
+    scalar_spec = _build_artifact_input_spec(
+        input_value=input_value,
+        parent_component_inputs=parent_component_inputs,
+        tasks_in_current_dag=tasks_in_current_dag,
+    )
+    item_spec = pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec.ArtifactListItemSpec()
+    if scalar_spec.HasField('task_output_artifact'):
+        item_spec.task_output_artifact.CopyFrom(
+            scalar_spec.task_output_artifact
+        )
+    else:
+        item_spec.component_input_artifact = (
+            scalar_spec.component_input_artifact
+        )
+    return item_spec
+
+
+def _build_parameter_list_item_spec(
+    input_value: Any,
+    parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
+    tasks_in_current_dag: List[str],
+) -> pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec.ParameterListItemSpec:
+    """Builds a scalar parameter reference or constant within a static list
+    binding."""
+    if not isinstance(input_value, pipeline_channel.PipelineParameterChannel):
+        constant_item = pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec.ParameterListItemSpec()
+        constant_item.constant.CopyFrom(to_protobuf_value(input_value))
+        return constant_item
+
+    source_channel = input_value
+    selector = ''
+    if isinstance(input_value, for_loop.LoopArgumentVariable):
+        source_channel = input_value.loop_argument
+        selector = f'parseJson(string_value)["{input_value.subvar_name}"]'
+
+    scalar_spec = _build_parameter_input_spec(
+        input_value=source_channel,
+        parent_component_inputs=parent_component_inputs,
+        tasks_in_current_dag=tasks_in_current_dag,
+    )
+    item_spec = pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec.ParameterListItemSpec()
+    if scalar_spec.HasField('task_output_parameter'):
+        item_spec.task_output_parameter.CopyFrom(
+            scalar_spec.task_output_parameter
+        )
+    else:
+        item_spec.component_input_parameter = (
+            scalar_spec.component_input_parameter
+        )
+    item_spec.parameter_expression_selector = selector
+    return item_spec
+
+
 def build_task_spec_for_task(
     task: pipeline_task.PipelineTask,
     parent_component_inputs: pipeline_spec_pb2.ComponentInputsSpec,
     tasks_in_current_dag: List[str],
+    enclosing_loop_groups: Optional[List[tasks_group.ParallelFor]] = None,
+    pipeline_tasks: Optional[Mapping[str, pipeline_task.PipelineTask]] = None,
 ) -> pipeline_spec_pb2.PipelineTaskSpec:
     """Builds PipelineTaskSpec for a pipeline task.
 
@@ -124,6 +266,10 @@ def build_task_spec_for_task(
         task: The task to build a PipelineTaskSpec for.
         parent_component_inputs: The task's parent component's input specs.
         tasks_in_current_dag: The list of tasks names for tasks in the same dag.
+        enclosing_loop_groups: The ParallelFor groups enclosing the task,
+            innermost first. Used to restore loop items used in f-strings.
+        pipeline_tasks: The dict of task name to task, used to tell a loop
+            item apart from a real producer output with the same name.
 
     Returns:
         A PipelineTaskSpec object representing the task.
@@ -164,7 +310,40 @@ def build_task_spec_for_task(
         # Since LoopParameterArgument and LoopArtifactArgument and LoopArgumentVariable are narrower
         # types than PipelineParameterChannel, start with them.
 
-        if isinstance(input_value, for_loop.LoopParameterArgument):
+        input_definition = (task.component_spec.inputs or {}).get(input_name)
+        list_binding = (
+            pipeline_task.classify_list_argument(input_value, input_definition)
+            if input_definition is not None
+            else pipeline_task.ListBinding.NONE
+        )
+        if list_binding == pipeline_task.ListBinding.STATIC:
+            if input_definition.is_artifact_list:
+                artifact_list = pipeline_task_spec.inputs.artifacts[
+                    input_name
+                ].artifact_list
+                artifact_list.SetInParent()
+                for item in input_value:
+                    artifact_list.items.add().CopyFrom(
+                        _build_artifact_list_item_spec(
+                            input_value=item,
+                            parent_component_inputs=parent_component_inputs,
+                            tasks_in_current_dag=tasks_in_current_dag,
+                        )
+                    )
+            else:
+                parameter_list = pipeline_task_spec.inputs.parameters[
+                    input_name
+                ].parameter_list
+                for item in input_value:
+                    parameter_list.items.add().CopyFrom(
+                        _build_parameter_list_item_spec(
+                            input_value=item,
+                            parent_component_inputs=parent_component_inputs,
+                            tasks_in_current_dag=tasks_in_current_dag,
+                        )
+                    )
+
+        elif isinstance(input_value, for_loop.LoopParameterArgument):
             component_input_parameter = (
                 compiler_utils.additional_input_name_for_pipeline_channel(
                     input_value
@@ -219,46 +398,13 @@ def build_task_spec_for_task(
             isinstance(input_value, dsl.Collected)
             and input_value.is_artifact_channel
         ):
-            if input_value.task_name:
-                # Value is produced by an upstream task.
-                if input_value.task_name in tasks_in_current_dag:
-                    # Dependent task within the same DAG.
-                    pipeline_task_spec.inputs.artifacts[
-                        input_name
-                    ].task_output_artifact.producer_task = (
-                        utils.sanitize_task_name(input_value.task_name)
-                    )
-                    pipeline_task_spec.inputs.artifacts[
-                        input_name
-                    ].task_output_artifact.output_artifact_key = (
-                        input_value.name
-                    )
-                else:
-                    # Dependent task not from the same DAG.
-                    component_input_artifact = compiler_utils.additional_input_name_for_pipeline_channel(
-                        input_value
-                    )
-                    assert (
-                        component_input_artifact
-                        in parent_component_inputs.artifacts
-                    ), (
-                        f'component_input_artifact: {component_input_artifact} not found. All inputs: {parent_component_inputs}'
-                    )
-                    pipeline_task_spec.inputs.artifacts[
-                        input_name
-                    ].component_input_artifact = component_input_artifact
-            else:
-                component_input_artifact = input_value.full_name
-                if (
-                    component_input_artifact
-                    not in parent_component_inputs.artifacts
-                ):
-                    component_input_artifact = compiler_utils.additional_input_name_for_pipeline_channel(
-                        input_value
-                    )
-                pipeline_task_spec.inputs.artifacts[
-                    input_name
-                ].component_input_artifact = component_input_artifact
+            pipeline_task_spec.inputs.artifacts[input_name].CopyFrom(
+                _build_artifact_input_spec(
+                    input_value=input_value,
+                    parent_component_inputs=parent_component_inputs,
+                    tasks_in_current_dag=tasks_in_current_dag,
+                )
+            )
 
         elif isinstance(
             input_value, pipeline_channel.PipelineParameterChannel
@@ -266,47 +412,13 @@ def build_task_spec_for_task(
             isinstance(input_value, dsl.Collected)
             and not input_value.is_artifact_channel
         ):
-            if input_value.task_name:
-                # Value is produced by an upstream task.
-                if input_value.task_name in tasks_in_current_dag:
-                    # Dependent task within the same DAG.
-                    pipeline_task_spec.inputs.parameters[
-                        input_name
-                    ].task_output_parameter.producer_task = (
-                        utils.sanitize_task_name(input_value.task_name)
-                    )
-                    pipeline_task_spec.inputs.parameters[
-                        input_name
-                    ].task_output_parameter.output_parameter_key = (
-                        input_value.name
-                    )
-                else:
-                    # Dependent task not from the same DAG.
-                    component_input_parameter = compiler_utils.additional_input_name_for_pipeline_channel(
-                        input_value
-                    )
-                    assert (
-                        component_input_parameter
-                        in parent_component_inputs.parameters
-                    ), (
-                        f'component_input_parameter: {component_input_parameter} not found. All inputs: {parent_component_inputs}'
-                    )
-                    pipeline_task_spec.inputs.parameters[
-                        input_name
-                    ].component_input_parameter = component_input_parameter
-            else:
-                # Value is from pipeline input.
-                component_input_parameter = input_value.full_name
-                if (
-                    component_input_parameter
-                    not in parent_component_inputs.parameters
-                ):
-                    component_input_parameter = compiler_utils.additional_input_name_for_pipeline_channel(
-                        input_value
-                    )
-                pipeline_task_spec.inputs.parameters[
-                    input_name
-                ].component_input_parameter = component_input_parameter
+            pipeline_task_spec.inputs.parameters[input_name].CopyFrom(
+                _build_parameter_input_spec(
+                    input_value=input_value,
+                    parent_component_inputs=parent_component_inputs,
+                    tasks_in_current_dag=tasks_in_current_dag,
+                )
+            )
 
         elif isinstance(input_value, (str, int, float, bool, dict, list)):
             pipeline_channels = (
@@ -347,7 +459,71 @@ def build_task_spec_for_task(
                     input_value, channel.pattern, additional_input_placeholder
                 )
 
-                if channel.task_name:
+                # Strings such as a dynamic image are reparsed here, which loses
+                # the identity of a channel passed directly. The task registered
+                # the original channel, so look it up by its pattern.
+                registered_channel = next(
+                    (
+                        registered
+                        for registered in task.channel_inputs
+                        if registered.pattern == channel.pattern
+                    ),
+                    channel,
+                )
+                matched_channel = compiler_utils.restore_loop_channel(
+                    registered_channel,
+                    enclosing_loop_groups or [],
+                    pipeline_tasks or {},
+                )
+
+                if isinstance(matched_channel, for_loop.LoopArgumentVariable):
+                    if (
+                        additional_input_name
+                        in parent_component_inputs.parameters
+                        or channel.full_name
+                        in parent_component_inputs.parameters
+                    ):
+                        component_input_parameter = (
+                            additional_input_name
+                            if additional_input_name
+                            in parent_component_inputs.parameters
+                            else channel.full_name
+                        )
+                        pipeline_task_spec.inputs.parameters[
+                            additional_input_name
+                        ].component_input_parameter = component_input_parameter
+                    else:
+                        loop_item_input_name = compiler_utils.additional_input_name_for_pipeline_channel(
+                            matched_channel.loop_argument
+                        )
+                        assert (
+                            loop_item_input_name
+                            in parent_component_inputs.parameters
+                        ), (
+                            f'component_input_parameter: {loop_item_input_name} not found. All inputs: {parent_component_inputs}'
+                        )
+                        pipeline_task_spec.inputs.parameters[
+                            additional_input_name
+                        ].component_input_parameter = loop_item_input_name
+                        pipeline_task_spec.inputs.parameters[
+                            additional_input_name
+                        ].parameter_expression_selector = f'parseJson(string_value)["{matched_channel.subvar_name}"]'
+                elif isinstance(
+                    matched_channel, for_loop.LoopParameterArgument
+                ):
+                    component_input_parameter = compiler_utils.additional_input_name_for_pipeline_channel(
+                        matched_channel
+                    )
+                    assert (
+                        component_input_parameter
+                        in parent_component_inputs.parameters
+                    ), (
+                        f'component_input_parameter: {component_input_parameter} not found. All inputs: {parent_component_inputs}'
+                    )
+                    pipeline_task_spec.inputs.parameters[
+                        additional_input_name
+                    ].component_input_parameter = component_input_parameter
+                elif channel.task_name:
                     # Value is produced by an upstream task.
                     if channel.task_name in tasks_in_current_dag:
                         # Dependent task within the same DAG.
@@ -501,6 +677,26 @@ def _build_component_spec_from_component_spec_structure(
                 component_spec.input_definitions.parameters[
                     input_name
                 ].description = input_spec.description
+            if input_spec.literals:
+                for value in input_spec.literals:
+                    if (
+                        isinstance(value, int)
+                        and not isinstance(value, bool)
+                        and abs(value) > _MAX_SAFE_INTEGER
+                    ):
+                        raise ValueError(
+                            f'Literal value {value!r} for input '
+                            f'{input_name!r} is outside the range the '
+                            'pipeline spec can compare exactly. Integer '
+                            'Literal values must be between -(2**53 - 1) '
+                            'and 2**53 - 1; use string values for larger '
+                            'identifiers.'
+                        )
+                component_spec.input_definitions.parameters[
+                    input_name
+                ].literals.extend(
+                    to_protobuf_value(value) for value in input_spec.literals
+                )
 
         else:
             component_spec.input_definitions.artifacts[
@@ -1594,6 +1790,34 @@ def modify_pipeline_spec_with_override(
     # that match the pipeline inputs definition.
     for input_name, input_value in (pipeline_parameters or {}).items():
         if input_name in pipeline_spec.root.input_definitions.parameters:
+            # Validate the override value against any Literal constraint that
+            # was compiled into the spec before writing it as the default.
+            param_spec = pipeline_spec.root.input_definitions.parameters[
+                input_name
+            ]
+            if param_spec.literals and input_value is not None:
+                allowed: List[Union[str, int, float]] = []
+                for lit_val in param_spec.literals:
+                    kind = lit_val.WhichOneof('kind')
+                    if kind == 'string_value':
+                        allowed.append(lit_val.string_value)
+                    elif kind == 'number_value':
+                        # Preserve int vs float depending on the parameter type
+                        if (
+                            param_spec.parameter_type
+                            == pipeline_spec_pb2.ParameterType.NUMBER_INTEGER
+                        ):
+                            allowed.append(int(lit_val.number_value))
+                        else:
+                            allowed.append(lit_val.number_value)
+                if not type_utils.is_literal_value_allowed(
+                    input_value, allowed
+                ):
+                    raise ValueError(
+                        f'Pipeline parameter {input_name!r} value '
+                        f'{input_value!r} is not one of the allowed Literal '
+                        f'values {allowed!r}.'
+                    )
             _fill_in_component_input_default_value(
                 pipeline_spec.root, input_name, input_value
             )
@@ -1625,6 +1849,7 @@ def build_spec_by_group(
     platform_spec: pipeline_spec_pb2.PlatformSpec,
     is_compiled_component: bool,
     group_name_to_component_name: Dict[str, str],
+    pipeline_tasks: Optional[Mapping[str, pipeline_task.PipelineTask]] = None,
 ) -> None:
     """Generates IR spec given a TasksGroup.
 
@@ -1655,6 +1880,7 @@ def build_spec_by_group(
             its component spec, filled in as groups are added. The two differ
             when a pipeline-as-component already added a component with the
             same name, for example when both pipelines use dsl.If.
+        pipeline_tasks: The dict of task name to task in the pipeline.
     """
     if group.name == rootgroup_name:
         group_component_spec = pipeline_spec.root
@@ -1686,6 +1912,12 @@ def build_spec_by_group(
                 task=subgroup,
                 parent_component_inputs=group_component_spec.input_definitions,
                 tasks_in_current_dag=tasks_in_current_dag,
+                enclosing_loop_groups=compiler_utils.enclosing_for_loop_groups(
+                    subgroup.name,
+                    task_name_to_parent_groups,
+                    name_to_for_loop_group,
+                ),
+                pipeline_tasks=pipeline_tasks,
             )
             task_name_to_task_spec[subgroup.name] = subgroup_task_spec
             subgroup_component_spec = build_component_spec_for_task(
@@ -2393,6 +2625,53 @@ def validate_pipeline_outputs_dict(
             )
 
 
+def _validate_literal_inputs_across_levels(
+    pipeline: pipeline_context.Pipeline,
+    component_spec: structures.ComponentSpec,
+) -> None:
+    """Checks that each pipeline-level Literal input is accepted by the
+    component-level Literal inputs it is passed to directly.
+
+    Raises:
+        ValueError: If a value the pipeline input allows is not allowed by a
+            task input it feeds.
+    """
+    pipeline_inputs = component_spec.inputs or {}
+    for task in pipeline.tasks.values():
+        task_inputs = task.component_spec.inputs or {}
+        for input_name, argument in task.inputs.items():
+            if (
+                not isinstance(
+                    argument, pipeline_channel.PipelineParameterChannel
+                )
+                or argument.task_name
+            ):
+                continue
+            pipeline_input = pipeline_inputs.get(argument.name)
+            destination = task_inputs.get(input_name)
+            if (
+                pipeline_input is None
+                or not pipeline_input.literals
+                or destination is None
+                or not destination.literals
+            ):
+                continue
+            rejected = [
+                value
+                for value in pipeline_input.literals
+                if not type_utils.is_literal_value_allowed(
+                    value, destination.literals
+                )
+            ]
+            if rejected:
+                raise ValueError(
+                    f'Pipeline input {argument.name!r} allows {rejected!r}, '
+                    f'which input {input_name!r} of task {task.name!r} does '
+                    f'not accept. Allowed values for {input_name!r}: '
+                    f'{destination.literals!r}.'
+                )
+
+
 def create_pipeline_spec(
     pipeline: pipeline_context.Pipeline,
     component_spec: structures.ComponentSpec,
@@ -2416,6 +2695,8 @@ def create_pipeline_spec(
     utils.validate_pipeline_name(pipeline.name)
 
     deployment_config = pipeline_spec_pb2.PipelineDeploymentConfig()
+    _validate_literal_inputs_across_levels(pipeline, component_spec)
+
     pipeline_spec = pipeline_spec_pb2.PipelineSpec()
 
     pipeline_spec.pipeline_info.name = pipeline.name
@@ -2494,6 +2775,7 @@ def create_pipeline_spec(
             platform_spec=platform_spec,
             is_compiled_component=False,
             group_name_to_component_name=group_name_to_component_name,
+            pipeline_tasks=pipeline.tasks,
         )
 
     build_exit_handler_groups_recursively(

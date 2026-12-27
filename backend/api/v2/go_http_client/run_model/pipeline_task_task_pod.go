@@ -23,7 +23,7 @@ type PipelineTaskTaskPod struct {
 	// type
 	Type *PipelineTaskTaskPodType `json:"type,omitempty"`
 
-	// uid
+	// UID
 	UID string `json:"uid,omitempty"`
 }
 

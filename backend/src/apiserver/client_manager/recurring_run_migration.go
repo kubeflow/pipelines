@@ -33,7 +33,7 @@ func reportRecurringRunMigration(store recurringRunMigrationStore, warnf func(st
 			return err
 		}
 		for _, candidate := range candidates {
-			warnf("recurring_run_migration action=recreate id=%q namespace=%q scheduledworkflow=%q enabled=%t: no trusted scheduling state; review inputs and recreate through the KFP API; see docs/operator-guides/scheduled-service-accounts.md", candidate.ID, candidate.Namespace, candidate.Name, candidate.Enabled)
+			warnf("recurring_run_migration action=verify_adoption id=%q namespace=%q scheduledworkflow=%q enabled=%t: no trusted scheduling state; verify 2.18 SQL adoption and follow docs/operator-guides/upgrade-3.0-schedules.md", candidate.ID, candidate.Namespace, candidate.Name, candidate.Enabled)
 			afterID = candidate.ID
 			count++
 		}
@@ -42,7 +42,7 @@ func reportRecurringRunMigration(store recurringRunMigrationStore, warnf func(st
 		}
 	}
 	if count > 0 {
-		warnf("recurring_run_migration affected_jobs=%d: existing recurring runs require review and recreation before their next execution", count)
+		warnf("recurring_run_migration affected_jobs=%d: verify trusted scheduling state before the next execution", count)
 	} else {
 		glog.Info("recurring_run_migration affected_jobs=0")
 	}

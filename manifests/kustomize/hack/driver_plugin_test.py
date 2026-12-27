@@ -25,6 +25,8 @@ from pathlib import Path
 
 from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
+TLS_VARIANTS = ('tls', 'tls-postgresql', 'ci-tls', 'ci-tls-postgresql')
+
 
 class DriverPluginTest(unittest.TestCase):
     @classmethod
@@ -33,10 +35,12 @@ class DriverPluginTest(unittest.TestCase):
         for name, path in {
             'standalone': 'manifests/kustomize/env/platform-agnostic',
             'tls': 'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls',
+            'tls-postgresql': 'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls-postgresql',
             'dev': 'manifests/kustomize/env/dev',
             'openshift': 'manifests/kustomize/env/openshift/base',
             'ci': '.github/resources/manifests/standalone/default',
             'ci-tls': '.github/resources/manifests/standalone/tls-enabled',
+            'ci-tls-postgresql': '.github/resources/manifests/standalone/postgresql-tls-enabled',
         }.items():
             resources = render(REPO_ROOT / path, allow_external_patches=True)
             config = resource(
@@ -52,7 +56,7 @@ class DriverPluginTest(unittest.TestCase):
             cls.variants[name] = resources, config, sidecar
 
     def test_released_images_match_the_launcher(self):
-        for name in ('standalone', 'tls', 'openshift'):
+        for name in ('standalone', 'tls', 'tls-postgresql', 'openshift'):
             with self.subTest(variant=name):
                 resources, _, sidecar = self.variants[name]
                 deployment = resource(resources, 'Deployment', 'ml-pipeline')
@@ -75,7 +79,7 @@ class DriverPluginTest(unittest.TestCase):
             self.variants['dev'][2]['image'],
             'ghcr.io/kubeflow/kfp-driver:master',
         )
-        for name in ('ci', 'ci-tls'):
+        for name in ('ci', 'ci-tls', 'ci-tls-postgresql'):
             with self.subTest(variant=name):
                 self.assertEqual(
                     self.variants[name][2]['image'],
@@ -110,7 +114,7 @@ class DriverPluginTest(unittest.TestCase):
                     mounts['var-run-argo']['subPath'], sidecar['name']
                 )
                 self.assertFalse(mounts['var-run-argo']['readOnly'])
-                if name in ('tls', 'ci-tls'):
+                if name in TLS_VARIANTS:
                     self.assertEqual(
                         env['CA_CERT_PATH']['value'], '/kfp/certs/ca.crt'
                     )
@@ -132,7 +136,7 @@ class DriverPluginTest(unittest.TestCase):
                     )
 
     def test_agent_controller_patches(self):
-        for name in ('tls', 'ci-tls'):
+        for name in TLS_VARIANTS:
             with self.subTest(variant=name):
                 config = resource(
                     self.variants[name][0],

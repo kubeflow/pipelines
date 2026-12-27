@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 import re
 import tarfile
 import unittest
 from tempfile import TemporaryDirectory
-from typing import List
+from typing import List, Literal, Optional
 
 from kfp import dsl
 from kfp.dsl import Input, Output, component_factory, structures
@@ -223,7 +224,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
         extra_index_url = (
             'https://mirror.example.com/simple?token=xyz&region=eu'
         )
-        trusted_host = 'packages.example.com&mirror'
+        trusted_host = '[2001:db8::1]:8443'
 
         result = component_factory.make_index_url_options(
             [index_url, extra_index_url],
@@ -281,6 +282,36 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
                 ]
             ),
         )
+
+    def test_lightweight_rejects_credentials_before_writing_spec(self):
+        with TemporaryDirectory() as directory:
+            spec = pathlib.Path(directory, 'train.yaml')
+
+            def train() -> str:
+                return 'ready'
+
+            with self.assertRaisesRegex(
+                ValueError, r'pip_trusted_hosts\[1\]'
+            ) as error:
+                dsl.component(
+                    base_image='python:3.11',
+                    pip_index_urls=['https://pypi.org/simple'],
+                    pip_trusted_hosts=[
+                        'pypi.org',
+                        'user:dummy-password@mirror.example',
+                    ],
+                    output_component_file=str(spec),
+                )(train)
+            self.assertNotIn('dummy-password', str(error.exception))
+            self.assertFalse(spec.exists())
+
+    def test_lightweight_command_quotes_ipv6_trusted_host(self):
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['package1'],
+            pip_index_urls=['https://pypi.org/simple'],
+            pip_trusted_hosts=['[::1]:8443'],
+        )
+        self.assertIn("--trusted-host '[::1]:8443' ", command[2])
 
     def test_with_packages_to_install_with_pip_index_url_and_empty_trusted_host(
         self,
@@ -440,6 +471,113 @@ class TestBuiltinGenericParameterAnnotations(unittest.TestCase):
             'Dict',
         )
         self.assertFalse(spec.outputs['Output'].is_artifact_list)
+
+
+class TestLiteralParameterAnnotations(unittest.TestCase):
+    def test_string_literal(self):
+
+        @dsl.component
+        def comp(choice: Literal['a', 'b', 'c'] = 'a') -> str:
+            return choice
+
+        spec = comp.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b', 'c'], spec.inputs['choice'].literals)
+
+    def test_int_literal(self):
+
+        @dsl.component
+        def comp(n: Literal[1, 2, 3] = 1) -> int:
+            return n
+
+        spec = comp.component_spec
+        self.assertEqual('Integer', spec.inputs['n'].type)
+        self.assertEqual([1, 2, 3], spec.inputs['n'].literals)
+
+    def test_optional_literal(self):
+
+        @dsl.component
+        def comp(choice: Optional[Literal['a', 'b']] = None) -> str:
+            return choice
+
+        spec = comp.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b'], spec.inputs['choice'].literals)
+
+    def test_non_literal_parameter_has_no_literals(self):
+
+        @dsl.component
+        def comp(name: str) -> str:
+            return name
+
+        spec = comp.component_spec
+        self.assertIsNone(spec.inputs['name'].literals)
+
+    def test_mixed_type_literal_raises(self):
+        with self.assertRaisesRegex(
+            TypeError, 'KFP supports Literals of a single type only.'
+        ):
+
+            @dsl.component
+            def comp(choice: Literal['a', 1]) -> str:
+                return choice
+
+
+class TestLiteralContainerComponentPlaceholders(unittest.TestCase):
+    """Regression tests for P3: container component placeholder handling of
+    Literal annotations."""
+
+    def test_container_component_with_literal_parameter_compiles(self):
+        """@dsl.container_component with Literal parameter should compile without error."""
+
+        @dsl.container_component
+        def container_with_literal(choice: Literal['a', 'b']):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Choice: {choice}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_literal.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b'], spec.inputs['choice'].literals)
+
+    def test_container_component_with_optional_literal_parameter_compiles(self):
+        """@dsl.container_component with Optional[Literal] parameter should compile without error."""
+        from typing import Optional
+
+        @dsl.container_component
+        def container_with_optional_literal(
+            choice: Optional[Literal['x', 'y']] = None,
+        ):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Choice: {choice}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_optional_literal.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['x', 'y'], spec.inputs['choice'].literals)
+        self.assertTrue(spec.inputs['choice'].optional)
+
+    def test_container_component_with_integer_literal_parameter_compiles(self):
+        """@dsl.container_component with integer Literal parameter should compile without error."""
+
+        @dsl.container_component
+        def container_with_int_literal(level: Literal[1, 2, 3] = 1):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Level: {level}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_int_literal.component_spec
+        self.assertEqual('Integer', spec.inputs['level'].type)
+        self.assertEqual([1, 2, 3], spec.inputs['level'].literals)
 
 
 class TestArtifactStringInInputpathOutputpath(unittest.TestCase):

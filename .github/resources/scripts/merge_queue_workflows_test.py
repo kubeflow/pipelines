@@ -99,10 +99,10 @@ class MergeQueueWorkflowsTest(unittest.TestCase):
                         'branches': ['master', 'main', 'release-2.18'],
                     },
                 )
-        paused = next(
+        upgrade = next(
             item for item in lanes if item['path'].endswith('/upgrade-test.yml')
         )
-        self.assertTrue(paused['disabled_for_migration'])
+        self.assertNotIn('disabled_for_migration', upgrade)
 
     def test_inventory_distinguishes_missing_and_unfiltered_queue_trigger(self):
         for events, expected in [
@@ -221,18 +221,6 @@ class MergeQueueWorkflowsTest(unittest.TestCase):
                             ),
                             'a' * 40,
                         )
-        steps = workflow('presubmit-backend.yml')['jobs']['backend-tests'][
-            'steps'
-        ]
-        env = next(
-            step['env']
-            for step in steps
-            if step.get('name') == 'Run Backend Tests'
-        )
-        self.assertEqual(evaluate(env['GIT_BRANCH'], 'merge_group'), 'a' * 40)
-        self.assertEqual(
-            evaluate(env['GIT_REPO'], 'merge_group'), 'kubeflow/pipelines'
-        )
 
 
 if __name__ == '__main__':

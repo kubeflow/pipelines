@@ -5,6 +5,9 @@ inputs:
   arch:
     description: Native architecture, amd64 or arm64
     required: true
+  check-only:
+    description: Reuse successful architecture outputs across attempts of this check run
+    default: 'false'
 
 runs:
   using: composite
@@ -55,6 +58,7 @@ runs:
     - name: Upload generated-source evidence
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
-        name: tool-output-${{ inputs.arch }}-${{ github.run_attempt }}
+        name: tool-output-${{ inputs.arch }}-${{ inputs.check-only == 'true' && github.run_id || github.run_attempt }}
+        overwrite: ${{ inputs.check-only == 'true' && github.run_attempt != '1' }}
         path: ${{ runner.temp }}/tool-output
         if-no-files-found: error

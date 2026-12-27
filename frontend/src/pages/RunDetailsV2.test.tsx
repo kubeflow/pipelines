@@ -796,7 +796,13 @@ describe('RunDetailsV2', () => {
     fireEvent.click(await screen.findByText('Logs'));
 
     await waitFor(() =>
-      expect(getPodLogsSpy).toHaveBeenCalledWith(RUN_ID, 'preprocess-pod', 'team-a', '2026-08-12'),
+      expect(getPodLogsSpy).toHaveBeenCalledWith(
+        RUN_ID,
+        'preprocess-pod',
+        'team-a',
+        '2026-08-12',
+        expect.objectContaining({ aborted: false }),
+      ),
     );
   });
 

@@ -91,6 +91,13 @@ jobs:
       with:
         python-version: '3.13'
 
+    - name: Check the pinned Node runtime against the build version
+      if: matrix.check == 'server'
+      run: >-
+        python3 .github/resources/scripts/runtime_security_dependencies_test.py
+        RuntimeSecurityDependenciesTest.test_frontend_node_runtime_matches_build_version
+        RuntimeSecurityDependenciesTest.test_frontend_node_cve_2026_143945_floor
+
     - name: Set up npm
       working-directory: frontend
       run: |

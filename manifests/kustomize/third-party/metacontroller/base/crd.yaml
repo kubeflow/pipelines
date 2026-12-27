@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: unapproved, request not yet submitted
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: compositecontrollers.metacontroller.k8s.io
 spec:
   group: metacontroller.k8s.io
@@ -47,6 +47,13 @@ spec:
                   properties:
                     apiVersion:
                       type: string
+                    ignoreStatusChanges:
+                      description: |-
+                        IgnoreStatusChanges set to true stops a sync when only the status of a
+                        child of this type changes. You cannot use it with RollingInPlace,
+                        or with a rolling update that has status checks. These updates read the
+                        child status to continue.
+                      type: boolean
                     resource:
                       type: string
                     updateStrategy:
@@ -80,6 +87,15 @@ spec:
                   - apiVersion
                   - resource
                   type: object
+                  x-kubernetes-validations:
+                  - message: Do not set ignoreStatusChanges with RollingInPlace or
+                      with statusChecks conditions
+                    rule: '!(has(self.ignoreStatusChanges) && self.ignoreStatusChanges
+                      && has(self.updateStrategy) && has(self.updateStrategy.method)
+                      && (self.updateStrategy.method == ''RollingInPlace'' || (self.updateStrategy.method
+                      == ''RollingRecreate'' && has(self.updateStrategy.statusChecks)
+                      && has(self.updateStrategy.statusChecks.conditions) && size(self.updateStrategy.statusChecks.conditions)
+                      > 0)))'
                 type: array
               endpointConfigs:
                 description: |-
@@ -1447,7 +1463,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: unapproved, request not yet submitted
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: controllerrevisions.metacontroller.k8s.io
 spec:
   group: metacontroller.k8s.io
@@ -1514,7 +1530,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     api-approved.kubernetes.io: unapproved, request not yet submitted
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: decoratorcontrollers.metacontroller.k8s.io
 spec:
   group: metacontroller.k8s.io
@@ -1557,6 +1573,11 @@ spec:
                   properties:
                     apiVersion:
                       type: string
+                    ignoreStatusChanges:
+                      description: |-
+                        IgnoreStatusChanges set to true stops a sync when only the status of an
+                        attachment of this type changes.
+                      type: boolean
                     resource:
                       type: string
                     updateStrategy:
@@ -2414,6 +2435,12 @@ spec:
               resources:
                 items:
                   properties:
+                    allowDeleteParent:
+                      description: |-
+                        AllowDeleteParent lets the sync hook ask Metacontroller to delete the
+                        target object with deleteParent. The default is false. If more than one
+                        rule has the same group and kind, each rule must allow it.
+                      type: boolean
                     annotationSelector:
                       properties:
                         matchAnnotations:

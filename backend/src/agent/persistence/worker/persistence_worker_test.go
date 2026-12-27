@@ -307,19 +307,22 @@ func TestPersistenceWorker_TransientFailureRetainsBackoffAndSuccessResetsIt(t *t
 		limiter,
 		workqueue.TypedRateLimitingQueueConfig[any]{Clock: clock})
 	t.Cleanup(worker.Shutdown)
+	initialWaiters := clock.Waiters() // The queue already has a heartbeat ticker.
 	// A burst of ordinary informer updates precedes the first actual failure.
 	events.handler.OnAdd(workflow, true)
 	for update := 0; update < 10; update++ {
 		events.handler.OnUpdate(workflow, workflow)
 	}
-	clock.Step(DefaultJobBackOff)
-	require.Eventually(t, func() bool { return worker.Len() == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, 1, worker.Len(), "normal informer events are immediately ready")
 	require.True(t, worker.processNextWorkItem())
 	assert.Nil(t, pipelineClient.GetWorkflow("team", "run"))
 	assert.Equal(t, 1, worker.workqueue.NumRequeues("team/run"))
 	require.Equal(t, DefaultJobBackOff, limiter.delays[len(limiter.delays)-1], "normal updates must not turn the first transient failure into a maximum-backoff retry")
 	assert.Zero(t, worker.Len(), "transient errors must not retry immediately")
 	pipelineClient.SetError(nil)
+	// The delaying queue registers the retry timer asynchronously. Stepping
+	// between its deadline calculation and timer creation postpones the retry.
+	require.Eventually(t, func() bool { return clock.Waiters() > initialWaiters }, time.Second, time.Millisecond)
 	clock.Step(DefaultJobBackOff)
 	require.Eventually(t, func() bool { return worker.Len() == 1 }, time.Second, time.Millisecond)
 	require.True(t, worker.processNextWorkItem())

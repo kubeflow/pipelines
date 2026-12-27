@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"unicode/utf8"
 
@@ -38,6 +39,7 @@ import (
 
 const Format = "kfp-native-run-history/v1"
 const MaxRuns = 100
+const withoutCachedTaskColumn = "history:withoutCachedTaskColumn"
 
 var sourcePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 
@@ -104,9 +106,17 @@ func schemaSignature(db *gorm.DB) (string, error) {
 		}
 		actual := make([]string, 0, len(columns))
 		for _, column := range columns {
+			if stmt.Table == "tasks" && column.Name() == "CachedTaskUUID" {
+				continue
+			}
 			actual = append(actual, column.Name())
 		}
 		expected := append([]string(nil), stmt.Schema.DBNames...)
+		if stmt.Table == "tasks" {
+			// History carries provenance in its logical task record. The
+			// native column can be deferred on either side of a transfer.
+			expected = slices.DeleteFunc(expected, func(name string) bool { return name == "CachedTaskUUID" })
+		}
 		sort.Strings(actual)
 		sort.Strings(expected)
 		if !reflect.DeepEqual(actual, expected) {
@@ -416,6 +426,13 @@ func sortEntry(e *Entry) {
 // persistedValues ignores GORM associations and derived fields when comparing
 // dependencies. Import always disables association writes as well.
 func persistedValues(db *gorm.DB, value any) (map[string]any, *gorm.Statement, error) {
+	deferred := false
+	if task, ok := value.(*model.Task); ok {
+		_, deferred = db.Get(withoutCachedTaskColumn)
+		if deferred && task.CachedTaskUUID != nil {
+			return nil, nil, util.NewInvalidInputError("Destination tasks do not support cached task provenance yet; retry the import after the native cache column upgrade")
+		}
+	}
 	stmt := &gorm.Statement{DB: db}
 	if err := stmt.Parse(value); err != nil {
 		return nil, nil, err
@@ -423,6 +440,9 @@ func persistedValues(db *gorm.DB, value any) (map[string]any, *gorm.Statement, e
 	rv := reflect.Indirect(reflect.ValueOf(value))
 	values := map[string]any{}
 	for _, name := range stmt.Schema.DBNames {
+		if deferred && name == "CachedTaskUUID" {
+			continue
+		}
 		field := stmt.Schema.FieldsByDBName[name]
 		v, _ := field.ValueOf(context.Background(), rv)
 		switch data := v.(type) {
@@ -559,10 +579,10 @@ func Import(ctx context.Context, db *gorm.DB, bundle *Bundle, opts ImportOptions
 	if err := validate(bundle); err != nil {
 		return result, err
 	}
-	return importValidated(ctx, db, bundle, opts)
+	return importValidated(ctx, db, bundle, opts, nil)
 }
 
-func importValidated(ctx context.Context, db *gorm.DB, bundle *Bundle, opts ImportOptions) (Result, error) {
+func importValidated(ctx context.Context, db *gorm.DB, bundle *Bundle, opts ImportOptions, transferTaskIDs map[string]struct{}) (Result, error) {
 	var result Result
 	schema, err := schemaSignature(db.WithContext(ctx))
 	if err != nil {
@@ -572,6 +592,13 @@ func importValidated(ctx context.Context, db *gorm.DB, bundle *Bundle, opts Impo
 		return result, util.NewInvalidInputError("archive schema does not match this server and destination")
 	}
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cacheColumnPresent bool
+		if err := tx.Raw(dialect.CachedTaskColumnQuery(tx.Name())).Row().Scan(&cacheColumnPresent); err != nil {
+			return fmt.Errorf("inspect task provenance schema for history import: %w", err)
+		}
+		if !cacheColumnPresent {
+			tx = tx.Set(withoutCachedTaskColumn, true).Session(&gorm.Session{})
+		}
 		var target model.Experiment
 		if opts.ExperimentID != "" {
 			if err := tx.Where(clause.Eq{Column: "UUID", Value: opts.ExperimentID}).Take(&target).Error; err != nil {
@@ -668,6 +695,13 @@ func importValidated(ctx context.Context, db *gorm.DB, bundle *Bundle, opts Impo
 					if task.ParentTaskUUID != nil && !inserted[*task.ParentTaskUUID] {
 						remaining = append(remaining, task)
 						continue
+					}
+					// Apply the completion window after hashing the entry so
+					// overlapping transfers keep the same run digest.
+					if transferTaskIDs != nil && task.CachedTaskUUID != nil {
+						if _, included := transferTaskIDs[*task.CachedTaskUUID]; !included {
+							task.CachedTaskUUID = nil
+						}
 					}
 					if err := insertOrCheck(tx, &task); err != nil {
 						return err

@@ -267,10 +267,12 @@ var _ = Describe("Migrated recurring run behavior", Label(constants.APIServerTes
 				return err
 			})).To(Succeed())
 			Expect(recurringRunClient.Enable(&recurringparams.RecurringRunServiceEnableRecurringRunParams{RecurringRunID: job.RecurringRunID})).To(Succeed())
-			patched, err := client.Get(context.Background(), name, metav1.GetOptions{})
+			reconciled, err := client.Get(context.Background(), name, metav1.GetOptions{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(patched.Spec.ServiceAccount).To(Equal("tampered-schedule-account"))
-			Expect(patched.Spec.PipelineId).To(Equal("tampered-pipeline-id"))
+			// Enabling the schedule restores its persisted definition to the backing CR.
+			Expect(reconciled.Spec.ServiceAccount).To(Equal(account))
+			Expect(reconciled.Spec.PipelineId).To(Equal(pipelineID))
+			Expect(reconciled.Spec.PipelineVersionId).To(Equal(req.PipelineVersionReference.PipelineVersionID))
 			runs := waitRuns(job, 1)
 			Eventually(func(g Gomega) {
 				executed, err := runClient.Get(&runparams.RunServiceGetRunParams{RunID: runs[0].RunID})

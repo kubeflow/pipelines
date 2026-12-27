@@ -1,0 +1,204 @@
+# PIPELINE DEFINITION
+# Name: workspace-artifact-nested
+# Inputs:
+#    name: str [Default: 'data']
+components:
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-consume-imported:
+    dag:
+      tasks:
+        consume:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-consume
+          inputs:
+            artifacts:
+              model:
+                componentInputArtifact: model
+              models:
+                artifactList:
+                  items:
+                  - componentInputArtifact: model
+                  - componentInputArtifact: model
+          taskInfo:
+            name: consume
+    inputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-importer:
+    executorLabel: exec-importer
+    inputDefinitions:
+      parameters:
+        uri:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-use-paths:
+    executorLabel: exec-use-paths
+    inputDefinitions:
+      parameters:
+        config:
+          parameterType: STRUCT
+        constants:
+          parameterType: LIST
+        paths:
+          parameterType: LIST
+deploymentSpec:
+  executors:
+    exec-consume:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - consume
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef consume(model: Input[Model], models: Input[List[Model]]):\n \
+          \   print(model.path, [m.path for m in models])\n\n"
+        image: python:3.11
+    exec-importer:
+      importer:
+        artifactUri:
+          constant: s3://bucket/model
+        downloadToWorkspace: true
+        typeSchema:
+          schemaTitle: system.Model
+          schemaVersion: 0.0.1
+    exec-use-paths:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - use_paths
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef use_paths(paths: List[str], constants: List[str], config: dict):\n\
+          \    print(paths, constants, config)\n\n"
+        image: python:3.11
+pipelineInfo:
+  name: workspace-artifact-nested
+root:
+  dag:
+    tasks:
+      consume-imported:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-consume-imported
+        dependentTasks:
+        - importer
+        inputs:
+          artifacts:
+            model:
+              taskOutputArtifact:
+                outputArtifactKey: artifact
+                producerTask: importer
+        taskInfo:
+          name: consume-imported
+      importer:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-importer
+        inputs:
+          parameters:
+            uri:
+              runtimeValue:
+                constant: s3://bucket/model
+        taskInfo:
+          name: importer
+      use-paths:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-use-paths
+        inputs:
+          parameters:
+            config:
+              runtimeValue:
+                constant:
+                  out:
+                  - '{{$.workspace_path}}/b'
+            constants:
+              runtimeValue:
+                constant:
+                - '{{$.workspace_path}}/a'
+            paths:
+              parameterList:
+                items:
+                - componentInputParameter: name
+                - constant: '{{$.workspace_path}}/model'
+        taskInfo:
+          name: use-paths
+  inputDefinitions:
+    parameters:
+      name:
+        defaultValue: data
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+---
+platforms:
+  kubernetes:
+    pipelineConfig:
+      workspace:
+        kubernetes:
+          pvcSpecPatch: {}
+        size: 1Gi

@@ -45,6 +45,7 @@ import test_data.sdk_compiled_pipelines.valid.critical.multiple_parameters_named
 import test_data.sdk_compiled_pipelines.valid.critical.notebook_component_simple as notebook_component
 import test_data.sdk_compiled_pipelines.valid.critical.pipeline_with_importer_workspace as importer_workspace
 import test_data.sdk_compiled_pipelines.valid.critical.producer_consumer_param as producer_consumer
+import test_data.sdk_compiled_pipelines.valid.critical.static_fan_in as static_fan_in
 import test_data.sdk_compiled_pipelines.valid.essential.component_with_env_variable as env_variable
 import test_data.sdk_compiled_pipelines.valid.essential.concat_message as concat_message_module
 import test_data.sdk_compiled_pipelines.valid.essential.container_no_input as container_no_input_module
@@ -254,6 +255,12 @@ pipeline_func_data = [
     TestData(
         name='Collected Parameters',
         pipeline_func=collected_param_pipeline,
+        pipeline_func_args=None,
+        expected_output=None,
+    ),
+    TestData(
+        name='Static Fan-In',
+        pipeline_func=static_fan_in.static_fan_in,
         pipeline_func_args=None,
         expected_output=None,
     ),

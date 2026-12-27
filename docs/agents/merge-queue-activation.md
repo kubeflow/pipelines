@@ -61,6 +61,19 @@ review conversations, or a recognized GitHub enqueue rejection. Once admitted,
 it reports `Queued; awaiting merge-group checks.` A surviving sweep also updates
 already queued PRs, so replaced controller jobs do not leave stale blocker text.
 
+For a PR outside the queue, a current-head `CHANGES_REQUESTED` review decision
+defers admission until the decision changes. If GitHub refuses to enqueue a
+workflow edit because the Actions token lacks workflow permission, the controller
+records the rejection for that PR head and base commit. With green CI it skips
+repeat attempts for one hour. A new head, a changed base commit, or expiry
+allows another attempt. A maintainer with workflow permission can enqueue the PR
+during that interval.
+
+Recovery reads healthy queue members' admission statuses together with their
+queue policy data. An exact match on commit, state, description, and PR URL
+saves a separate status read. Missing or different statuses still get an
+individual check before publication.
+
 Conversation counts are read across all review-thread pages when the branch's
 effective rulesets or classic branch protection require resolution. The controller
 reads classic protection through `Ref.refUpdateRule`, which is visible to non-admins.
@@ -96,6 +109,10 @@ GitHub still enforces DCO and the other configured required checks.
 
 Before automatic admission, the controller checks for dependency manifests or
 lockfiles (including GitHub workflow and action definitions) changed by both the incoming PR and an earlier PR in the same queue.
+The check also covers `.github/resources/ci-workflow-inventory.json` on
+branches that still track it. On `main`, keep the workflow YAML edits and
+drop that generated file when updating older PRs. Queue cleanup regenerates
+the inventory in memory without writing to the PR branch.
 Two PRs can edit the same file and merge cleanly. For an overlap, the controller
 tests the combined changes with Git and defers the incoming PR only if Git
 reports a conflict on an overlapping dependency file. Other ready PRs can still
@@ -124,7 +141,10 @@ An acknowledged enqueue that disappears before observation still records its
 admission attempt; it cannot bypass the retry cooldown or limit on the next
 sweep. The receipt retains GitHub’s enqueue timestamp so removal chronology
 does not depend on when the status write finishes; earlier-admission removals
-remain ineligible. Read failures after acknowledgment also attempt to record
+remain ineligible. The receipt also contains a hash of the queue entry ID.
+Repeated writes for one entry count once, even if a status response was lost.
+Older receipts without the ID still count individually.
+Read failures after acknowledgment also attempt to record
 consumption while retaining the independent cleanup path. A new sweep must recheck the queue and all admission
 requirements before retrying; the original admission budget is not reset.
 
@@ -190,8 +210,12 @@ or invalid inputs cannot fall back to ordinary manual execution. A required
 validation job checks the queue ref, actual workflow SHA, target branch, and live
 base SHA against those inputs. Queue runs execute the full automatic test lanes,
 ignoring manual test filters, and do not publish images. Artifact reuse requires
-matching queue ref, candidate SHA, and base identity across native and dispatched
-producers and consumers.
+the same repository, queue ref, candidate SHA and target ref. If a prior entry
+merges between producer and consumer dispatch, their base SHAs may differ.
+In that case the shared image resolver verifies that both are ancestors of
+the same candidate. An unavailable comparison never proves ancestry. This
+also applies to later sweeps and imported readiness state. Run IDs, attempts,
+artifact provenance and checksum checks remain mandatory.
 
 Recovery is scheduled every five minutes to revisit admission, discover newly
 created or rebuilt candidates, dispatch missing lanes, and reconcile candidate
@@ -199,30 +223,77 @@ statuses even when events are missed. GitHub can delay scheduled workflows; this
 is not a five-minute latency guarantee. Queue workflow completions use a separate
 concurrency group per candidate SHA for obsolete-run cleanup, so repeated lane
 completions cannot replace a pending admission or recovery sweep. The controller
-processes up to four workflows per candidate at a time. It validates the candidate, base, and queue
-policy once before writing the batch’s per-workflow reservation statuses, waits
-for all writes to settle, then validates again before dispatching the reserved
-workflows. A replacement detected at that boundary stops the batch and all
+groups up to eight workflows per candidate in a batch. It validates the
+candidate, base and queue policy before reserving those workflows, writes at
+most four reservations at once and waits for all writes to settle. It validates
+again before each wave of up to four dispatches. A replacement detected at that boundary stops the batch and all
 later batches for that candidate. Each subsequent batch reads a fresh snapshot.
-The controller waits at least 120
+
+The following retry limits apply to workflow registration only. A confirmed
+hosted runner disconnect has a separate [job retry](#hosted-runner-recovery)
+after registration. The registration controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
-three dispatch attempts. These receipts are not passing CI evidence. Registered
-failed or cancelled runs are never automatically retried; use an intentional
-Actions rerun after investigating. Exhausted registration retries require
+three dispatch attempts. Receipts alone cannot satisfy CI. Scheduled recovery
+may replace a registered first bot dispatch once if the exact candidate still
+contains the current base and either condition holds.
+
+- The dispatch guard confirmed a stale base. An Actions rerun would retain the stale inputs.
+- The run has been queued for at least 15 minutes with zero jobs. Recovery
+  checks again immediately before dispatch. A job waiting for a runner counts
+  as work and prevents replacement.
+
+See [CI recovery](ci.md) for the reservation and revalidation rules.
+Other failures and cancellations need investigation. Exhausted registration retries require
 operator investigation rather than an unbounded dispatch loop.
 
 Successful enqueue also records `queue-admission-attempt` on the PR head,
 consuming the workflow-attempt fingerprint bound to the successful PR status.
 Admission compares current evidence with that verified fingerprint, so a running
-or failed retry cannot reuse an older green. Recovery permits one automatic
-re-admission after GitHub removes a candidate for `failed_checks`, following a
-15-minute cooldown and fresh head, CI, approval, hold and enforcement checks.
-Manual removals do not qualify. The `queue-admission-retry` receipt consumes this
-retry before enqueue, so an ambiguous API response cannot cause a retry loop.
-If that retry fails, investigate and deliberately rerun PR CI to obtain a new
-verified workflow fingerprint. Merely restamping the existing success does not
-reset the budget. This is separate from rerunning a failed candidate workflow
-while its queue entry still exists.
+or failed retry cannot reuse an older green. After a `failed_checks` removal, the controller
+rechecks the PR head, CI, approvals, holds and enforcement. Manual removals
+never qualify. The first retry waits 15 minutes from removal. Only failures
+confined to job setup, checkout or recognized Python, uv, Go and viewer asset
+setup steps get second and third retries, after 30 and 60 minutes from the respective
+removals. Image pulls inside composite actions cannot qualify independently.
+The controller uses failed job and step names on the removed candidate's dispatched workflows.
+It never downloads logs or executes candidate code. Generic test failures
+(including possible flakes), mixed failures and missing job evidence get at
+most one retry. Recognized lint, formatting, type check and compilation failures
+stop without a retry. When only provisioning steps fail, those steps take
+precedence over the job name, even for a lint or formatting job.
+
+Two other PRs on the same branch with the same failed workflow, job and step
+in runs created within the past hour pause retries. A pending admission diagnostic
+from the Actions bot lets sweeps skip candidate and peer classification for 15
+minutes for that removal and CI fingerprint. The next sweep after expiry checks
+fresh evidence. An outage on the last attempt defers the stop comment until a
+healthy check, without extending the retry budget.
+Each failed step has its own set of affected PRs. A failed job with no steps
+matches only the same job and workflow with no steps and gets at most one retry.
+The controller samples up to six failed runs and six failed jobs on the candidate.
+Larger sets cannot qualify for extra retries. Unless the sample identifies a
+deterministic failure, they get one retry after any outage pause.
+
+Only completed runs with conclusions `failure`, `timed_out`, `startup_failure`
+or `action_required` qualify for a peer job lookup. The controller lists recent
+runs once per workflow per decision, probes up to six such peer runs and pauses
+if more evidence is needed. Reaching this probe limit can also defer a stop
+comment for an exhausted PR until a later sweep has enough evidence, even
+without a confirmed outage. This grants no extra retries. The controller
+rereads the evidence before reserving a retry.
+
+A stop records a pending `merge-queue-admission` diagnostic on the PR head
+before attempting one comment with job links. Check the Actions run if the
+comment could not be posted. This receipt is never evidence of passing CI.
+
+Each retry reserves `queue-admission-retry` before enqueue. The next attempt
+normally requires a subsequent bot acknowledgement. If a queue change races
+with enqueue, the controller can release the reservation after confirming its
+own compensating dequeue is still the latest queue event. Manual removals
+do not qualify. A lost enqueue response
+cannot reset the budget. Once stopped, investigate and rerun PR CI to obtain
+a new verified workflow fingerprint. Restamping success does not reset the
+budget. This is separate from rerunning a failed workflow on a queued candidate.
 
 For an eligible PR blocked by failed admission CI, recovery can rerun PR Gate's
 membership-lookup infrastructure failure after 15 minutes. It considers only the
@@ -243,6 +314,55 @@ after candidate failure. Temporary rules and branches were removed. See
 and quota/runtime measurements. Explicit controller wakeups and temporary branch
 aliases mean production event routing and scheduled recovery still need a cutover
 smoke test; isolated success does not establish every lifecycle case below.
+
+### Hosted runner recovery
+
+Scheduled recovery can rerun one interrupted job per live candidate SHA.
+It checks the latest required workflows and accepts only a single failed
+first attempt dispatched by the controller. The allowlist covers backend,
+SDK, API server, native migration, frontend integration (`e2e-test-frontend.yml`)
+and pipeline tests. The frontend integration, native migration and SDK matrices
+use GitHub's default fail-fast behavior. A cancelled sibling disqualifies the
+run from recovery, even if a runner disconnect caused the cancellation.
+
+The interrupted job must have an unfinished step, no failed step and the
+exact hosted-runner disconnect annotation. Both the scheduled CI checks
+caller and the dedicated recovery workflow grant their queue writers
+`checks: read` for that annotation.
+Test failures, ordinary timeouts, cancellations and manual dispatches need
+investigation. No candidate code or logs run in the controller.
+
+Recovery requires the dispatch API budget and rechecks the queue, refs, policy
+and latest attempt around a `ci-queue-runner-recovery` reservation. An ambiguous
+response consumes the reservation. A rerun still needs the ordinary CI verdict.
+
+The writer has 15 minutes (three nominal sweep intervals) to request the retry.
+The clock starts at the last job completion in the first attempt, since a long
+matrix sibling can prevent an earlier retry. All completion timestamps must
+be valid. The writer checks the deadline again after reserving the retry.
+
+Both scheduled and event-driven publishers keep a single interrupted first
+attempt pending for the initial 16 minutes from that same completion. This
+covers the retry window and one minute for the reservation to become visible.
+Publishers check the job signature without reading annotations, so an
+interruption lacking the required annotation may also wait, but cannot retry.
+
+The reservation records the interrupted job ID and the scheduled writer's
+workflow run ID and attempt number. After the initial window, both publishers
+look for that bot reservation on the exact candidate SHA. They defer the old
+failure while the recorded writer attempt is active, even if the retry request
+takes longer than one minute. A later rerun of the writer cannot extend the
+hold. An inconclusive reservation or writer read leaves the gate pending for
+the next sweep. A completed writer with no retry releases the hold.
+
+The publisher reads the candidate workflow run directly after checking the
+writer. A live or successful retry awaits full verification. A failed retry
+is terminal, even if the writer is still running. If queue positions are
+unsettled and the direct run lookup fails, the publisher revokes any prior
+success before reporting the error.
+
+GitHub may remove the entry before a scheduled sweep sees it. The existing
+post-removal admission policy handles that case separately.
 
 ## Prepared Tide change
 

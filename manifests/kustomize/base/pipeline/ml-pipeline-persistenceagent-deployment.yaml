@@ -23,7 +23,7 @@ spec:
       # in sync across all wait-for-* containers in this repo.
       initContainers:
       - name: wait-for-ml-pipeline
-        image: docker.io/alpine:3.23
+        image: docker.io/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
         securityContext:
           allowPrivilegeEscalation: false
           seccompProfile:
@@ -64,7 +64,20 @@ spec:
             done
       containers:
       - env:
+          - name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
           - name: NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+          # Only the replica holding the kfp-persistenceagent Lease, in the
+          # POD_NAMESPACE namespace, persists workflow and schedule state.
+          # Multi-user mode sets NAMESPACE to ''.
+          - name: LEADER_ELECT
+            value: "true"
+          - name: POD_NAMESPACE
             valueFrom:
               fieldRef:
                 fieldPath: metadata.namespace

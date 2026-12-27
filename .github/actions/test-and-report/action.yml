@@ -3,7 +3,7 @@ description: "Step to set up a kind cluster and run tests against it"
 
 inputs:
   cluster_name:
-    description: "Kind cluster receiving the offline cache fixture image"
+    description: "Kind cluster receiving offline test fixture images"
     required: false
     default: 'kfp'
   pipeline_store:
@@ -187,17 +187,22 @@ runs:
         bash .github/resources/scripts/build-cache-fixture-image.sh "${{ inputs.cluster_name }}" "$fixture_directory"
         echo "KFP_CACHE_FIXTURE_DIRECTORY=$fixture_directory" >> "$GITHUB_ENV"
 
+    - name: Prepare offline MLflow fixtures
+      if: ${{ inputs.mlflow_enabled == 'true' }}
+      shell: bash
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+      run: |
+        fixture_directory=$(mktemp -d "$RUNNER_TEMP/kfp-mlflow-fixtures.XXXXXX")
+        bash .github/resources/scripts/build-cache-fixture-image.sh "$CLUSTER_NAME" "$fixture_directory" mlflow
+        echo "KFP_MLFLOW_FIXTURE_DIRECTORY=$fixture_directory" >> "$GITHUB_ENV"
+
     - name: Deploy API URL import fixtures
       if: ${{ inputs.test_directory == './backend/test/v2/api' }}
       shell: bash
-      env:
-        API_NAMESPACE: ${{ inputs.default_namespace }}
       run: |
         kubectl kustomize --load-restrictor LoadRestrictionsNone \
           .github/resources/manifests/pipeline-test-fixtures | kubectl apply -f -
-        kubectl set env deployment/ml-pipeline --namespace "$API_NAMESPACE" \
-          PIPELINE_URL_VALIDATION_ENABLED=false
-        kubectl rollout status deployment/ml-pipeline --namespace "$API_NAMESPACE" --timeout 90s
         kubectl rollout status deployment/pipeline-test-fixtures --namespace kubeflow --timeout 90s
 
     - name: Configure API Access
@@ -503,6 +508,14 @@ runs:
       run: ./.github/resources/scripts/runner-telemetry.sh render /tmp/runner-telemetry.csv /tmp/kfp-runner-contention.tsv
       continue-on-error: true
 
+    - name: Diagnose Kind control plane after API test failure
+      if: ${{ !cancelled() && inputs.test_directory == './backend/test/v2/api' && steps.run-tests.outcome == 'failure' }}
+      shell: bash
+      continue-on-error: true
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+      run: bash .github/resources/scripts/diagnose-api-control-plane.sh
+
     - name: Collect Pod logs in case of Test Failures
       id: collect-logs
       shell: bash
@@ -543,6 +556,18 @@ runs:
       if: ${{ (steps.run-tests.outcome != 'success' || steps.verify-migration.outcome == 'failure') }}
       run: ./.github/resources/scripts/failure-signature-summary.sh --log-file /tmp/tmp_pod_log.txt --reports-dir "${{ inputs.test_directory }}/reports"
       continue-on-error: true
+
+    - name: Record test failure evidence
+      if: ${{ steps.run-tests.outcome == 'failure' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        SUITE: >-
+          ${{ inputs.test_directory == './backend/test/v2/api' && 'api' ||
+              inputs.test_directory == './backend/test/compiler' && 'compiler' ||
+              inputs.test_directory == './backend/test/end2end' && (inputs.mlflow_enabled == 'true' && 'mlflow' || 'e2e') || '' }}
+        REPORT_DIR: ${{ inputs.test_directory }}/reports
+      run: python3 .github/resources/scripts/ci_failure_evidence.py "$SUITE" "$REPORT_DIR" --log /tmp/tmp_pod_log.txt
 
     - name: Export Kind cluster logs
       id: kind-logs

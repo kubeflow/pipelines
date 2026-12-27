@@ -25,6 +25,9 @@
   },
   "overrides": {
     "glob": "^14.0.2",
-    "minimatch": "^11.0.10"
+    "minimatch": "^11.0.10",
+    "cheerio-select@2.1.0": {
+      "css-what": "8.1.0"
+    }
   }
 }

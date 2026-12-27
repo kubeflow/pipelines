@@ -1,0 +1,53 @@
+# PIPELINE DEFINITION
+# Name: argo-compatibility-parallel-termination
+components:
+  comp-wait-for-termination:
+    executorLabel: exec-wait-for-termination
+  comp-wait-for-termination-2:
+    executorLabel: exec-wait-for-termination-2
+deploymentSpec:
+  executors:
+    exec-wait-for-termination:
+      container:
+        command:
+        - sleep
+        - '600'
+        image: alpine:3.23
+    exec-wait-for-termination-2:
+      container:
+        command:
+        - sleep
+        - '600'
+        image: alpine:3.23
+pipelineInfo:
+  name: argo-compatibility-parallel-termination
+root:
+  dag:
+    tasks:
+      wait-for-termination:
+        cachingOptions: {}
+        componentRef:
+          name: comp-wait-for-termination
+        taskInfo:
+          name: wait-for-termination
+      wait-for-termination-2:
+        cachingOptions: {}
+        componentRef:
+          name: comp-wait-for-termination-2
+        taskInfo:
+          name: wait-for-termination-2
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-wait-for-termination:
+          podMetadata:
+            labels:
+              kfp-termination-branch: left
+        exec-wait-for-termination-2:
+          podMetadata:
+            labels:
+              kfp-termination-branch: right

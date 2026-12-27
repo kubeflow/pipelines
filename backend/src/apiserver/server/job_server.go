@@ -129,9 +129,12 @@ func (s *BaseJobServer) createJob(ctx context.Context, job *model.Job) (*model.J
 }
 
 func (s *BaseJobServer) getJob(ctx context.Context, jobId string) (*model.Job, error) {
-	err := s.canAccessJob(ctx, jobId, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
+	job, err := s.canAccessJobAndGet(ctx, jobId, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
+	}
+	if job != nil {
+		return job, nil
 	}
 	return s.resourceManager.GetJob(jobId)
 }
@@ -306,19 +309,29 @@ func (s *JobServer) DeleteRecurringRun(ctx context.Context, request *apiv2.Delet
 }
 
 func (s *BaseJobServer) canAccessJob(ctx context.Context, jobID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	_, err := s.canAccessJobAndGet(ctx, jobID, resourceAttributes)
+	return err
+}
+
+// canAccessJobAndGet applies recurring-run authorization and returns the job
+// loaded to derive its authorization attributes. Callers that also need the
+// job model can reuse the row instead of querying it twice.
+func (s *BaseJobServer) canAccessJobAndGet(ctx context.Context, jobID string, resourceAttributes *authorizationv1.ResourceAttributes) (*model.Job, error) {
 	if !common.IsMultiUserMode() {
 		// Skip authorization if not multi-user mode.
-		return nil
+		return nil, nil
 	}
+	var job *model.Job
 	if jobID != "" {
-		job, err := s.resourceManager.GetJob(jobID)
+		var err error
+		job, err = s.resourceManager.GetJob(jobID)
 		if err != nil {
-			return util.Wrap(err, "failed to authorize with the recurring run ID")
+			return nil, util.Wrap(err, "failed to authorize with the recurring run ID")
 		}
 		if s.resourceManager.IsEmptyNamespace(job.Namespace) {
 			experiment, err := s.resourceManager.GetExperiment(job.ExperimentId)
 			if err != nil {
-				return util.NewInternalServerError(err, "recurring run %v has an empty namespace and the parent experiment %v could not be fetched", jobID, job.ExperimentId)
+				return nil, util.NewInternalServerError(err, "recurring run %v has an empty namespace and the parent experiment %v could not be fetched", jobID, job.ExperimentId)
 			}
 			resourceAttributes.Namespace = experiment.Namespace
 		} else {
@@ -329,7 +342,7 @@ func (s *BaseJobServer) canAccessJob(ctx context.Context, jobID string, resource
 		}
 	}
 	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		return util.NewInvalidInputError("a recurring run cannot have an empty namespace in multi-user mode")
+		return nil, util.NewInvalidInputError("a recurring run cannot have an empty namespace in multi-user mode")
 	}
 	resourceAttributes.Group = common.RbacPipelinesGroup
 	resourceAttributes.Version = common.RbacPipelinesVersion
@@ -337,9 +350,9 @@ func (s *BaseJobServer) canAccessJob(ctx context.Context, jobID string, resource
 
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrap(err, "failed to authorize with API")
+		return nil, util.Wrap(err, "failed to authorize with API")
 	}
-	return nil
+	return job, nil
 }
 
 func NewJobServer(resourceManager *resource.ResourceManager, options *JobServerOptions) *JobServer {

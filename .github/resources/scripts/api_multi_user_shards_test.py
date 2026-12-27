@@ -33,7 +33,12 @@ BASE_FILTERS = {
     'true': 'ApiServerTests && (PipelineUpload || PipelineCacheEnabled)',
     'false': 'ApiServerTests && !(PipelineUpload || PipelineCacheEnabled)',
 }
-CONFIGURATIONS = {('mysql', 'true'), ('mysql', 'false'), ('pgx', 'true')}
+CONFIGURATIONS = {
+    ('mysql', 'true'),
+    ('mysql', 'false'),
+    ('pgx', 'true'),
+    ('pgx', 'false'),
+}
 SHARD_FILTERS = {
     'A': '(ApiPipelineShardA || Pipeline)',
     'B': '!(ApiPipelineShardA || Pipeline)',

@@ -207,6 +207,201 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
         steps._update_changelog(self.context, selected)
         self.assertEqual(path.read_text(), text)
 
+    def test_sync_removes_only_published_guidance_after_preparation(
+        self,
+    ) -> None:
+        path = self.root / 'CHANGELOG.md'
+        header = 'Changelog\n\n## Unreleased\n\n'
+        history = '## 2.1.0\n\nReviewed history.\n'
+        published = (
+            '### Migration\n\nBack up the database.\n\n'
+            '### Upgrade notes\n\n- Read [the guide](docs/upgrade.md).\n'
+            '- Restart the server.\n\n'
+        )
+        path.write_text(header + published + history)
+        self.context.runner.dry_run = False
+        selected = steps._notes_range(self.context, 'backend')
+        self.context.metadata = core.ReleaseMetadata.from_version(
+            'minor', '2.2.0'
+        )
+        steps._update_changelog(self.context, selected)
+        tagged = path.read_text()
+
+        synced = steps.sync_entry(header + published + history, tagged, '2.2.0')
+        self.assertEqual(synced.split('## 2.2.0', 1)[0], header)
+
+        # New and edited notes landed on main while the release was in flight.
+        development = published.replace(
+            '- Restart the server.',
+            '- Restart the new worker.\n- Keep this new note.',
+        )
+        result = steps.sync_entry(
+            header + development + history, tagged, '2.2.0'
+        )
+        self.assertEqual(
+            result.split('## 2.2.0', 1)[0],
+            header
+            + '### Upgrade notes\n\n- Restart the new worker.\n- Keep this new note.\n\n',
+        )
+        self.assertEqual(result.count('Back up the database.'), 1)
+        self.assertEqual(result.count('Read [the guide]'), 1)
+        self.assertTrue(result.endswith(history))
+        self.assertEqual(steps.sync_entry(result, tagged, '2.2.0'), result)
+
+    def test_sync_pins_only_release_links_to_the_tag(self) -> None:
+        original = 'Changelog\n\n## Unreleased\n\n[Future](docs/future.md)\n\n'
+        tagged = (
+            '## 2.2.0 (2026-10-27)\n\n'
+            '[Upgrade](docs/upgrade.md#steps) and [SDK](./sdk/README.md "SDK").\n'
+            '[External](https://example.org/) [Here](#notes) [Mail](mailto:a@example.org)\n'
+            'Example: `[code](docs/example.md)`\n\n'
+            '```md\n## Example\n[example](docs/example.md)\n```\n\n'
+            '[guide][]\n\n[guide]: docs/guide.md\n\n## 2.1.0\n'
+        )
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        expected = tagged.split('## 2.1.0')[0].rstrip() + '\n'
+        expected = expected.replace('docs/upgrade.md', base + 'docs/upgrade.md')
+        expected = expected.replace('./sdk/README.md', base + 'sdk/README.md')
+        expected = (
+            expected.split('[guide][]', 1)[0]
+            + f'[guide](<{base}docs/guide.md>)\n'
+        )
+        self.assertEqual(result, original + expected)
+
+    def test_sync_pins_multiline_references_inside_blocks(self) -> None:
+        history = '## 2.1.0\n\nRead [guide name].\n\n[guide name]: old.md\n'
+        original = '## Unreleased\n\n' + history
+        tagged = (
+            '## 2.2.0\n\n'
+            '> Read [guide\n> name].\n\n'
+            '- > See ![diagram][guide\n  > name] and [more](./more.md).\n\n'
+            '[guide name]: docs/guide.md\n'
+        )
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        raw = 'https://github.com/kubeflow/pipelines/raw/2.2.0/'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(
+            result,
+            '## Unreleased\n\n## 2.2.0\n\n'
+            f'> Read [guide\n> name](<{base}docs/guide.md>).\n\n'
+            f'- > See ![diagram](<{raw}docs/guide.md>) and [more]({base}more.md).\n\n'
+            + history,
+        )
+
+    def test_sync_treats_unicode_separator_as_inline_content(self) -> None:
+        original = '## Unreleased\n\nKeep\u2028this note.\n\n## 2.1.0\n'
+        tagged = (
+            '## 2.2.0\n\nRead [a](a.md).\u2028Keep this guidance.\n\n'
+            'See [b](b.md).\n\n## 2.1.0\n'
+        )
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        for newline in ('\n', '\r\n', '\r'):
+            with self.subTest(newline=newline):
+                result = steps.sync_entry(
+                    original, tagged.replace('\n', newline), '2.2.0'
+                )
+                self.assertEqual(
+                    result,
+                    '## Unreleased\n\nKeep\u2028this note.\n\n'
+                    f'## 2.2.0{newline}{newline}Read [a]({base}a.md).\u2028Keep this guidance.'
+                    f'{newline}{newline}See [b]({base}b.md).\n\n## 2.1.0\n',
+                )
+
+    def test_sync_drops_heading_with_only_reference_definitions(self) -> None:
+        from markdown_it import MarkdownIt
+
+        shipped = (
+            '### Fixes\n\n- Shipped [guide].\n\n[guide]: docs/guide.md\n\n'
+        )
+        history = '## 2.1.0\n\nSee [guide].\n'
+        original = '## Unreleased\n\n' + shipped + history
+        tagged = '## 2.2.0\n\n' + shipped
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(result.count('### Fixes'), 1)
+        self.assertTrue(result.endswith(history))
+        self.assertIn(
+            'href="docs/guide.md"', MarkdownIt('commonmark').render(result)
+        )
+        self.assertEqual(steps.sync_entry(result, tagged, '2.2.0'), result)
+
+    def test_sync_pins_images_to_raw_content(self) -> None:
+        from markdown_it import MarkdownIt
+
+        tagged = (
+            '## 2.2.0\n\n[Guide](./docs/guide.md)\n\n'
+            '![Before](./docs/before.png) ![After][diagram]\n\n'
+            '[diagram]: docs/after.png "Result"\n'
+        )
+        result = steps.sync_entry('## Unreleased\n', tagged, '2.2.0')
+        rendered = MarkdownIt('commonmark').render(result)
+        base = 'https://github.com/kubeflow/pipelines'
+        self.assertIn(f'href="{base}/blob/2.2.0/docs/guide.md"', rendered)
+        self.assertIn(f'src="{base}/raw/2.2.0/docs/before.png"', rendered)
+        self.assertIn(f'src="{base}/raw/2.2.0/docs/after.png"', rendered)
+        self.assertIn('title="Result"', rendered)
+
+    def test_sync_keeps_shared_definition_from_pruned_list_item(self) -> None:
+        from markdown_it import MarkdownIt
+
+        shipped = (
+            '- Shipped [Guide].\n\n  [Guide]: docs/shared.md "Shared"\n'
+            '  [diagram]: docs/history.png "Diagram"\n'
+            '  [unused]: docs/unused.md\n\n'
+        )
+        history = '## 2.1.0\n\n![figure][diagram]\n'
+        original = (
+            '## Unreleased\n\n' + shipped + '- Keep [guide].\n\n' + history
+        )
+        tagged = '## 2.2.0\n\n' + shipped
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(result.count('Shipped'), 1)
+        self.assertNotIn('unused.md', result)
+        self.assertTrue(result.endswith(history))
+        rendered = MarkdownIt('commonmark').render(result)
+        self.assertIn('href="docs/shared.md" title="Shared"', rendered)
+        self.assertIn(
+            'src="docs/history.png" alt="figure" title="Diagram"', rendered
+        )
+        self.assertIn('/blob/2.2.0/docs/shared.md', rendered)
+
+    def test_sync_keeps_changed_nested_reference_target(self) -> None:
+        note = '- > Read [guide\n  > name].\n\n'
+        original = '## Unreleased\n\n' + note + '[guide name]: next.md\n\n'
+        tagged = '## 2.2.0\n\n' + note + '[guide name]: shipped.md\n'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.startswith(original))
+        self.assertIn('/blob/2.2.0/shipped.md', result)
+
+    def test_sync_keeps_notes_with_changed_reference_targets(self) -> None:
+        notes = 'Read [guide][g].\n\n- See [g][].\n\n'
+        original = '## Unreleased\n\n' + notes + '[g]: docs/new.md\n\n'
+        tagged = '## 2.2.0\n\n' + notes + '[g]: docs/old.md\n'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.startswith(original))
+        self.assertEqual(result.count('/blob/2.2.0/docs/old.md'), 2)
+
+    def test_sync_isolates_references_from_preserved_history(self) -> None:
+        history = '## 2.1.0\n\nRead [g].\n\n[g]: docs/history.md\n'
+        original = '## Unreleased\n\n' + history
+        tagged = (
+            '## 2.2.0\n\n[Intro][g] and [outside].\n\n'
+            '[g]: docs/release.md\n\n## 2.1.0\n\n'
+            '[outside]: docs/guide.md#steps "Guide"\n'
+        )
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.endswith(history))
+        self.assertEqual(result.count('[g]:'), 1)
+        from markdown_it import MarkdownIt
+
+        rendered = MarkdownIt('commonmark').render(result)
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        self.assertIn(
+            f'href="{base}docs/guide.md#steps" title="Guide"', rendered
+        )
+        self.assertIn(f'href="{base}docs/release.md"', rendered)
+        self.assertIn('href="docs/history.md"', rendered)
+
     def test_backend_preparation_retries_after_interrupted_write(self):
         path = self.root / 'CHANGELOG.md'
         original = (

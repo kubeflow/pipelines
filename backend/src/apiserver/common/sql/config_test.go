@@ -15,10 +15,12 @@
 package sql
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateMySQLConfig(t *testing.T) {
@@ -159,7 +161,7 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 		password      string
 		host          string
 		dbName        string
-		port          uint16
+		port          int
 		extraParams   map[string]string
 		wantErr       bool
 		wantTLSNotNil bool
@@ -296,7 +298,7 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 			if cfg.Host != tt.host {
 				t.Errorf("cfg.Host = %q, want %q", cfg.Host, tt.host)
 			}
-			if cfg.Port != tt.port {
+			if int(cfg.Port) != tt.port {
 				t.Errorf("cfg.Port = %d, want %d", cfg.Port, tt.port)
 			}
 			if cfg.User != tt.user {
@@ -318,5 +320,17 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 				t.Errorf("CreatePostgreSQLConfig() redactedDSN = %q, want %q", gotRedacted, tt.wantRedacted)
 			}
 		})
+	}
+}
+
+func TestConfiguredPostgresPortDoesNotWrap(t *testing.T) {
+	for _, port := range []int{-1, 0, 65536, 65537} {
+		_, _, err := CreatePostgreSQLConfig("user", "", "localhost", "db", port, map[string]string{"sslmode": "disable"})
+		require.ErrorContains(t, err, fmt.Sprintf("PostgreSQL port %d must be between 1 and 65535", port))
+	}
+	for _, port := range []int{1, 65535} {
+		cfg, _, err := CreatePostgreSQLConfig("user", "", "localhost", "db", port, map[string]string{"sslmode": "disable"})
+		require.NoError(t, err)
+		require.Equal(t, port, int(cfg.Port))
 	}
 }

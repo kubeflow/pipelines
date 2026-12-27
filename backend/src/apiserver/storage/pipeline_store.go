@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -67,6 +68,7 @@ type PipelineStoreInterface interface {
 	CreatePipeline(pipeline *model.Pipeline) (*model.Pipeline, error)
 	GetPipelineWithStatus(pipelineId string, status model.PipelineStatus) (*model.Pipeline, error)
 	GetPipeline(pipelineId string) (*model.Pipeline, error)
+	GetPipelineName(ctx context.Context, id string) (string, error)
 	GetPipelineByNameAndNamespace(name string, namespace string) (*model.Pipeline, error)
 	ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error)
 	UpdatePipelineStatus(pipelineId string, status model.PipelineStatus) error
@@ -83,6 +85,7 @@ type PipelineStoreInterface interface {
 	CreatePipelineVersion(pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error)
 	GetPipelineVersionWithStatus(pipelineVersionId string, status model.PipelineVersionStatus) (*model.PipelineVersion, error)
 	GetPipelineVersion(pipelineVersionId string) (*model.PipelineVersion, error)
+	GetPipelineVersionName(ctx context.Context, id string) (string, error)
 	GetPipelineVersionByName(pipelineID, versionName string) (*model.PipelineVersion, error)
 	GetDefaultPipelineVersion(pipelineID string) (*model.PipelineVersion, error)
 	// Returns the id of one of the pipeline's versions, or "" if it has none. The version is an
@@ -106,6 +109,13 @@ type PipelineStoreInterface interface {
 	GetPipelineVersionTagsForVersions(pipelineVersionIds []string) (map[string]map[string]string, error)
 	DeletePipelineVersionTags(pipelineVersionID string) error
 }
+
+// PipelineVersionReadyCreator creates a pipeline version directly in READY state.
+type PipelineVersionReadyCreator interface {
+	CreatePipelineVersionReady(pv *model.PipelineVersion) (*model.PipelineVersion, error)
+}
+
+var _ PipelineVersionReadyCreator = (*PipelineStore)(nil)
 
 type PipelineStore struct {
 	db        *sql.DB
@@ -238,7 +248,7 @@ func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *
 		tx.Rollback()
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to execute SQL for listing pipelines")
 	}
-	pipelines, err := s.scanPipelinesRows(rows)
+	pipelines, namespaces, err := s.scanPipelinesRowsWithNamespaces(rows)
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to parse results of listing pipelines")
@@ -292,13 +302,32 @@ func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *
 	if len(pipelines) <= opts.PageSize {
 		return pipelines, totalSize, "", nil
 	}
-	npt, err := opts.NextPageToken(pipelines[opts.PageSize])
+	npt, err := opts.NextPageToken(&pipelineListRow{Pipeline: pipelines[opts.PageSize], namespace: namespaces[opts.PageSize]})
 	return pipelines[:opts.PageSize], totalSize, npt, err
+}
+
+// pipelineListRow preserves the stored namespace rather than its zero value.
+type pipelineListRow struct {
+	*model.Pipeline
+	namespace *string
+}
+
+func (p *pipelineListRow) GetFieldValue(name string) interface{} {
+	if name == "Namespace" {
+		return p.namespace
+	}
+	return p.Pipeline.GetFieldValue(name)
 }
 
 // Converts SQL response into []Pipeline (default version is set to nil).
 func (s *PipelineStore) scanPipelinesRows(rows *sql.Rows) ([]*model.Pipeline, error) {
+	pipelines, _, err := s.scanPipelinesRowsWithNamespaces(rows)
+	return pipelines, err
+}
+
+func (s *PipelineStore) scanPipelinesRowsWithNamespaces(rows *sql.Rows) ([]*model.Pipeline, []*string, error) {
 	var pipelines []*model.Pipeline
+	var namespaces []*string
 	for rows.Next() {
 		var uuid, name, displayName, status, description, namespace sql.NullString
 		var createdAtInSec sql.NullInt64
@@ -311,9 +340,10 @@ func (s *PipelineStore) scanPipelinesRows(rows *sql.Rows) ([]*model.Pipeline, er
 			&status,
 			&namespace,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if uuid.Valid {
+			namespaces = append(namespaces, NullStringToPointer(namespace))
 			pipelines = append(
 				pipelines,
 				&model.Pipeline{
@@ -329,9 +359,36 @@ func (s *PipelineStore) scanPipelinesRows(rows *sql.Rows) ([]*model.Pipeline, er
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pipelines, nil
+	return pipelines, namespaces, nil
+}
+
+// GetPipelineName resolves a schedule’s pipeline name without loading tags or compiled specs.
+func (s *PipelineStore) GetPipelineName(ctx context.Context, id string) (string, error) {
+	return s.getReadyName(ctx, "pipelines", "Pipeline", id, string(model.PipelineReady))
+}
+
+func (s *PipelineStore) GetPipelineVersionName(ctx context.Context, id string) (string, error) {
+	return s.getReadyName(ctx, "pipeline_versions", "PipelineVersion", id, string(model.PipelineVersionReady))
+}
+
+func (s *PipelineStore) getReadyName(ctx context.Context, table, resource, id, status string) (string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().Select(q("Name")).From(q(table)).
+		Where(sq.Eq{q("UUID"): id, q("Status"): status}).ToSql()
+	if err != nil {
+		return "", util.NewInternalServerError(err, "Failed to build %s name lookup", resource)
+	}
+	var name string
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", util.NewResourceNotFoundError(resource, id)
+	}
+	if err != nil {
+		return "", util.NewInternalServerError(err, "Failed to get %s name for id %v", resource, id)
+	}
+	return name, nil
 }
 
 // GetPipeline returns a pipeline with status = PipelineReady, including its tags.
@@ -886,6 +943,13 @@ func (s *PipelineStore) CreatePipelineVersion(pv *model.PipelineVersion) (*model
 	return &newPipelineVersion, nil
 }
 
+// CreatePipelineVersionReady creates a pipeline version and its tags atomically in READY state.
+func (s *PipelineStore) CreatePipelineVersionReady(pv *model.PipelineVersion) (*model.PipelineVersion, error) {
+	readyVersion := *pv
+	readyVersion.Status = model.PipelineVersionReady
+	return s.CreatePipelineVersion(&readyVersion)
+}
+
 // GetDefaultPipelineVersion returns the version used when a run does not name one: the newest with
 // status PipelineVersionReady.
 // The SQL store has no pin; only the Kubernetes store honors spec.defaultVersionName.
@@ -1028,6 +1092,25 @@ func (s *PipelineStore) getPipelineVersionByCol(colName, colVal string, status m
 
 // Converts SQL response into []PipelineVersion.
 func (s *PipelineStore) scanPipelineVersionsRows(rows *sql.Rows) ([]*model.PipelineVersion, error) {
+	versions, _, err := s.scanPipelineVersionsRowsWithDescriptions(rows)
+	return versions, err
+}
+
+// pipelineVersionListRow exposes the stored nullable description to pagination.
+type pipelineVersionListRow struct {
+	*model.PipelineVersion
+	description *string
+}
+
+func (v *pipelineVersionListRow) GetFieldValue(name string) interface{} {
+	if name == "Description" {
+		return v.description
+	}
+	return v.PipelineVersion.GetFieldValue(name)
+}
+
+func (s *PipelineStore) scanPipelineVersionsRowsWithDescriptions(rows *sql.Rows) ([]*model.PipelineVersion, []*string, error) {
+	var descriptions []*string
 	var pipelineVersions []*model.PipelineVersion
 	for rows.Next() {
 		var uuid, name, displayName, parameters, pipelineId, codeSourceUrl, status, description, pipelineSpec, pipelineSpecURI sql.NullString
@@ -1045,9 +1128,10 @@ func (s *PipelineStore) scanPipelineVersionsRows(rows *sql.Rows) ([]*model.Pipel
 			&pipelineSpec,
 			&pipelineSpecURI,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if uuid.Valid {
+			descriptions = append(descriptions, NullStringToPointer(description))
 			pipelineVersions = append(
 				pipelineVersions,
 				&model.PipelineVersion{
@@ -1067,9 +1151,9 @@ func (s *PipelineStore) scanPipelineVersionsRows(rows *sql.Rows) ([]*model.Pipel
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pipelineVersions, nil
+	return pipelineVersions, descriptions, nil
 }
 
 func (s *PipelineStore) GetAnyPipelineVersionID(pipelineID string) (string, error) {
@@ -1172,7 +1256,7 @@ func (s *PipelineStore) ListPipelineVersions(pipelineID string, opts *list.Optio
 		tx.Rollback()
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to list pipeline versions for pipeline %v", pipelineID)
 	}
-	pipelineVersions, err := s.scanPipelineVersionsRows(rows)
+	pipelineVersions, descriptions, err := s.scanPipelineVersionsRowsWithDescriptions(rows)
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to parse results of listing pipeline versions for pipeline %v", pipelineID)
@@ -1226,7 +1310,7 @@ func (s *PipelineStore) ListPipelineVersions(pipelineID string, opts *list.Optio
 	if len(pipelineVersions) <= opts.PageSize {
 		return pipelineVersions, totalSizeCount, "", nil
 	}
-	npt, err := opts.NextPageToken(pipelineVersions[opts.PageSize])
+	npt, err := opts.NextPageToken(&pipelineVersionListRow{PipelineVersion: pipelineVersions[opts.PageSize], description: descriptions[opts.PageSize]})
 	return pipelineVersions[:opts.PageSize], totalSizeCount, npt, err
 }
 

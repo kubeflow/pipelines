@@ -15,7 +15,7 @@
  */
 
 import { Button } from '@mui/material';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { onlineManager, useMutation, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import {
   InputOutputsIOArtifact,
@@ -38,7 +38,13 @@ import {
 } from 'src/generated/platform_spec/kubernetes_platform';
 import { PlatformDeploymentConfig } from 'src/generated/pipeline_spec/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
-import { Apis } from 'src/lib/Apis';
+import { logReads } from 'src/lib/LogReadScheduler';
+import {
+  Apis,
+  LogAccessDeniedError,
+  LogSourceUnavailableError,
+  RateLimitError,
+} from 'src/lib/Apis';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { errorToMessage, formatDateString } from 'src/lib/Utils';
 import { readArtifactFile } from 'src/lib/v2/ArtifactFileUtils';
@@ -63,6 +69,7 @@ import type { PipelineFlowElement } from 'src/lib/v2/FlowTypes';
 import { convertYamlToPlatformSpec, convertYamlToV2PipelineSpec } from 'src/lib/v2/WorkflowUtils';
 
 export const LOGS_DETAILS = 'logs_details';
+const LOGS_FORBIDDEN = 'logs_forbidden';
 export const LOGS_BANNER_MESSAGE = 'logs_banner_message';
 export const LOGS_BANNER_ADDITIONAL_INFO = 'logs_banner_additional_info';
 export const K8S_PLATFORM_KEY = 'kubernetes';
@@ -211,6 +218,18 @@ function getLatestTaskPod(
   return undefined;
 }
 
+// A state change starts a new query. React Query drops placeholderData on error,
+// so retain the last complete read for this source while the panel is mounted.
+function useLastLogRead(source: string, data: Map<string, string> | undefined) {
+  const [last, setLast] = useState<{ source: string; data?: Map<string, string> }>({ source });
+  const denied = data?.has(LOGS_FORBIDDEN);
+  const complete = data?.has(LOGS_DETAILS) ? data : undefined;
+  if (source !== last.source || (denied && last.data) || (complete && complete !== last.data)) {
+    setLast({ source, data: complete });
+  }
+  return complete ?? (!denied && source === last.source ? last.data : undefined);
+}
+
 function TaskNodeDetail({
   pipelineJobString,
   runId,
@@ -226,68 +245,123 @@ function TaskNodeDetail({
   const executorLogsArtifact = task
     ? getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY)
     : undefined;
-  const logsSourceIdentity = [
+  const logsSourceIdentity = JSON.stringify([
     executorPod?.name,
     driverPod?.name,
     executorLogsArtifact?.artifact_id,
     executorLogsArtifact?.uri,
-  ].join(':');
+  ]);
+  // Resume on the next staggered tick instead of refreshing all viewers on reconnect.
+  const [interval] = useState(() => 10_000 + Math.floor(Math.random() * 2000));
+  const live = !!task && !sourceFinished && !isTaskFinished(task.state);
+  const polling = {
+    retry: false,
+    // Paused queries resume immediately on reconnect even with refetchOnReconnect off.
+    // Keep live reads on their own ticks and skip transport while offline.
+    networkMode: live ? ('always' as const) : ('online' as const),
+    refetchOnReconnect: !live,
+    refetchOnWindowFocus: false,
+    refetchInterval: live ? interval : (false as const),
+  };
   const {
     data: logsInfo,
-    isError: logsQueryFailed,
+    isPlaceholderData,
     error: logsQueryError,
+    refetch: refetchLogs,
   } = useQuery<Map<string, string>, Error>({
     queryKey: queryKeys.taskLogs(
+      runId,
       task?.task_id,
       task?.state,
       namespace,
       logsSourceIdentity,
       sourceFinished,
     ),
-    queryFn: () => {
+    queryFn: ({ client, signal }) => {
       if (!task) {
         throw new Error('No task is found.');
       }
-      return getLogsInfo(task, runId, namespace);
+      if (task.state === PipelineTaskTaskState.CACHED) return getLogsInfo(task);
+      if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
+      return logReads(client).run(
+        signal,
+        (active, checkCooldown) => getLogsInfo(task, runId, namespace, active, checkCooldown),
+        !live,
+      );
     },
     enabled: !!task && selectedTab === 2,
+    subscribed: selectedTab === 2,
     // Pod/artifact identity changes identify a new attempt or a newly available log source. Keep
     // the last readable output visible while that source is fetched instead of blanking the tab.
     placeholderData: (previousLogs, previousQuery) => {
-      const previousTaskId = (previousQuery?.queryKey[1] as { taskId?: string } | undefined)
-        ?.taskId;
-      return task?.task_id && previousTaskId === task.task_id ? previousLogs : undefined;
+      const previous = previousQuery?.queryKey[1] as
+        { taskId?: string; runId?: string; namespace?: string } | undefined;
+      return task?.task_id &&
+        previous?.taskId === task.task_id &&
+        previous.runId === runId &&
+        previous.namespace === namespace
+        ? previousLogs
+        : undefined;
     },
     // Live logs and transient "not available yet" responses must recover while the task runs.
-    refetchInterval: task && !sourceFinished && !isTaskFinished(task.state) ? 10000 : false,
+    ...polling,
+    networkMode: task?.state === PipelineTaskTaskState.CACHED ? 'always' : polling.networkMode,
   });
 
   const driverLogUri = getDriverLogUri(task);
-  const { data: driverLogsInfo, refetch: refetchDriverLogs } = useQuery({
+  const {
+    data: driverLogsInfo,
+    error: driverError,
+    refetch: refetchDriverLogs,
+  } = useQuery({
     queryKey: queryKeys.driverLogs(
+      runId,
       task?.task_id,
       task?.state,
       namespace,
       driverLogUri,
       sourceFinished,
     ),
-    queryFn: () => {
+    queryFn: ({ client, signal }) => {
       if (!driverLogUri) {
         throw new Error('No driver log URI is found.');
       }
-      return getDriverLogsInfo(driverLogUri, namespace);
+      if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
+      return logReads(client).run(
+        signal,
+        (active, checkCooldown) => {
+          checkCooldown(namespace || '');
+          return getDriverLogsInfo(driverLogUri, namespace, active);
+        },
+        !live,
+      );
     },
     enabled: !!task && !!driverLogUri && selectedTab === 3,
-    refetchInterval: task && !sourceFinished && !isTaskFinished(task.state) ? 10000 : false,
+    subscribed: selectedTab === 3,
+    ...polling,
   });
 
-  const logsDetails = logsInfo?.get(LOGS_DETAILS);
-  const logsBannerMessage =
-    logsInfo?.get(LOGS_BANNER_MESSAGE) ||
-    (logsQueryFailed ? 'Failed to retrieve pod logs.' : undefined);
+  const scope = [runId, task?.task_id, namespace];
+  const lastLogs = useLastLogRead(
+    JSON.stringify([...scope, logsSourceIdentity]),
+    isPlaceholderData ? undefined : logsInfo,
+  );
+  const lastDriverLogs = useLastLogRead(JSON.stringify([...scope, driverLogUri]), driverLogsInfo);
+  const logsDetails = logsInfo?.get(LOGS_DETAILS) ?? lastLogs?.get(LOGS_DETAILS);
+  const logsQueryFailed = !!logsQueryError || !!logsInfo?.has(LOGS_BANNER_ADDITIONAL_INFO);
+  const retainedNotice = lastLogs?.get(LOGS_BANNER_MESSAGE);
+  let logsBannerMessage = logsInfo?.get(LOGS_BANNER_MESSAGE) ?? retainedNotice;
+  if (logsQueryFailed && logsDetails) {
+    logsBannerMessage = `Could not refresh logs. ${retainedNotice ?? 'Showing the last successful read.'}`;
+  } else if (logsQueryError) {
+    logsBannerMessage = 'Failed to retrieve pod logs.';
+  }
   const logsBannerAdditionalInfo =
-    logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO) || logsQueryError?.message;
-  const systemLogsInfo = driverLogUri ? driverLogsInfo : SYSTEM_LOGS_UNAVAILABLE;
+    logsQueryError?.message || logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
+  const systemLogsInfo = driverLogUri
+    ? (lastDriverLogs ?? driverLogsInfo)
+    : SYSTEM_LOGS_UNAVAILABLE;
+  const driverFailure = driverError?.message || driverLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
 
   return (
     <div className={commonCss.page}>
@@ -329,16 +403,29 @@ function TaskNodeDetail({
             details={logsDetails || undefined}
             bannerMessage={logsBannerMessage}
             bannerAdditionalInfo={logsBannerAdditionalInfo}
-            bannerMode={logsDetails ? 'info' : 'error'}
+            bannerMode={logsDetails && !logsQueryFailed ? 'info' : 'error'}
+            onRefresh={
+              logsDetails && !logsQueryFailed
+                ? undefined
+                : () => void refetchLogs({ cancelRefetch: false })
+            }
           />
         )}
         {selectedTab === 3 && (
           <LogsTabPanel
             details={systemLogsInfo?.get(LOGS_DETAILS)}
-            bannerMessage={systemLogsInfo?.get(LOGS_BANNER_MESSAGE)}
-            bannerAdditionalInfo={systemLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO)}
+            bannerMessage={
+              driverFailure
+                ? systemLogsInfo?.get(LOGS_DETAILS)
+                  ? 'Could not refresh system logs. Showing the last successful read.'
+                  : 'Failed to retrieve system logs.'
+                : systemLogsInfo?.get(LOGS_BANNER_MESSAGE)
+            }
+            bannerAdditionalInfo={driverFailure}
             bannerMode={driverLogUri ? 'error' : 'info'}
-            onRefresh={driverLogUri ? () => void refetchDriverLogs() : undefined}
+            onRefresh={
+              driverLogUri ? () => void refetchDriverLogs({ cancelRefetch: false }) : undefined
+            }
           />
         )}
       </div>
@@ -617,15 +704,27 @@ export function getDriverLogUri(task?: V2PipelineTask): string | undefined {
   return typeof driverLogUri === 'string' && driverLogUri ? driverLogUri : undefined;
 }
 
+function handleLogReadError(error: unknown, logsInfo: Map<string, string>, signal?: AbortSignal) {
+  if (error instanceof RateLimitError) throw error;
+  // A 403 remains authoritative even if the deadline interrupted its body.
+  if (error instanceof LogAccessDeniedError) {
+    logsInfo.set(LOGS_FORBIDDEN, 'true');
+    return;
+  }
+  signal?.throwIfAborted();
+}
+
 // Uses the same keys as getLogsInfo so both log tabs render through LogsTabPanel.
 export async function getDriverLogsInfo(
   driverLogUri: string,
   namespace?: string,
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   try {
-    logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace));
+    logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace, signal));
   } catch (error) {
+    handleLogReadError(error, logsInfo, signal);
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve system logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
   }
@@ -636,6 +735,8 @@ export async function getLogsInfo(
   task: V2PipelineTask,
   runId?: string,
   namespace?: string,
+  signal?: AbortSignal,
+  checkCooldown?: (artifactNamespace?: string) => void,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   if (task.state === PipelineTaskTaskState.CACHED) {
@@ -655,33 +756,42 @@ export async function getLogsInfo(
     try {
       logsInfo.set(
         LOGS_DETAILS,
-        await Apis.getPodLogs(runId, executorPod.name, namespace || '', createdAt),
+        await Apis.getPodLogs(runId, executorPod.name, namespace || '', createdAt, signal),
       );
       return logsInfo;
     } catch (error) {
+      handleLogReadError(error, logsInfo, signal);
+      if (!(error instanceof LogSourceUnavailableError)) {
+        logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
+        logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
+        return logsInfo;
+      }
       podLogsError = error;
     }
   } else {
     podLogsError = new Error('Task pod information is not available.');
   }
 
+  signal?.throwIfAborted();
+  // Another task may have received a 429 while the executor request was in flight.
   const executorLogsArtifact = getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
+  let driverLogsError: unknown;
   if (executorLogsArtifact?.uri) {
+    checkCooldown?.(namespace || executorLogsArtifact.namespace || '');
     try {
-      logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace));
+      logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
     } catch (error) {
+      handleLogReadError(error, logsInfo, signal);
       artifactLogsError = error;
     }
-  }
-
-  let driverLogsError: unknown;
-  if (runId && driverPod?.name) {
+  } else if (runId && driverPod?.name) {
+    checkCooldown?.();
     try {
       logsInfo.set(
         LOGS_DETAILS,
-        await Apis.getPodLogs(runId, driverPod.name, namespace || '', createdAt),
+        await Apis.getPodLogs(runId, driverPod.name, namespace || '', createdAt, signal),
       );
       logsInfo.set(
         LOGS_BANNER_MESSAGE,
@@ -689,6 +799,7 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
+      handleLogReadError(error, logsInfo, signal);
       driverLogsError = error;
     }
   }
@@ -696,9 +807,11 @@ export async function getLogsInfo(
   const podErrorMessage = await errorToMessage(podLogsError);
   logsInfo.set(
     LOGS_BANNER_MESSAGE,
-    artifactLogsError || driverLogsError
-      ? 'Failed to retrieve task logs.'
-      : 'Failed to retrieve pod logs.',
+    artifactLogsError
+      ? 'Task logs could not be loaded from the saved artifact.'
+      : driverLogsError
+        ? 'Failed to retrieve task logs.'
+        : 'Failed to retrieve pod logs.',
   );
   const additionalInfo = [`Pod logs error: ${podErrorMessage}`];
   if (artifactLogsError) {

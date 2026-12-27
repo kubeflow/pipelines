@@ -200,7 +200,7 @@ func (o *RunServiceListRunsParams) WithExperimentID(experimentID *string) *RunSe
 	return o
 }
 
-// SetExperimentID adds the experimentId to the run service list runs params.
+// SetExperimentID adds the experimentID to the run service list runs params.
 func (o *RunServiceListRunsParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }

@@ -6,6 +6,8 @@ import io
 import json
 import os
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from copy import deepcopy
@@ -20,6 +22,7 @@ from build_migration_fixture import (
     cache_fingerprint_request,
     decode_execution_parameters,
     dispositions,
+    edge_identity,
     identity,
     property_index,
     property_value,
@@ -40,7 +43,9 @@ class ReleasedPipelineCasesTest(unittest.TestCase):
         source = source_from_sql()
         runs = {run['DisplayName']: run for run in source['kfp']['run_details']}
         mlmd = source['mlmd']
-        props = property_index(mlmd['execution_properties'], 'execution_id')
+        props = property_index(
+            mlmd['execution_properties'], 'execution_id'
+        ).custom
 
         def executions(case: str) -> dict[int, dict]:
             run_type = next(
@@ -189,7 +194,7 @@ def structure_executions(source: dict) -> dict[str, int]:
         for row in mlmd['executions']
         if row['id'] in execution_ids and row['name'] == f'run/{run["UUID"]}'
     )
-    props = property_index(mlmd['execution_properties'], 'execution_id')
+    props = property_index(mlmd['execution_properties'], 'execution_id').custom
 
     def child(parent: int, name: str, iteration: int | None = None) -> int:
         (result,) = (
@@ -240,6 +245,104 @@ class MigrationFixtureDesignTest(unittest.TestCase):
             if row['name'] == f'task/{root_id}/produce/-1'
         )
         self.first_producer_ref = f'mlmd.executions[id={self.first_producer}]'
+        log_events = {
+            row['event_id']
+            for row in self.source['mlmd']['event_paths']
+            if row['step_key'] == 'executor-logs'
+        }
+        self.first_logs = next(
+            row['artifact_id']
+            for row in self.source['mlmd']['events']
+            if row['execution_id'] == self.first_producer
+            and row['id'] in log_events
+        )
+
+    def test_optimized_check_rejects_stale_file_without_writing(self) -> None:
+        command = """
+from pathlib import Path
+import build_migration_fixture as fixture
+import sys
+fixture.FIXTURE_DIR = Path(sys.argv[1])
+fixture.write_or_check('fixture.json', 'expected', True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'fixture.json'
+            argv = [sys.executable, '-O', '-c', command, directory]
+            for content in ('stale', 'expected'):
+                with self.subTest(content=content):
+                    path.write_text(content)
+                    os.utime(path, (1, 1))
+                    original_mtime = path.stat().st_mtime_ns
+                    result = subprocess.run(
+                        argv,
+                        cwd=Path(__file__).resolve().parent,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(content, path.read_text())
+                    self.assertEqual(original_mtime, path.stat().st_mtime_ns)
+                    if content == 'stale':
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertIn('fixture.json differs', result.stderr)
+                    else:
+                        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_artifact_disposition_uses_expected_source_selector(self) -> None:
+        expected, _ = build_expected(self.source)
+        fields = {
+            row['source']: row for row in dispositions(self.source, expected)
+        }
+        self.assertEqual(
+            [
+                'expected.artifacts[source=mlmd.artifacts[id=1]].fields.URI',
+                'expected.artifacts[source=mlmd.artifacts[id=1]].fields.URIHash',
+            ],
+            fields['mlmd.artifacts[1].uri']['targets'],
+        )
+        artifact = next(
+            row
+            for row in expected['artifacts']
+            if row['target_uuid'] == identity('artifact', 1)
+        )
+        del artifact['fields']['URI']
+        with self.assertRaisesRegex(
+            ValueError, 'unresolved artifact target .*URI'
+        ):
+            dispositions(self.source, expected)
+
+    def test_parent_disposition_rejects_conflicting_native_uuid(self) -> None:
+        expected, _ = build_expected(self.source)
+        child = next(
+            row['fields']
+            for row in expected['tasks']
+            if row['source'] == self.first_producer_ref
+        )
+        dispositions(self.source, expected)
+        for parent in (None, identity('execution', 5)):
+            with self.subTest(parent=parent):
+                child['ParentTaskUUID'] = parent
+                with self.assertRaisesRegex(ValueError, 'ParentTaskUUID'):
+                    dispositions(self.source, expected)
+
+    def test_equivalent_events_share_native_edge_identity(self) -> None:
+        mlmd = self.source['mlmd']
+        event = next(row for row in mlmd['events'] if row['id'] == 1)
+        mlmd['events'].append(dict(event, id=99000))
+        mlmd['event_paths'].extend(
+            dict(row, event_id=99000)
+            for row in list(mlmd['event_paths'])
+            if row['event_id'] == 1
+        )
+        expected, _ = build_expected(self.source)
+        self.assertTrue(
+            any(
+                row['source'] == 'mlmd.events[id=99000]'
+                and row['reason']
+                == 'equivalent event already produced the same native link'
+                for row in expected['skips']
+            )
+        )
 
     def test_root_completion_does_not_override_other_execution_states(
         self,
@@ -265,6 +368,14 @@ class MigrationFixtureDesignTest(unittest.TestCase):
             if row['id'] in children and row['type_id'] == root['type_id']
         )
         nested['last_known_state'] = 2  # RUNNING
+        # Leave the nested DAG incomplete so this test isolates root repair.
+        nested_count = next(
+            row
+            for row in mlmd['execution_properties']
+            if row['execution_id'] == nested['id']
+            and row['name'] == 'total_dag_tasks'
+        )
+        nested_count['int_value'] += 1
         for name, execution_state, run_state, want_state in (
             ('unverified-root', 2, 'SUCCEEDED', 1),
             (root_name, 2, 'RUNNING', 1),
@@ -869,6 +980,130 @@ class MigrationFixtureDesignTest(unittest.TestCase):
                         ],
                     )
 
+    def test_cache_link_requires_both_execution_namespaces_to_match_runs(
+        self,
+    ) -> None:
+        consumer_id = 6
+        consumer_ref = f'mlmd.executions[id={consumer_id}]'
+        for execution_id in (self.first_producer, consumer_id):
+            for namespace in ('kubeflow', '', '-', None, 'another-namespace'):
+                with self.subTest(
+                    execution_id=execution_id, namespace=namespace
+                ):
+                    source = deepcopy(self.source)
+                    props = source['mlmd']['execution_properties']
+                    prop = next(
+                        prop
+                        for prop in props
+                        if prop['execution_id'] == execution_id
+                        and prop['name'] == 'namespace'
+                    )
+                    if namespace is None:
+                        props.remove(prop)
+                    else:
+                        prop['string_value'] = namespace
+
+                    expected, unresolved = build_expected(source)
+                    consumer = next(
+                        task['fields']
+                        for task in expected['tasks']
+                        if task['source'] == consumer_ref
+                    )
+                    cached_task = consumer['StatusMetadata'][
+                        'customProperties'
+                    ].get('cached_task_id')
+                    if namespace == 'another-namespace':
+                        self.assertIsNone(cached_task)
+                        self.assertTrue(
+                            any(
+                                row['source'] == consumer_ref
+                                and 'execution_properties.cached_execution_id'
+                                in row['fields']
+                                for row in unresolved
+                            )
+                        )
+                        self.assertTrue(
+                            any(
+                                row['source'] == consumer_ref
+                                and row['severity'] == 'warning'
+                                and f'execution {execution_id}' in row['reason']
+                                and 'namespace' in row['reason']
+                                for row in expected['diagnostics']
+                            )
+                        )
+                    else:
+                        self.assertEqual(
+                            identity('execution', self.first_producer),
+                            cached_task,
+                        )
+
+    def test_standard_and_custom_properties_keep_distinct_source_values(
+        self,
+    ) -> None:
+        baseline, _ = build_expected(self.source)
+        for table, owner, owner_id, name in (
+            (
+                'execution_properties',
+                'execution_id',
+                self.first_producer,
+                'task_name',
+            ),
+            (
+                'artifact_properties',
+                'artifact_id',
+                self.first_logs,
+                'display_name',
+            ),
+        ):
+            for standard_first in (True, False):
+                with self.subTest(table=table, standard_first=standard_first):
+                    source = deepcopy(self.source)
+                    props = source['mlmd'][table]
+                    custom = next(
+                        prop
+                        for prop in props
+                        if prop[owner] == owner_id and prop['name'] == name
+                    )
+                    standard = dict(
+                        custom,
+                        is_custom_property=0,
+                        string_value='standard value',
+                    )
+                    custom_index = props.index(custom)
+                    props.insert(
+                        custom_index if standard_first else custom_index + 1,
+                        standard,
+                    )
+                    index = property_index(props, owner)
+                    self.assertEqual(
+                        custom['string_value'],
+                        property_value(index.custom[owner_id], name),
+                    )
+                    self.assertEqual(
+                        standard['string_value'],
+                        property_value(index.standard[owner_id], name),
+                    )
+                    for prop in (standard, custom):
+                        with self.assertRaises(AssertionError):
+                            property_index([*props, prop], owner)
+                    expected, _ = build_expected(source)
+                    self.assertEqual(baseline, expected)
+                    actual = {
+                        row['source']: row
+                        for row in dispositions(source, expected)
+                    }
+                    custom_path = (
+                        f'mlmd.{table}[{props.index(custom)}].string_value'
+                    )
+                    standard_path = (
+                        f'mlmd.{table}[{props.index(standard)}].string_value'
+                    )
+                    self.assertEqual('mapped', actual[custom_path]['status'])
+                    self.assertEqual([], actual[standard_path]['targets'])
+                    self.assertEqual(
+                        'pending_design', actual[standard_path]['status']
+                    )
+
     def test_changed_captured_input_cannot_produce_native_key(self) -> None:
         props = self.source['mlmd']['execution_properties']
         inputs = next(
@@ -912,6 +1147,7 @@ class MigrationFixtureDesignTest(unittest.TestCase):
 
     def test_cache_backfill_checks_declared_artifact_outputs(self) -> None:
         for is_list, extra, reason in (
+            (False, 'retried', ''),
             (False, 'missing', "producer artifact output 'dataset' is missing"),
             (
                 False,
@@ -958,8 +1194,19 @@ class MigrationFixtureDesignTest(unittest.TestCase):
                     and row['id'] in dataset_paths
                 )
                 path = dataset_paths[event['id']]
-                expected_links = [identity('event', event['id'])]
-                if extra == 'missing':
+                expected_links = [f'mlmd.events[id={event["id"]}]']
+                if extra == 'retried':
+                    uid = self.tag_published_outputs(mlmd, self.first_producer)
+                    mlmd['events'].append(
+                        dict(event, id=99000, artifact_id=self.first_logs)
+                    )
+                    mlmd['event_paths'].extend(
+                        (
+                            dict(path, event_id=99000),
+                            dict(path, event_id=99000, step_key='older-' + uid),
+                        )
+                    )
+                elif extra == 'missing':
                     mlmd['events'].remove(event)
                     mlmd['event_paths'].remove(path)
                     expected_links.clear()
@@ -973,7 +1220,7 @@ class MigrationFixtureDesignTest(unittest.TestCase):
                         dict(event, id=99000, artifact_id=artifact_id)
                     )
                     mlmd['event_paths'].append(dict(path, event_id=99000))
-                    expected_links.append(identity('event', 99000))
+                    expected_links.append('mlmd.events[id=99000]')
 
                 expected, _ = build_expected(source, verify_cache=True)
                 candidates = {
@@ -1000,12 +1247,61 @@ class MigrationFixtureDesignTest(unittest.TestCase):
                 self.assertCountEqual(
                     expected_links,
                     [
-                        row['target_uuid']
+                        row['source']
                         for row in expected['artifact_tasks']
                         if row['fields']['TaskID'] == producer['target_uuid']
                         and row['fields']['ArtifactKey'] == 'dataset'
                     ],
                 )
+
+    def tag_published_outputs(self, mlmd: dict, execution_id: int) -> str:
+        props = mlmd['execution_properties']
+        pod_uid = next(
+            row
+            for row in props
+            if row['execution_id'] == execution_id and row['name'] == 'pod_uid'
+        )
+        uid = pod_uid['string_value']
+        props.append(dict(pod_uid, name='output_artifact_pod_uid'))
+        output_ids = {
+            event['id']
+            for event in mlmd['events']
+            if event['execution_id'] == execution_id and event['type'] == 4
+        }
+        paths = mlmd['event_paths']
+        paths.extend(
+            [
+                dict(path, step_key=uid)
+                for path in paths
+                if path['event_id'] in output_ids
+            ]
+        )
+        return uid
+
+    def test_event_paths_keep_dump_step_order(self) -> None:
+        dump = (
+            Path(__file__).resolve().parents[1]
+            / 'testdata'
+            / 'release_218'
+            / 'source.sql'
+        )
+        original = "INSERT INTO `EventPath` VALUES (1,0,NULL,'dataset');"
+        tagged = "INSERT INTO `EventPath` VALUES (1,0,NULL,'dataset'),(1,0,NULL,'aaa-pod');"
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_dir = Path(directory)
+            (fixture_dir / 'source.sql').write_text(
+                dump.read_text().replace(original, tagged, 1)
+            )
+            with patch('build_migration_fixture.FIXTURE_DIR', fixture_dir):
+                projected = source_from_sql()
+        self.assertEqual(
+            ['dataset', 'aaa-pod'],
+            [
+                path['step_key']
+                for path in projected['mlmd']['event_paths']
+                if path['event_id'] == 1
+            ],
+        )
 
     def test_cache_request_accepts_a_task_without_artifact_outputs(
         self,
@@ -1295,6 +1591,86 @@ class MigrationFixtureDesignTest(unittest.TestCase):
             if row['target_uuid'] == identity('execution', execution_id)
         )
         self.assertEqual([{'name': 'legacy-reported-pod'}], task['Pods'])
+        pod_source = f'kfp.tasks[{cache_row["UUID"]}].PodName'
+        mapping = next(
+            row
+            for row in dispositions(self.source, expected)
+            if row['source'] == pod_source
+        )
+        self.assertEqual('mapped', mapping['status'])
+        self.assertEqual(
+            [f'expected.tasks[UUID={task["UUID"]}].fields.Pods[0].name'],
+            mapping['targets'],
+        )
+
+    def test_ambiguous_cache_pod_name_is_not_credited_to_legacy_rows(
+        self,
+    ) -> None:
+        cache_row = next(
+            row
+            for row in self.source['kfp']['tasks']
+            if row['MLMDExecutionID'] == str(self.first_producer)
+        )
+        baseline, _ = build_expected(self.source)
+        task = next(
+            row['fields']
+            for row in baseline['tasks']
+            if row['source'] == self.first_producer_ref
+        )
+        pod_name = task['Pods'][0]['name']
+        duplicate = dict(cache_row, UUID='duplicate-cache-row')
+        self.source['kfp']['tasks'].append(duplicate)
+        for row in (cache_row, duplicate):
+            payload = json.loads(row['Payload'])
+            payload.update(UUID=row['UUID'], PodName=pod_name)
+            row.update(PodName=pod_name, Payload=json.dumps(payload))
+
+        expected, _ = build_expected(self.source)
+        projected = next(
+            row['fields']
+            for row in expected['tasks']
+            if row['source'] == self.first_producer_ref
+        )
+        self.assertEqual(pod_name, projected['Pods'][0]['name'])
+        by_field = {
+            item['source']: item for item in dispositions(self.source, expected)
+        }
+        for row in (cache_row, duplicate):
+            self.assertEqual(
+                [], by_field[f'kfp.tasks[{row["UUID"]}].PodName']['targets']
+            )
+
+    def test_stale_nested_dags_use_complete_terminal_children(self) -> None:
+        expected, _ = build_expected(self.source)
+        states = {
+            row['source']: row['fields']['State'] for row in expected['tasks']
+        }
+        for execution_id, state in (
+            (1005, 2),
+            (1007, 3),
+            (1025, 5),
+            (1026, 5),
+            (1027, 5),
+            (1028, 5),
+        ):
+            self.assertEqual(
+                state, states[f'mlmd.executions[id={execution_id}]']
+            )
+
+        child = next(
+            row
+            for row in self.source['mlmd']['executions']
+            if row['id'] == 1029
+        )
+        for state in (0, 2):
+            child['last_known_state'] = state
+            expected, _ = build_expected(self.source)
+            states = {
+                row['source']: row['fields']['State']
+                for row in expected['tasks']
+            }
+            self.assertEqual(1, states['mlmd.executions[id=1026]'])
+            self.assertEqual(1, states['mlmd.executions[id=1025]'])
 
     def test_root_finish_time_provenance_tracks_the_selected_source(
         self,
@@ -1962,16 +2338,27 @@ class MigrationFixtureDesignTest(unittest.TestCase):
         run['PipelineSpecManifest'] = yaml.safe_dump(spec)
         expected, _ = build_expected(self.source)
         links = {
-            row['target_uuid']: row['fields']
-            for row in expected['artifact_tasks']
+            row['source']: row['fields'] for row in expected['artifact_tasks']
         }
-        source_link = links[identity('event', output['id'])]
-        input_link = links[identity('event', input_event['id'])]
+        source_link = links[f'mlmd.events[id={output["id"]}]']
+        input_link = links[f'mlmd.events[id={input_event["id"]}]']
         self.assertEqual(9, source_link['Type'])
         self.assertEqual(2, input_link['Type'])
         self.assertEqual('dataset', input_link['ArtifactKey'])
         self.assertEqual(task_ids['consume'], input_link['TaskID'])
         self.assertEqual(source_link['ArtifactID'], input_link['ArtifactID'])
+
+        self.tag_published_outputs(mlmd, producer_id)
+        tagged, _ = build_expected(self.source)
+        tagged_links = {
+            row['source']: row['fields'] for row in tagged['artifact_tasks']
+        }
+        self.assertEqual(
+            source_link, tagged_links[f'mlmd.events[id={output["id"]}]']
+        )
+        self.assertEqual(
+            input_link, tagged_links[f'mlmd.events[id={input_event["id"]}]']
+        )
 
         binding = spec['root']['dag']['tasks']['consume']['inputs']['artifacts']
         input_path = next(
@@ -2093,7 +2480,15 @@ class MigrationFixtureDesignTest(unittest.TestCase):
                 if case == 'matching':
                     self.assertEqual(
                         {
-                            'UUID': identity('event', child_event['id']),
+                            'UUID': edge_identity(
+                                identity(
+                                    'artifact', child_event['artifact_id']
+                                ),
+                                identity('execution', 4),
+                                3,
+                                -1,
+                                'dataset',
+                            ),
                             'TaskID': identity('execution', 4),
                             'ArtifactID': identity(
                                 'artifact', child_event['artifact_id']
@@ -2199,6 +2594,125 @@ class MigrationFixtureDesignTest(unittest.TestCase):
             'skip', fields[f'mlmd.events[{unsupported["id"]}].type']['status']
         )
 
+    def test_retained_events_supply_artifact_ownership(self) -> None:
+        mlmd = self.source['mlmd']
+        artifact_id = identity('artifact', self.first_logs)
+        baseline, _ = build_expected(self.source)
+        mlmd['attributions'] = [
+            row
+            for row in mlmd['attributions']
+            if row['artifact_id'] != self.first_logs
+        ]
+        expected, _ = build_expected(self.source)
+        self.assertEqual(
+            [''],
+            [
+                row['fields']['Namespace']
+                for row in expected['artifacts']
+                if row['target_uuid'] == artifact_id
+            ],
+        )
+        baseline_links = [
+            row
+            for row in baseline['artifact_tasks']
+            if row['fields']['ArtifactID'] == artifact_id
+        ]
+        self.assertEqual(2, len(baseline_links))
+        self.assertEqual(
+            baseline_links,
+            [
+                row
+                for row in expected['artifact_tasks']
+                if row['fields']['ArtifactID'] == artifact_id
+            ],
+        )
+
+    def test_cross_namespace_events_skip_artifact_despite_attribution(
+        self,
+    ) -> None:
+        mlmd = self.source['mlmd']
+        cache_run = next(
+            row
+            for row in self.source['kfp']['run_details']
+            if row['DisplayName'] == 'success-cache'
+        )
+        cache_run['Namespace'] = 'other-team'
+        mlmd['attributions'] = [
+            row
+            for row in mlmd['attributions']
+            if row['context_id'] != 3
+            and (
+                row['artifact_id'] != self.first_logs or row['context_id'] == 2
+            )
+        ]
+        expected, _ = build_expected(self.source)
+        artifact_id = identity('artifact', self.first_logs)
+        self.assertNotIn(
+            artifact_id, {row['target_uuid'] for row in expected['artifacts']}
+        )
+        self.assertNotIn(
+            artifact_id,
+            {row['fields']['ArtifactID'] for row in expected['artifact_tasks']},
+        )
+        skips = {row['source']: row['reason'] for row in expected['skips']}
+        self.assertEqual(
+            'source artifact spans KFP namespaces',
+            skips[f'mlmd.artifacts[id={self.first_logs}]'],
+        )
+        for event in mlmd['events']:
+            if event['artifact_id'] != self.first_logs:
+                continue
+            self.assertEqual(
+                'dependent execution or artifact was skipped',
+                skips[f'mlmd.events[id={event["id"]}]'],
+            )
+
+    def test_artifact_without_retained_events_requires_verified_attribution(
+        self,
+    ) -> None:
+        mlmd = self.source['mlmd']
+        mlmd['events'] = [
+            row
+            for row in mlmd['events']
+            if (row['artifact_id'], row['execution_id'])
+            != (self.first_logs, self.first_producer)
+        ]
+        execution = next(row for row in mlmd['executions'] if row['id'] == 6)
+        execution['last_known_state'] = 0
+        mlmd['attributions'] = [
+            row
+            for row in mlmd['attributions']
+            if row['artifact_id'] != self.first_logs or row['context_id'] == 2
+        ]
+        artifact_id = identity('artifact', self.first_logs)
+        expected, _ = build_expected(self.source)
+        self.assertIn(
+            artifact_id, {row['target_uuid'] for row in expected['artifacts']}
+        )
+        self.assertNotIn(
+            artifact_id,
+            {row['fields']['ArtifactID'] for row in expected['artifact_tasks']},
+        )
+
+        namespace = next(
+            row
+            for row in mlmd['context_properties']
+            if row['context_id'] == 2 and row['name'] == 'namespace'
+        )
+        namespace['string_value'] = 'wrong-team'
+        expected, _ = build_expected(self.source)
+        self.assertNotIn(
+            artifact_id, {row['target_uuid'] for row in expected['artifacts']}
+        )
+        self.assertIn(
+            {
+                'source': f'mlmd.artifacts[id={self.first_logs}]',
+                'reason': 'MLMD artifact run context namespace differs from its KFP run',
+                'severity': 'warning',
+            },
+            expected['skips'],
+        )
+
     def test_builtin_artifact_types_preserve_identity_and_links(self) -> None:
         mlmd = self.source['mlmd']
         artifact = next(
@@ -2223,6 +2737,7 @@ class MigrationFixtureDesignTest(unittest.TestCase):
             {
                 'artifact_id': artifact['id'],
                 'name': 'score',
+                'is_custom_property': 1,
                 'int_value': 4,
                 'double_value': None,
                 'string_value': None,
@@ -2392,7 +2907,11 @@ class MigrationFixtureDesignTest(unittest.TestCase):
         self.assertTrue(
             any(
                 row['source'].endswith('.int_value')
-                and f'metric=accuracy' in ''.join(row['targets'])
+                and (
+                    f'expected.artifacts[UUID={identity("artifact", metric["id"])}]'
+                    '.fields.NumberValue'
+                )
+                in row['targets']
                 and row['status'] == 'mapped'
                 for row in dispositions(self.source, expected)
             )

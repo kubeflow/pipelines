@@ -27,6 +27,18 @@ import (
 // QuoteFunction is the signature of a dialect-aware identifier quoting function.
 type QuoteFunction = func(string) string
 
+// CachedTaskColumnQuery checks the task schema used by native readers and writers.
+func CachedTaskColumnQuery(driverName string) string {
+	switch driverName {
+	case "mysql":
+		return "SELECT EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks' AND COLUMN_NAME='CachedTaskUUID')"
+	case "pgx", "postgres":
+		return `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('tasks') AND attname='CachedTaskUUID' AND attnum>0 AND NOT attisdropped)`
+	default:
+		return "SELECT EXISTS (SELECT 1 FROM pragma_table_info('tasks') WHERE name='CachedTaskUUID')"
+	}
+}
+
 // DBDialect abstracts SQL dialect differences so that storage-layer code
 // can be written without switching on the backend name.
 type DBDialect interface {

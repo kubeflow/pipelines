@@ -458,7 +458,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## @xyflow/react - 13.0.3 (MIT)
+## @xyflow/react - 13.1.0 (MIT)
 
 MIT License
 
@@ -482,7 +482,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## @xyflow/system - 1.0.1 (MIT)
+## @xyflow/system - 1.0.2 (MIT)
 
 MIT License
 
@@ -1042,7 +1042,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## js-yaml - 5.5.0 (MIT)
+## js-yaml - 5.6.0 (MIT)
 
 (The MIT License)
 
@@ -1386,7 +1386,7 @@ of the input file used when generating it. This code is not
 standalone and requires a support library to be linked with it. This
 support library is itself covered by the above license.
 
-## re-resizable - 6.11.2 (MIT)
+## re-resizable - 6.11.3 (MIT)
 
 The MIT License (MIT)
 

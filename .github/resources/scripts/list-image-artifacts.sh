@@ -27,7 +27,12 @@ list_image_artifacts() {
     fi
     command=(gh api --include "$url" --jq
       '.artifacts | if type != "array" then error("Invalid artifact inventory") else .[] | if (.name | type) == "string" then .name else error("Invalid artifact name") end end')
-    if [[ "$cached_url" == "$url" && -n "$cached_etag" ]]; then
+    # GitHub's ETag covers a page's body, not its Link header. total_count is
+    # in every page, so a new artifact changes the body; a full last page is
+    # still read again so a stored page can never end the listing early.
+    if [[ "$cached_url" == "$url" && -n "$cached_etag" ]] &&
+       { [[ "$(<"$cache_dir/$page.next")" == true ]] ||
+         (( $(grep -c '' "$cache_dir/$page.body") < 100 )); }; then
       command+=(-H "If-None-Match: $cached_etag")
     fi
     request_ok=true

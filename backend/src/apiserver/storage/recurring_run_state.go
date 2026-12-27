@@ -15,9 +15,9 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"math"
 	"strconv"
 
@@ -28,18 +28,22 @@ import (
 )
 
 type recurringRunStateQueryer interface {
-	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // GetRecurringRunState fetches scheduling progress that cannot be changed by CR reports.
 func (s *JobStore) GetRecurringRunState(jobID string) (*model.RecurringRunState, error) {
-	return s.getRecurringRunState(s.db, jobID, false)
+	return s.GetRecurringRunStateWithContext(context.Background(), jobID)
 }
 
-func (s *JobStore) getRecurringRunState(db recurringRunStateQueryer, jobID string, lock bool) (*model.RecurringRunState, error) {
+func (s *JobStore) GetRecurringRunStateWithContext(ctx context.Context, jobID string) (*model.RecurringRunState, error) {
+	return s.getRecurringRunState(ctx, s.db, jobID, false)
+}
+
+func (s *JobStore) getRecurringRunState(ctx context.Context, db recurringRunStateQueryer, jobID string, lock bool) (*model.RecurringRunState, error) {
 	q := s.dbDialect.QuoteIdentifier
 	query, args, err := s.dbDialect.QueryBuilder().
-		Select(q("JobUUID"), q("RequestKey"), q("PipelineVersionID"), q("LastRunIndex"), q("LastScheduledAtInSec"), q("LastCreatedAtInSec"), q("Pending")).
+		Select(q("JobUUID"), q("RequestKey"), q("PipelineVersionID"), q("LastRunUUID"), q("LastRunIndex"), q("LastScheduledAtInSec"), q("LastCreatedAtInSec"), q("Pending")).
 		From(q("recurring_run_states")).Where(sq.Eq{q("JobUUID"): jobID}).ToSql()
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to build scheduling-state query for recurring run %s", jobID)
@@ -48,11 +52,11 @@ func (s *JobStore) getRecurringRunState(db recurringRunStateQueryer, jobID strin
 		query = s.dbDialect.SelectForUpdate(query)
 	}
 	state := &model.RecurringRunState{}
-	err = db.QueryRow(query, args...).Scan(&state.JobUUID, &state.RequestKey, &state.PipelineVersionID, &state.LastRunIndex,
+	err = db.QueryRowContext(ctx, query, args...).Scan(&state.JobUUID, &state.RequestKey, &state.PipelineVersionID, &state.LastRunUUID, &state.LastRunIndex,
 		&state.LastScheduledAtInSec, &state.LastCreatedAtInSec, &state.Pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, util.NewFailedPreconditionError(err,
-			"Recurring run %s has no trusted scheduling state; recreate it through the KFP API", jobID)
+			"Recurring run %s has no trusted scheduling state; complete recurring-run adoption in KFP 2.18 before upgrading", jobID)
 	}
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to read scheduling state for recurring run %s", jobID)
@@ -93,8 +97,12 @@ func (s *JobStore) ClaimRecurringRun(jobID, requestKey string, expectedIndex, sc
 		return nil, util.NewFailedPreconditionError(errors.New("recurring run is disabled"),
 			"Enable recurring run %s through the KFP API before triggering runs", jobID)
 	}
-	state, err := s.getRecurringRunState(tx, jobID, true)
+	state, err := s.getRecurringRunState(context.Background(), tx, jobID, true)
 	if err != nil {
+		return nil, err
+	}
+	// Read receipts only after both row locks; an earlier MySQL snapshot can miss concurrent run persistence.
+	if err := s.requireAdoptionReadyForClaim(tx, jobID); err != nil {
 		return nil, err
 	}
 	if state.Pending {
@@ -124,10 +132,7 @@ func (s *JobStore) ClaimRecurringRun(jobID, requestKey string, expectedIndex, sc
 	// Match the controller's existing [1, 10] concurrency limits. Legacy rows
 	// without State derive their lifecycle from Conditions.
 	maxConcurrency = min(int64(10), max(int64(1), maxConcurrency))
-	effectiveState := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s, '')", q("State"), q("Conditions"))
-	query, args, err = qb.Select("COUNT(*)").From(q("run_details")).
-		Where(sq.Eq{q("JobUUID"): jobID}).
-		Where(sq.NotEq{effectiveState: terminalRunStateStrings}).ToSql()
+	query, args, err = s.dbDialect.FinalizeSelect(recurringRunActiveCount(q, jobID))
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to build active-run count for recurring run %s", jobID)
 	}
@@ -142,12 +147,14 @@ func (s *JobStore) ClaimRecurringRun(jobID, requestKey string, expectedIndex, sc
 	state.LastRunIndex++
 	state.RequestKey = requestKey
 	state.PipelineVersionID = pipelineVersionID
+	state.LastRunUUID = ""
 	state.LastScheduledAtInSec = scheduledAt
 	state.LastCreatedAtInSec = createdAt
 	state.Pending = true
 	query, args, err = qb.Update(q("recurring_run_states")).SetMap(sq.Eq{
 		q("RequestKey"):        requestKey,
 		q("PipelineVersionID"): pipelineVersionID,
+		q("LastRunUUID"):       "",
 		q("LastRunIndex"):      state.LastRunIndex, q("LastScheduledAtInSec"): scheduledAt,
 		q("LastCreatedAtInSec"): createdAt, q("Pending"): true,
 	}).Where(sq.Eq{q("JobUUID"): jobID}).ToSql()

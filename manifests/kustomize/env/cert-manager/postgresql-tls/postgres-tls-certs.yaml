@@ -1,0 +1,48 @@
+# A long-lived CA signs the PostgreSQL server certificate. The API server
+# trusts the CA, so renewing the server certificate does not break trust.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: postgres-tls-selfsigned-issuer
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: postgres-tls-ca
+spec:
+  commonName: postgres-tls-ca
+  isCA: true
+  duration: 87600h # 10 years
+  renewBefore: 720h
+  issuerRef:
+    kind: Issuer
+    name: postgres-tls-selfsigned-issuer
+  secretName: postgres-tls-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: postgres-tls-ca-issuer
+spec:
+  ca:
+    secretName: postgres-tls-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: postgres-tls
+spec:
+  commonName: postgres-service
+  duration: 8760h # 1 year
+  renewBefore: 720h
+  dnsNames:
+    - postgres-service
+    - postgres-service.$(kfp-namespace)
+    - postgres-service.$(kfp-namespace).svc
+    - postgres-service.$(kfp-namespace).svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: postgres-tls-ca-issuer
+  secretName: postgres-tls

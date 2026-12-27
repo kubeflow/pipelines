@@ -191,7 +191,11 @@ describe('/artifacts/get namespaced proxy', () => {
   it('preserves rate-limit status and retry guidance from the namespaced artifact service', async () => {
     await setUpNamespacedArtifactService({
       namespace: 'ns2',
-      responseHeaders: { 'Retry-After': '17', RateLimit: '"300-in-1min"; r=0; t=17' },
+      responseHeaders: {
+        'X-KFP-Artifact-Limit': 'shared',
+        'Retry-After': '17',
+        RateLimit: '"300-in-1min"; r=0; t=17',
+      },
       requestHandler: (_req, res) => res.status(429).send('receiver quota exceeded'),
     });
     const configs = loadConfigs(argv, {
@@ -209,6 +213,7 @@ describe('/artifacts/get namespaced proxy', () => {
       .expect(429);
 
     expect(response.headers['retry-after']).toBe('17');
+    expect(response.headers['x-kfp-artifact-limit']).toBeUndefined();
     // The shared server reports its own budget, not the receiver's.
     expect(response.headers['ratelimit']).toContain('r=299');
     expect(response.headers['content-disposition']).toBe('attachment');
