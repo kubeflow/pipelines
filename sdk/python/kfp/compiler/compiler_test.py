@@ -10615,26 +10615,34 @@ class TestConditionNonFiniteFloat(parameterized.TestCase):
 class TestContainerParameterOverrides(parameterized.TestCase):
     """Check compiler overrides against the declared container type."""
 
-    def setUp(self):
+    class ListSubclass(list):
+        """Exercise list subclasses alongside OrderedDict."""
+
+    def setUp(self) -> None:
         super().setUp()
 
         @dsl.component(base_image='python:3.11')
-        def consume(items: list, config: dict):
+        def consume(items: list, config: dict) -> None:
             print(items, config)
 
         @dsl.pipeline
-        def process(items: list, config: dict):
+        def process(items: list, config: dict) -> None:
             consume(items=items, config=config)
 
+        assert isinstance(process, graph_component.GraphComponent)
         self.pipeline = process
 
     @parameterized.parameters(
         ('items', {'color': 'red'}, 'STRUCT', 'LIST'),
         ('config', ['red'], 'LIST', 'STRUCT'),
+        ('items', collections.OrderedDict(color='red'), 'STRUCT', 'LIST'),
+        ('config', ListSubclass(['red']), 'LIST', 'STRUCT'),
         ('items', {}, 'STRUCT', 'LIST'),
         ('config', [], 'LIST', 'STRUCT'),
     )
-    def test_rejects_mismatched_override(self, name, value, actual, expected):
+    def test_rejects_mismatched_override(
+        self, name: str, value: list | dict, actual: str, expected: str
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, 'pipeline.yaml')
             with self.assertRaisesRegex(
@@ -10649,8 +10657,12 @@ class TestContainerParameterOverrides(parameterized.TestCase):
     @parameterized.parameters(
         ('items', {'color': 'red'}, 'LIST'),
         ('config', ['red'], 'STRUCT'),
+        ('items', collections.OrderedDict(color='red'), 'LIST'),
+        ('config', ListSubclass(['red']), 'STRUCT'),
     )
-    def test_warns_and_compiles_without_type_check(self, name, value, expected):
+    def test_warns_and_compiles_without_type_check(
+        self, name: str, value: list | dict, expected: str
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, 'pipeline.yaml')
             with self.assertWarnsRegex(
@@ -10663,14 +10675,19 @@ class TestContainerParameterOverrides(parameterized.TestCase):
                     type_check=False,
                 )
             loaded = components.load_component_from_file(path)
-            self.assertEqual(loaded.component_spec.inputs[name].default, value)
+            inputs = loaded.component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs[name].default, value)
 
     @parameterized.parameters(
         ([], {}),
+        (ListSubclass([{}]), collections.OrderedDict(items=[])),
         ([{}], {'items': []}),
         ([{'colors': ['red']}, {}], {'groups': [{'items': []}]}),
     )
-    def test_valid_overrides_round_trip(self, items, config):
+    def test_valid_overrides_round_trip(
+        self, items: list, config: dict
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, 'pipeline.yaml')
             compiler.Compiler().compile(
@@ -10679,12 +10696,10 @@ class TestContainerParameterOverrides(parameterized.TestCase):
                 pipeline_parameters={'items': items, 'config': config},
             )
             loaded = components.load_component_from_file(path)
-            self.assertEqual(
-                loaded.component_spec.inputs['items'].default, items
-            )
-            self.assertEqual(
-                loaded.component_spec.inputs['config'].default, config
-            )
+            inputs = loaded.component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs['items'].default, items)
+            self.assertEqual(inputs['config'].default, config)
 
 
 class TestLiteralCompilerOverrideValidation(unittest.TestCase):

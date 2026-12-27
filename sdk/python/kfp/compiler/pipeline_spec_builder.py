@@ -1757,6 +1757,31 @@ def build_task_spec_for_group(
     return pipeline_task_spec
 
 
+def _verify_container_override(
+    input_name: str, input_value: Any, parameter_type: int
+) -> None:
+    """Check the outer type without altering the serialized value."""
+    expected = {type_utils.LIST: 'List', type_utils.STRUCT: 'Dict'}.get(
+        parameter_type
+    )
+    if expected is None or input_value is None:
+        return
+
+    # The verifier looks up exact Python types, while the serializer accepts
+    # subclasses. Only the outer type matters, so avoid copying the contents.
+    if isinstance(input_value, list):
+        input_value = []
+    elif isinstance(input_value, dict):
+        input_value = {}
+
+    type_utils.verify_type_compatibility(
+        given_value=input_value,
+        expected_spec=structures.InputSpec(type=expected),
+        error_message_prefix=f'Pipeline parameter {input_name!r}: ',
+        raise_on_error=kfp.TYPE_CHECK,
+    )
+
+
 def modify_pipeline_spec_with_override(
     pipeline_spec: pipeline_spec_pb2.PipelineSpec,
     pipeline_name: Optional[str],
@@ -1793,22 +1818,9 @@ def modify_pipeline_spec_with_override(
             param_spec = pipeline_spec.root.input_definitions.parameters[
                 input_name
             ]
-            container_type = {
-                type_utils.LIST: list,
-                type_utils.STRUCT: dict,
-            }.get(param_spec.parameter_type)
-            if (
-                container_type is not None
-                and input_value is not None
-                and not isinstance(input_value, container_type)
-            ):
-                expected = 'List' if container_type is list else 'Dict'
-                type_utils.verify_type_compatibility(
-                    given_value=input_value,
-                    expected_spec=structures.InputSpec(type=expected),
-                    error_message_prefix=f'Pipeline parameter {input_name!r}: ',
-                    raise_on_error=kfp.TYPE_CHECK,
-                )
+            _verify_container_override(
+                input_name, input_value, param_spec.parameter_type
+            )
 
             # Validate the override value against any Literal constraint that
             # was compiled into the spec before writing it as the default.
