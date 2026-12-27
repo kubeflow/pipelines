@@ -220,6 +220,8 @@ class LocalCache:
                 return value['value']
             return LocalCache._deserialize_artifact(value)
         if isinstance(value, dict) and value.get(_ARTIFACT_LIST_MARKER):
+            if value[_ARTIFACT_LIST_MARKER] is not True:
+                raise ValueError('Invalid cached artifact list marker')
             artifacts = value.get('artifacts')
             if not isinstance(artifacts, list):
                 raise ValueError('Expected a list of cached artifacts')

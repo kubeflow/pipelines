@@ -171,6 +171,8 @@ class LocalCachePutGetTest(unittest.TestCase):
             [],
             None,
             {'out': artifact_list},
+            {'out': {'__kfp_artifact_list__': 'bad', 'artifacts': []}},
+            {'out': {'__kfp_artifact_list__': 1, 'artifacts': []}},
             {'out': {**artifact_list, 'artifacts': {}}},
             {'out': {**artifact_list, 'artifacts': [artifact, None]}},
             {'out': {**artifact_list, 'artifacts': [{}]}},
@@ -211,6 +213,7 @@ class LocalCachePutGetTest(unittest.TestCase):
         for param in (
             {'__kfp_artifact__': True, 'uri': 'user data'},
             {'__kfp_artifact_list__': True, 'artifacts': []},
+            {'__kfp_artifact_list__': 'bad', 'artifacts': []},
             {'__kfp_artifact__': 'escaped_dict', 'value': {'key': 1}},
         ):
             with self.subTest(param=param):
