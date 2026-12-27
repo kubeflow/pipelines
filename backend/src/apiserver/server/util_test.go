@@ -89,6 +89,7 @@ func TestDecompressPipelineTarball(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -119,6 +120,7 @@ func TestDecompressPipelineZip(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -174,6 +176,7 @@ func TestReadPipelineFile_Zip(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -183,6 +186,7 @@ func TestReadPipelineFile_Zip_AnyExtension(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -192,6 +196,7 @@ func TestReadPipelineFile_MultifileZip(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/pipeline_plus_component/pipeline.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -201,15 +206,18 @@ func TestReadPipelineFile_Tarball(t *testing.T) {
 	assert.Nil(t, err)
 
 	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
 func TestReadPipelineFile_Tarball_AnyExtension(t *testing.T) {
 	file, _ := os.Open("test/arguments_tarball/arguments.tar.gz")
 	pipelineFile, err := ReadPipelineFile("arguments.pipeline", file, common.MaxFileLength)
-	assert.Nil(t, err)
+	require.NoError(t, err)
 
-	expectedPipelineFile, _ := os.ReadFile("test/arguments-parameters.yaml")
+	expectedPipelineFile, err := os.ReadFile("test/arguments-parameters.yaml")
+	require.NoError(t, err)
+	expectedPipelineFile = []byte(strings.ReplaceAll(string(expectedPipelineFile), "\r\n", "\n"))
 	assert.Equal(t, expectedPipelineFile, pipelineFile)
 }
 
@@ -281,8 +289,14 @@ func TestReadPipelineFile_MultifileTarball(t *testing.T) {
 	pipelineFile, err := ReadPipelineFile("pipeline_plus_component.ai-hub-package", file, common.MaxFileLength)
 	assert.Nil(t, err)
 
-	expectedPipelineFile, _ := os.ReadFile("test/pipeline_plus_component/pipeline.yaml")
-	assert.Equal(t, expectedPipelineFile, pipelineFile)
+	expectedPipelineFile, err := os.ReadFile("test/pipeline_plus_component/pipeline.yaml")
+	require.NoError(t, err)
+
+	normalizeLineEndings := func(data []byte) []byte {
+		return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	}
+
+	assert.Equal(t, normalizeLineEndings(expectedPipelineFile), normalizeLineEndings(pipelineFile))
 }
 
 func TestReadPipelineFile_UnknownFileFormat(t *testing.T) {
