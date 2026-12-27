@@ -448,12 +448,13 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		filterSpec string
-		wantFilter string // expected remaining filter (empty means no remaining)
-		wantTags   map[string]string
-		wantErr    bool
-		errMsg     string
+		name         string
+		filterSpec   string
+		wantFilter   string // expected remaining filter (empty means no remaining)
+		wantTags     map[string]string
+		wantConflict bool
+		wantErr      bool
+		errMsg       string
 	}{
 		{
 			name:       "empty filter spec",
@@ -479,6 +480,17 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			wantTags:   map[string]string{"env": "prod", "team": "ml"},
 		},
 		{
+			name:       "identical duplicate tag predicates",
+			filterSpec: makeFilter(tagPredicate("tags.team", "ml"), tagPredicate("tags.team", "ml")),
+			wantTags:   map[string]string{"team": "ml"},
+		},
+		{
+			name:         "conflicting duplicate tag predicates",
+			filterSpec:   makeFilter(tagPredicate("tags.team", "ml"), tagPredicate("tags.team", "backend")),
+			wantTags:     map[string]string{"team": "ml"},
+			wantConflict: true,
+		},
+		{
 			name:       "mixed tag and non-tag predicates",
 			filterSpec: makeFilter(`{"key":"name","operation":"EQUALS","string_value":"test"}`, tagPredicate("tags.env", "prod")),
 			wantTags:   map[string]string{"env": "prod"},
@@ -492,13 +504,14 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			remainingFilter, tagFilters, err := extractTagFiltersFromFilterSpec(tt.filterSpec)
+			remainingFilter, tagFilters, hasConflictingTagFilters, err := extractTagFiltersFromFilterSpec(tt.filterSpec)
 			if tt.wantErr {
 				assert.NotNil(t, err)
 				assert.Contains(t, err.Error(), tt.errMsg)
 				return
 			}
 			assert.Nil(t, err)
+			assert.Equal(t, tt.wantConflict, hasConflictingTagFilters)
 			if tt.wantTags == nil {
 				assert.Nil(t, tagFilters)
 			} else {

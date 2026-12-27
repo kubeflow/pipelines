@@ -388,3 +388,48 @@ func TestListWithTagFilter_TokenRejectsDroppedNamePredicate(t *testing.T) {
 		})
 	}
 }
+
+func TestListWithTagFilter_IdenticalDuplicatePredicates(t *testing.T) {
+	for name, get := range pagers(t) {
+		t.Run(name, func(t *testing.T) {
+			f := filterSpec(tagEquals("team", "ml"), tagEquals("team", "ml"))
+			_, pages := walk(t, get, 2, f, f, nil)
+			assertAllMatch(t, pages, map[string]string{"team": "ml"}, 6)
+		})
+	}
+}
+
+func TestListWithTagFilter_ConflictingDuplicatePredicates(t *testing.T) {
+	cases := map[string]string{
+		"tag only":                  filterSpec(tagEquals("team", "ml"), tagEquals("team", "backend")),
+		"mixed with name predicate": filterSpec(nameNotEquals("nope"), tagEquals("team", "ml"), tagEquals("team", "backend")),
+	}
+
+	for name, get := range pagers(t) {
+		for cname, filter := range cases {
+			t.Run(name+"/"+cname, func(t *testing.T) {
+				pg, err := get("", 2, filter)
+				require.NoError(t, err)
+				assert.Empty(t, pg.names)
+				assert.Equal(t, int32(0), pg.totalSize)
+				assert.Empty(t, pg.next)
+			})
+		}
+	}
+}
+
+func TestListWithTagFilter_ConflictingPredicatesWithPageToken(t *testing.T) {
+	for name, get := range pagers(t) {
+		t.Run(name, func(t *testing.T) {
+			firstFilter := filterSpec(tagEquals("team", "ml"))
+			pg, err := get("", 2, firstFilter)
+			require.NoError(t, err)
+			require.NotEmpty(t, pg.next)
+
+			conflictingFilter := filterSpec(tagEquals("team", "ml"), tagEquals("team", "backend"))
+			_, err = get(pg.next, 2, conflictingFilter)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "page token does not match")
+		})
+	}
+}

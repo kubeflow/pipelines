@@ -316,7 +316,7 @@ func (s *PipelineServer) GetPipelineByName(ctx context.Context, request *apiv2.G
 }
 
 // Fetches pipelines for the given search query parameters.
-func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string, opts *list.Options, tagFilters map[string]string) ([]*model.Pipeline, int, string, error) {
+func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string, opts *list.Options, tagFilters map[string]string, hasConflictingTagFilters bool) ([]*model.Pipeline, int, string, error) {
 	// Fill in the default namespace
 	namespace = s.resourceManager.ReplaceNamespace(namespace)
 	if err := validation.ValidateNamespaceRequired(namespace); err != nil {
@@ -329,6 +329,10 @@ func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string
 	if err := s.canAccessPipeline(ctx, "", resourceAttributes); err != nil {
 		return nil, 0, "", util.Wrapf(err, "Failed to list pipelines due to authorization error. Check if you have read permission to namespace %v", namespace)
 	}
+	if hasConflictingTagFilters {
+		return nil, 0, "", nil
+	}
+
 	filterContext := &model.FilterContext{
 		ReferenceKey: &model.ReferenceKey{Type: model.NamespaceResourceType, ID: namespace},
 	}
@@ -352,7 +356,7 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 	// Extract tag filter predicates (keys prefixed with "tags.") from the filter spec.
 	// Tag predicates are handled separately via subqueries and must not be passed to
 	// the standard filter/list options which map keys to DB columns.
-	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
+	cleanedFilterSpec, tagFilters, hasConflictingTagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipelines due to invalid tag filter in filter spec")
 	}
@@ -363,12 +367,12 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 		return nil, util.Wrapf(err, "Failed to list pipelines due invalid list options: pageToken: %v, pageSize: %v, sortBy: %v, filter: %v", pageToken, int(pageSize), sortBy, cleanedFilterSpec)
 	}
 
-	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters)
+	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters, hasConflictingTagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipelines due invalid list options")
 	}
 
-	pipelines, totalSize, nextPageToken, err := s.listPipelines(ctx, namespace, opts, tagFilters)
+	pipelines, totalSize, nextPageToken, err := s.listPipelines(ctx, namespace, opts, tagFilters, hasConflictingTagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipelines in namespace %s. Check error stack", namespace)
 	}
@@ -390,7 +394,11 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 // mismatch error tells clients to do, from one that supplied a filter holding
 // only tag predicates: both leave the cleaned spec empty, but only the former
 // may inherit anything from the token.
-func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cleanedFilterSpec string, requested map[string]string) (map[string]string, error) {
+func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cleanedFilterSpec string, requested map[string]string, hasConflictingTagFilters bool) (map[string]string, error) {
+	if pageToken != "" && hasConflictingTagFilters {
+		return nil, util.NewInvalidInputError("page token does not match the supplied tag filtering criteria")
+	}
+
 	// A token issued before TagFilters existed carries no tag metadata, so
 	// there is nothing to reconcile against. Resending the filter was the only
 	// way to paginate a tag-filtered query then, so honor what was requested.
@@ -423,60 +431,69 @@ func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cle
 // with keys prefixed by "tags." (e.g., "tags.team"), and returns:
 //   - cleanedFilterSpec: the filter spec with tag predicates removed (re-serialized)
 //   - tagFilters: a map of tag key -> tag value extracted from EQUALS predicates
+//   - hasConflictingTagFilters: true when the same tag key has different values
 //   - err: any parsing error
 //
 // Only EQUALS predicates are supported for tag filtering. Non-tag predicates are
 // preserved in the cleaned filter spec for standard filter/list processing.
-func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]string, error) {
+func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]string, bool, error) {
 	if filterSpec == "" {
-		return "", nil, nil
+		return "", nil, false, nil
 	}
 
 	decoded, err := url.QueryUnescape(filterSpec)
 	if err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to decode filter spec: %v", err)
+		return filterSpec, nil, false, util.NewInvalidInputError("failed to decode filter spec: %v", err)
 	}
 
 	f := &apiv2.Filter{}
 	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+		return filterSpec, nil, false, util.NewInvalidInputError("failed to parse filter spec: %v", err)
 	}
 
 	var remainingPredicates []*apiv2.Predicate
 	tagFilters := make(map[string]string)
+	hasConflictingTagFilters := false
 
 	for _, p := range f.GetPredicates() {
 		key := p.GetKey()
 		if strings.HasPrefix(key, "tags.") {
 			tagKey := strings.TrimPrefix(key, "tags.")
 			if p.GetOperation() != apiv2.Predicate_EQUALS {
-				return "", nil, util.NewInvalidInputError("only EQUALS operation is supported for tag filtering, got %v for key %q", p.GetOperation(), key)
+				return "", nil, false, util.NewInvalidInputError("only EQUALS operation is supported for tag filtering, got %v for key %q", p.GetOperation(), key)
 			}
 			sv, ok := p.GetValue().(*apiv2.Predicate_StringValue)
 			if !ok {
-				return "", nil, util.NewInvalidInputError("tag filter value must be a string for key %q", key)
+				return "", nil, false, util.NewInvalidInputError("tag filter value must be a string for key %q", key)
 			}
-			tagFilters[tagKey] = sv.StringValue
+
+			if existingValue, exists := tagFilters[tagKey]; exists {
+				if existingValue != sv.StringValue {
+					hasConflictingTagFilters = true
+				}
+			} else {
+				tagFilters[tagKey] = sv.StringValue
+			}
 		} else {
 			remainingPredicates = append(remainingPredicates, p)
 		}
 	}
 
 	if len(tagFilters) == 0 {
-		return filterSpec, nil, nil
+		return filterSpec, nil, false, nil
 	}
 
-	// Reconstruct the filter spec without tag predicates
 	if len(remainingPredicates) == 0 {
-		return "", tagFilters, nil
+		return "", tagFilters, hasConflictingTagFilters, nil
 	}
+
 	remainingFilter := &apiv2.Filter{Predicates: remainingPredicates}
 	marshaler := &protojson.MarshalOptions{UseProtoNames: true}
 	data, err := marshaler.Marshal(remainingFilter)
 	if err != nil {
-		return "", nil, util.NewInternalServerError(err, "failed to re-serialize filter after extracting tag predicates")
+		return "", nil, false, util.NewInternalServerError(err, "failed to re-serialize filter after extracting tag predicates")
 	}
-	return url.QueryEscape(string(data)), tagFilters, nil
+	return url.QueryEscape(string(data)), tagFilters, hasConflictingTagFilters, nil
 }
 
 // Removes a pipeline.
@@ -718,7 +735,7 @@ func (s *PipelineServer) GetPipelineVersion(ctx context.Context, request *apiv2.
 }
 
 // Fetches an array of pipeline versions for given search query parameters.
-func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineID string, opts *list.Options, tagFilters map[string]string) ([]*model.PipelineVersion, int, string, error) {
+func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineID string, opts *list.Options, tagFilters map[string]string, hasConflictingTagFilters bool) ([]*model.PipelineVersion, int, string, error) {
 	// Fail fast if pipeline id is missing
 	if pipelineID == "" {
 		return nil, 0, "", util.NewInvalidInputError("Failed to list pipeline versions. Pipeline id cannot be empty")
@@ -735,6 +752,10 @@ func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineI
 	}
 	if err := s.canAccessPipelineVersion(ctx, "", resourceAttributes); err != nil {
 		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions due to authorization error. Check if you have read permission to namespace %v", namespace)
+	}
+
+	if hasConflictingTagFilters {
+		return nil, 0, "", nil
 	}
 
 	// Get pipeline versions
@@ -757,7 +778,7 @@ func (s *PipelineServer) ListPipelineVersions(ctx context.Context, request *apiv
 	// Extract tag filter predicates (keys prefixed with "tags.") from the filter spec.
 	// Tag predicates are handled separately via subqueries and must not be passed to
 	// the standard filter/list options which map keys to DB columns.
-	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
+	cleanedFilterSpec, tagFilters, hasConflictingTagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipeline versions due to invalid tag filter in filter spec")
 	}
@@ -768,12 +789,12 @@ func (s *PipelineServer) ListPipelineVersions(ctx context.Context, request *apiv
 		return nil, util.Wrapf(err, "Failed to list pipeline versions due invalid list options: pageToken: %v, pageSize: %v, sortBy: %v, filter: %v", pageToken, int(pageSize), sortBy, cleanedFilterSpec)
 	}
 
-	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters)
+	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters, hasConflictingTagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipeline versions due invalid list options")
 	}
 
-	pipelineVersions, totalSize, nextPageToken, err := s.listPipelineVersions(ctx, pipelineId, opts, tagFilters)
+	pipelineVersions, totalSize, nextPageToken, err := s.listPipelineVersions(ctx, pipelineId, opts, tagFilters, hasConflictingTagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipeline versions for pipeline %s", pipelineId)
 	}
