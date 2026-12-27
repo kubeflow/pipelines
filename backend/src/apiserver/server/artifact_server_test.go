@@ -2500,8 +2500,7 @@ func TestArtifactServer_ListArtifactTasks_BatchesTaskAndArtifactLookups(t *testi
 	assert.Equal(t, 1, artifactStoreWrapper.batchCalls, "expected exactly 1 artifact batch lookup")
 	assert.Equal(t, 0, artifactStoreWrapper.singleCalls, "expected 0 per-ID artifact lookups")
 
-	// Assert: run lookups counted separately
-	assert.GreaterOrEqual(t, runStoreWrapper.getRunCalls, 1, "run lookups counted separately")
+	assert.Equal(t, 2, runStoreWrapper.getRunCalls, "one ownership lookup per distinct run")
 	assert.Empty(t, runStoreWrapper.hydrateTaskHistory, "authorization only needs run ownership")
 
 	// Assert: list query counted separately
@@ -2580,6 +2579,128 @@ func TestArtifactServer_ListArtifactTasks_PartialDenialOnTasks(t *testing.T) {
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied), "expected PermissionDenied, got %v", err)
 	assert.Nil(t, resp, "expected no associations returned on denial")
 	assert.Equal(t, 0, atsWrapper.listCalls, "expected storage list query not to be executed on denial")
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsEmptyNamespaceArtifactInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         serverRunID1,
+		K8SName:      "r1",
+		DisplayName:  "r1",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   serverRunID1,
+		Name:      "t1",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	emptyNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u1"),
+		Name:        "legacy-art",
+		Description: "single-user/legacy artifact",
+	})
+	require.NoError(t, err)
+
+	dashNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "-",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u2"),
+		Name:        "dash-art",
+		Description: "dash sentinel artifact",
+	})
+	require.NoError(t, err)
+
+	_, err = clientManager.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+		ArtifactID:  emptyNsArtifact.UUID,
+		TaskID:      task.UUID,
+		RunUUID:     serverRunID1,
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	// Single-user mode continues to allow querying legacy empty-namespace artifacts.
+	singleResp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		ArtifactIds: []string{emptyNsArtifact.UUID},
+	})
+	require.NoError(t, err)
+	require.Len(t, singleResp.GetArtifactTasks(), 1)
+	assert.Equal(t, 1, atsWrapper.listCalls)
+
+	// Multi-user mode must fail closed for both authenticated and unauthenticated requests.
+	viper.Set(common.MultiUserMode, "true")
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		artifactID string
+	}{
+		{"empty namespace unauthenticated", context.Background(), emptyNsArtifact.UUID},
+		{"empty namespace authenticated", ctxWithUser(), emptyNsArtifact.UUID},
+		{"dash namespace unauthenticated", context.Background(), dashNsArtifact.UUID},
+		{"dash namespace authenticated", ctxWithUser(), dashNsArtifact.UUID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atsWrapper.listCalls = 0
+			resp, err := s.ListArtifactTasks(tc.ctx, &apiv2.ListArtifactTasksRequest{
+				ArtifactIds: []string{tc.artifactID},
+			})
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "empty namespace")
+			assert.Nil(t, resp)
+			assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
+		})
+	}
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsTaskWithEmptyRunIDInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	orphanTask, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   "",
+		Name:      "orphan",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	resp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		TaskIds: []string{orphanTask.UUID},
+	})
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+	assert.Contains(t, err.Error(), "empty run ID")
+	assert.Contains(t, err.Error(), orphanTask.UUID)
+	assert.Nil(t, resp)
+	assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
 }
 
 func TestArtifactServer_RejectsOverlongOperationID(t *testing.T) {
@@ -2733,31 +2854,6 @@ func TestArtifactServer_ReplayAfterTaskRenameReturnsOriginal(t *testing.T) {
 			require.NoError(t, err, "an identical replay after a task rename must not be a payload conflict")
 			assert.Equal(t, firstID, replayID)
 		})
-	}
-}
-
-func TestArtifactServer_ListArtifactTasks_RejectsEmptyArtifactNamespace(t *testing.T) {
-	server, clients, task, _, _, _ := seedArtifactTasks(t)
-	defer clients.Close()
-
-	artifact, err := clients.ArtifactStore().CreateArtifact(&model.Artifact{Name: "legacy"})
-	require.NoError(t, err)
-	_, err = clients.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
-		ArtifactID: artifact.UUID, TaskID: task.UUID, RunUUID: task.RunUUID,
-		Type: model.IOType(apiv2.IOType_OUTPUT), ArtifactKey: "legacy",
-	})
-	require.NoError(t, err)
-	request := &apiv2.ListArtifactTasksRequest{ArtifactIds: []string{artifact.UUID}}
-	viper.Set(common.MultiUserMode, false)
-	response, err := server.ListArtifactTasks(context.Background(), request)
-	require.NoError(t, err)
-	require.Len(t, response.ArtifactTasks, 1)
-
-	viper.Set(common.MultiUserMode, true)
-	for _, ctx := range []context.Context{context.Background(), ctxWithUser()} {
-		response, err = server.ListArtifactTasks(ctx, request)
-		assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "%v", err)
-		assert.Nil(t, response)
 	}
 }
 

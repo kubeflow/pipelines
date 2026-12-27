@@ -105,6 +105,21 @@ func TestResolveMLflowPluginInput(t *testing.T) {
 			want:  &MLflowPluginInput{Disabled: true},
 		},
 		{
+			name:  "suppressAutomaticLogging true is accepted",
+			input: strPtr(`{"mlflow":{"suppressAutomaticLogging":true}}`),
+			want:  &MLflowPluginInput{SuppressAutomaticLogging: true},
+		},
+		{
+			name:  "suppressAutomaticLogging false is accepted",
+			input: strPtr(`{"mlflow":{"suppressAutomaticLogging":false}}`),
+			want:  &MLflowPluginInput{SuppressAutomaticLogging: false},
+		},
+		{
+			name:      "non-bool suppressAutomaticLogging errors",
+			input:     strPtr(`{"mlflow":{"suppressAutomaticLogging":"yes"}}`),
+			wantError: true,
+		},
+		{
 			name:      "invalid plugins_input json errors",
 			input:     strPtr(`{`),
 			wantError: true,

@@ -20,17 +20,21 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -491,4 +495,323 @@ func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJobStore_ObservedGenerationAndMissingClusterResourceSemantics(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	// Unreconciled generation report (ObservedGeneration == 0 or != Generation) must not advance ObservedEnabled.
+	early := guardedReport()
+	early.Generation = 2
+	early.Spec.Enabled = false
+	early.Status.ObservedGeneration = 0
+	require.NoError(t, store.UpdateJobWithGuard(context.Background(), early, func(context.Context) (bool, error) { return true, nil }))
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.DesiredGeneration)
+	require.Zero(t, job.ObservedGeneration)
+	require.Nil(t, job.ObservedEnabled)
+
+	// Reconciled generation 2 sets ObservedGeneration=2 and ObservedEnabled=false.
+	early.Status.ObservedGeneration = 2
+	require.NoError(t, store.UpdateJobWithGuard(context.Background(), early, func(context.Context) (bool, error) { return true, nil }))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+	require.NotNil(t, job.ObservedEnabled)
+	require.False(t, *job.ObservedEnabled)
+
+	// Rapid enable (gen=3) followed by out-of-order stale disable (gen=2) must keep DesiredGeneration=3 and Enabled=true.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", true, 3))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 2))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.True(t, job.Enabled)
+	require.Equal(t, int64(3), job.DesiredGeneration)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+
+	// Multi-user UpdateJobStatus must never let a lower ObservedGeneration overwrite a higher one.
+	staleStatus := guardedReport()
+	staleStatus.Generation = 1
+	staleStatus.Spec.Enabled = true
+	staleStatus.Status.ObservedGeneration = 1
+	require.NoError(t, store.UpdateJobStatus(staleStatus))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+	require.False(t, *job.ObservedEnabled)
+
+	// Missing cluster resource on disable reconciles immediately without controller observation.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, DeletedScheduledWorkflowGeneration))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.False(t, job.Enabled)
+	require.NotNil(t, job.ObservedEnabled)
+	require.False(t, *job.ObservedEnabled)
+	require.GreaterOrEqual(t, job.ObservedGeneration, job.DesiredGeneration)
+}
+
+func TestJobStore_MissingReportStateTableDuringUpgradeDoesNotFailReads(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	_, err := db.Exec("DROP TABLE recurring_run_report_states")
+	require.NoError(t, err)
+
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Zero(t, job.DesiredGeneration)
+	require.Zero(t, job.ObservedGeneration)
+	require.Nil(t, job.ObservedEnabled)
+}
+
+func TestJobStore_CreateJobPersistsInitialReportState(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	_, err := store.CreateJob(&model.Job{
+		UUID:              "created-with-gen",
+		DisplayName:       "created-with-gen",
+		K8SName:           "created-with-gen",
+		Namespace:         "n1",
+		ExperimentId:      defaultFakeExpId,
+		Enabled:           true,
+		DesiredGeneration: 1,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: "1",
+		},
+	})
+	require.NoError(t, err)
+
+	got, err := store.GetJob("created-with-gen")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), got.DesiredGeneration)
+	require.Zero(t, got.ObservedGeneration)
+	require.Nil(t, got.ObservedEnabled)
+}
+
+func TestJobStore_PreUpgradeDeletionFencePopulatedOnDisable(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	q := store.dbDialect.QuoteIdentifier
+	insertSQL, insertArgs, err := store.dbDialect.QueryBuilder().
+		Insert(q("recurring_run_report_states")).
+		Columns(q("JobUUID"), q("Generation")).
+		Values("1", DeletedScheduledWorkflowGeneration).
+		ToSql()
+	require.NoError(t, err)
+	_, err = db.Exec(insertSQL, insertArgs...)
+	require.NoError(t, err)
+
+	// Ordinary controller reports remain fenced out by Generation=-1.
+	report := guardedReport()
+	report.Generation = 5
+	report.Status.ObservedGeneration = 5
+	require.NoError(t, store.UpdateJob(report))
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Nil(t, job.ObservedEnabled)
+
+	// Explicit missing-CR disable populates ObservedEnabled=false and ObservedGeneration=-1.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, DeletedScheduledWorkflowGeneration))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.False(t, job.Enabled)
+	require.Equal(t, DeletedScheduledWorkflowGeneration, job.DesiredGeneration)
+	require.Equal(t, DeletedScheduledWorkflowGeneration, job.ObservedGeneration)
+	require.NotNil(t, job.ObservedEnabled)
+	require.False(t, *job.ObservedEnabled)
+}
+
+func TestJobStore_UpdateJobStatusDoesNotAdvanceAPIModeFence(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 1))
+
+	// Namespace user edit in multi-user mode produces generation 3; UpdateJobStatus
+	// records observation at gen 3 without advancing the API mode fence beyond 1.
+	report := guardedReport()
+	report.Generation = 3
+	report.Spec.Enabled = false
+	report.Status.ObservedGeneration = 3
+	require.NoError(t, store.UpdateJobStatus(report))
+
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), job.DesiredGeneration)
+	require.Equal(t, int64(3), job.ObservedGeneration)
+
+	// A concurrent API Enable at generation 2 must still persist Enabled=true.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", true, 2))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.True(t, job.Enabled)
+	require.Equal(t, int64(2), job.DesiredGeneration)
+}
+
+func TestJobStore_UpdateJobStatusIgnoresMismatchedObservedGenerationWhenUnrecorded(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	// Nothing recorded yet in recurring_run_report_states. A multi-user status
+	// report with Generation=3 and Status.ObservedGeneration=2 must be ignored.
+	report := guardedReport()
+	report.Generation = 3
+	report.Spec.Enabled = true
+	report.Status.ObservedGeneration = 2
+
+	require.NoError(t, store.UpdateJobStatus(report))
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Zero(t, job.ObservedGeneration)
+	require.Nil(t, job.ObservedEnabled)
+
+	require.NoError(t, store.UpdateJob(report))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.Zero(t, job.ObservedGeneration)
+	require.Nil(t, job.ObservedEnabled)
+}
+
+type snapshotHookConnector struct {
+	driver driver.Driver
+	dsn    string
+	onRead func(query string)
+}
+
+func (c *snapshotHookConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &snapshotHookConn{conn: conn, onRead: c.onRead}, nil
+}
+
+func (c *snapshotHookConnector) Driver() driver.Driver { return c.driver }
+
+type snapshotHookConn struct {
+	conn   driver.Conn
+	onRead func(query string)
+}
+
+func (c *snapshotHookConn) Prepare(query string) (driver.Stmt, error) { return c.conn.Prepare(query) }
+func (c *snapshotHookConn) Close() error                              { return c.conn.Close() }
+func (c *snapshotHookConn) Begin() (driver.Tx, error)                 { return nil, errors.New("use BeginTx") }
+func (c *snapshotHookConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if beginner, ok := c.conn.(driver.ConnBeginTx); ok {
+		return beginner.BeginTx(ctx, opts)
+	}
+	return nil, errors.New("underlying connection does not implement ConnBeginTx")
+}
+func (c *snapshotHookConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.onRead != nil {
+		c.onRead(query)
+	}
+	if queryer, ok := c.conn.(driver.QueryerContext); ok {
+		return queryer.QueryContext(ctx, query, args)
+	}
+	return nil, errors.New("underlying connection does not implement QueryerContext")
+}
+func (c *snapshotHookConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if execer, ok := c.conn.(driver.ExecerContext); ok {
+		return execer.ExecContext(ctx, query, args)
+	}
+	return nil, errors.New("underlying connection does not implement ExecerContext")
+}
+
+func TestJobStore_GetAndListJobsReadConsistentSnapshot(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "snapshot.db")
+	gormDB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, gormDB.AutoMigrate(model.AllModels()...))
+	writerDB, err := gormDB.DB()
+	require.NoError(t, err)
+	defer writerDB.Close()
+
+	sqliteDialect := dialect.NewDBDialect("sqlite")
+	fakeTime := util.NewFakeTimeForEpoch()
+	writerStore := NewJobStore(writerDB, fakeTime, nil, sqliteDialect)
+
+	// Seed job "1" with Enabled=true at DesiredGeneration=1 and no controller observation yet.
+	_, err = writerStore.CreateJob(&model.Job{
+		UUID:              "1",
+		DisplayName:       "job-1",
+		K8SName:           "job-1",
+		Namespace:         "n1",
+		ExperimentId:      defaultFakeExpId,
+		Enabled:           true,
+		DesiredGeneration: 1,
+		PipelineSpec:      model.PipelineSpec{PipelineId: "1"},
+	})
+	require.NoError(t, err)
+
+	separateReportQueries := 0
+	interleaved := false
+	applyInterleaving := func() {
+		if interleaved {
+			return
+		}
+		interleaved = true
+		require.NoError(t, writerStore.ChangeJobModeAtGeneration("1", false, 2))
+		report := guardedReport()
+		report.Generation = 3
+		report.Spec.Enabled = true
+		report.Status.ObservedGeneration = 3
+		require.NoError(t, writerStore.UpdateJobStatus(report))
+	}
+
+	readerDB := sql.OpenDB(&snapshotHookConnector{
+		driver: writerDB.Driver(),
+		dsn:    dbPath,
+		onRead: func(query string) {
+			// If GetJob or ListJobs ever splits into a separate report-state query,
+			// commit the interleaved writes right before it to expose snapshot skew.
+			if strings.Contains(query, "recurring_run_report_states") && !strings.Contains(query, "LEFT JOIN") {
+				separateReportQueries++
+				applyInterleaving()
+			}
+		},
+	})
+	defer readerDB.Close()
+	readerStore := NewJobStore(readerDB, fakeTime, nil, sqliteDialect)
+
+	assertConsistentUnreconciled := func(job *model.Job, wantEnabled bool, wantDesired, wantObserved int64, wantObsEnabled *bool) {
+		require.Equal(t, wantEnabled, job.Enabled)
+		require.Equal(t, wantDesired, job.DesiredGeneration)
+		require.Equal(t, wantObserved, job.ObservedGeneration)
+		require.Equal(t, wantObsEnabled, job.ObservedEnabled)
+	}
+
+	opts, err := list.NewOptions(&model.Job{}, 10, "", nil)
+	require.NoError(t, err)
+
+	// 1. Pre-interleaving snapshot: Enabled=true, DesiredGeneration=1, no observation yet (PENDING).
+	got, err := readerStore.GetJob("1")
+	require.NoError(t, err)
+	assertConsistentUnreconciled(got, true, 1, 0, nil)
+
+	listed, total, _, err := readerStore.ListJobs(&model.FilterContext{}, opts)
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Len(t, listed, 1)
+	assertConsistentUnreconciled(listed[0], true, 1, 0, nil)
+	require.Zero(t, separateReportQueries, "GetJob and ListJobs must read report state in the same query")
+
+	// 2. Commit API disable at gen 2 and direct ScheduledWorkflow edit status-only report at gen 3 (enabled=true).
+	applyInterleaving()
+
+	// 3. Post-interleaving snapshot: Enabled=false, DesiredGeneration=2, ObservedGeneration=3, ObservedEnabled=true (PENDING, not RECONCILED).
+	gotAfter, err := readerStore.GetJob("1")
+	require.NoError(t, err)
+	assertConsistentUnreconciled(gotAfter, false, 2, 3, util.BoolPointer(true))
+
+	listedAfter, totalAfter, _, err := readerStore.ListJobs(&model.FilterContext{}, opts)
+	require.NoError(t, err)
+	require.Equal(t, 1, totalAfter)
+	require.Len(t, listedAfter, 1)
+	assertConsistentUnreconciled(listedAfter[0], false, 2, 3, util.BoolPointer(true))
+	require.Zero(t, separateReportQueries, "GetJob and ListJobs must read report state in the same query")
 }
