@@ -35,6 +35,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	authv1 "k8s.io/api/authentication/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -584,6 +585,16 @@ func (c artifactReviewClients) ArtifactAuthenticators() []auth.Authenticator {
 	return c.authenticators
 }
 
+type countingTokenReviewer struct {
+	client.TokenReviewInterface
+	calls int
+}
+
+func (r *countingTokenReviewer) Create(ctx context.Context, review *authv1.TokenReview, opts v1.CreateOptions) (*authv1.TokenReview, error) {
+	r.calls++
+	return r.TokenReviewInterface.Create(ctx, review, opts)
+}
+
 func TestRunReadTokenReview(t *testing.T) {
 	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
 	viper.Set(common.MultiUserMode, true)
@@ -609,7 +620,8 @@ func TestRunReadTokenReview(t *testing.T) {
 		{"identity header first", client.NewFakeTokenReviewClientError(), "fixture", true, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := auth.GetAuthenticators(tc.reviewer)
+			reviewer := &countingTokenReviewer{TokenReviewInterface: tc.reviewer}
+			chain := auth.GetAuthenticators(reviewer)
 			artifacts := NewRunArtifactServer(resource.NewResourceManager(artifactReviewClients{clients, chain}, &resource.ResourceManagerOptions{}))
 			logs := NewRunLogServer(resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), chain))
 			for route, handler := range map[string]http.HandlerFunc{"artifact": artifacts.ReadArtifact, "log": logs.ReadRunLog} {
@@ -622,7 +634,13 @@ func TestRunReadTokenReview(t *testing.T) {
 						}
 						req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a", ArtifactNameKey: "result"})
 						w := httptest.NewRecorder()
+						before := reviewer.calls
 						handler(w, req)
+						wantReviews := 1
+						if tc.header || tc.token == "" {
+							wantReviews = 0
+						}
+						assert.Equal(t, wantReviews, reviewer.calls-before)
 						assert.Equal(t, tc.want, w.Code)
 						if tc.want == http.StatusUnauthorized {
 							assert.Equal(t, "Bearer", w.Header().Get("WWW-Authenticate"))

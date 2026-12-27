@@ -16,12 +16,15 @@ package auth
 
 import (
 	"context"
+	"net"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/pkg/errors"
 	authv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -97,6 +100,19 @@ func (tra *TokenReviewAuthenticator) doTokenReview(ctx context.Context, userIden
 		v1.CreateOptions{},
 	)
 	if err != nil {
+		// Do not log the raw request URL, token or response body.
+		var status apierrors.APIStatus
+		var networkErr net.Error
+		switch {
+		case errors.Is(err, context.Canceled):
+			glog.V(2).Info("TokenReview canceled")
+		case errors.As(err, &status):
+			glog.Errorf("TokenReview failed with HTTP status %d", status.Status().Code)
+		case errors.As(err, &networkErr) && networkErr.Timeout():
+			glog.Error("TokenReview timed out")
+		default:
+			glog.Errorf("TokenReview failed (%T)", err)
+		}
 		// Failure to perform a review says nothing about the token's validity.
 		return nil, nil, util.NewUnavailableError("Failed to review the token provided. Retry later")
 	}
