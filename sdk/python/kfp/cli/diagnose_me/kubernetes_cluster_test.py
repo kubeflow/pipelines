@@ -98,7 +98,14 @@ class KubernetesClusterTest(unittest.TestCase):
             human_readable=True,
         )
         mock_execute_kubectl_command.assert_called_with(
-            ['get', 'pods', '--context', 'test_context', '--namespace', 'kubeflow'],
+            [
+                'get',
+                'pods',
+                '--context',
+                'test_context',
+                '--namespace',
+                'kubeflow',
+            ],
             human_readable=True,
         )
 

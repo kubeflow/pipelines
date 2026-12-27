@@ -31,11 +31,13 @@ class DiagnoseMeCliTest(unittest.TestCase):
     def _run_diagnose_me(self, args):
         runner = testing.CliRunner()
         version_response = _ok_response(
-            stdout=json.dumps({
-                'Google Cloud SDK': '1.0',
-                'gsutil': '1.0',
-                'kubectl': '1.0',
-            })
+            stdout=json.dumps(
+                {
+                    'Google Cloud SDK': '1.0',
+                    'gsutil': '1.0',
+                    'kubectl': '1.0',
+                }
+            )
         )
         with (
             mock.patch.object(
