@@ -1,0 +1,97 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"testing"
+
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type parentExperimentStore struct {
+	storage.ExperimentStoreInterface
+	err error
+}
+
+func (s parentExperimentStore) GetExperiment(string) (*model.Experiment, error) {
+	return nil, s.err
+}
+
+type parentPipelineStore struct {
+	storage.PipelineStoreInterface
+	err error
+}
+
+func (s parentPipelineStore) GetPipeline(string) (*model.Pipeline, error) {
+	return nil, s.err
+}
+
+func TestParentLookupErrors(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, true)
+	cause := errors.New("private store details")
+	for _, tc := range []struct {
+		name     string
+		err      error
+		grpcCode codes.Code
+		httpCode int
+	}{
+		{"query failed", util.NewInternalServerError(cause, "query failed"), codes.Internal, http.StatusInternalServerError},
+		{"unavailable", util.NewUnavailableServerError(cause, "unavailable"), codes.Unavailable, http.StatusServiceUnavailable},
+		{"missing", util.NewResourceNotFoundError("parent", DefaultFakeUUID), codes.InvalidArgument, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients := resource.NewFakeClientManagerOrFatalV2()
+			defer clients.Close()
+			clients.SetExperimentStore(parentExperimentStore{clients.ExperimentStore(), tc.err})
+			clients.SetPipelineStore(parentPipelineStore{clients.PipelineStore(), tc.err})
+			manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+
+			t.Run("legacy run", func(t *testing.T) {
+				// A legacy run inherits its namespace from its parent experiment.
+				run, err := clients.RunStore().CreateRun(&model.Run{
+					UUID: DefaultFakeUUID, DisplayName: "legacy", ExperimentId: DefaultFakeUUID,
+				})
+				require.NoError(t, err)
+				_, err = createRunServer(manager).GetRun(t.Context(), &apiv2.GetRunRequest{RunId: run.UUID})
+				st := status.Convert(util.ToGRPCError(err))
+				require.Equal(t, tc.grpcCode, st.Code())
+				require.NotContains(t, st.Proto().String(), cause.Error())
+			})
+
+			t.Run("upload version", func(t *testing.T) {
+				server := NewPipelineUploadServer(manager, &PipelineUploadServerOptions{})
+				body, writer := setupWriter("")
+				setWriterWithBuffer(FormFileKey, "pipeline.yaml", testIRPipeline, writer)
+				resp := uploadPipeline("/apis/v2/pipelines/upload_version?pipelineid="+DefaultFakeUUID,
+					bytes.NewReader(body.Bytes()), writer, server.UploadPipelineVersion)
+				require.Equal(t, tc.httpCode, resp.Code)
+				require.NotContains(t, resp.Body.String(), cause.Error())
+			})
+		})
+	}
+}

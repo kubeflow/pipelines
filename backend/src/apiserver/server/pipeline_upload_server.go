@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/golang/glog"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -263,8 +264,8 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 
 	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
 	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Error reading namespace: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		publicErr := parentLookupError("pipeline", err)
+		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
 		return
 	}
 
