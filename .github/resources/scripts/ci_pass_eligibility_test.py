@@ -98,7 +98,7 @@ let statusId = 1;
 let status = options.initialStatus;
 let description = options.initialDescription;
 let statusTarget = options.initialTargetUrl;
-const core = {info: () => {}, setOutput: (key, value) => {outputs[key] = value;}};
+const core = {info: () => {}, warning: () => {}, setOutput: (key, value) => {outputs[key] = value;}};
 const methods = {files: {}, timeline: {}, pulls: {}, statuses: {}};
 methods.runs = async () => {
   requestCounts.runs++;
@@ -150,6 +150,16 @@ jobs:
       pullReads += 1;
       requestCounts.pr++;
       if (options.statusDuringPRRead && pullReads === 1) status = options.statusDuringPRRead;
+      if (options.rateLimitPRReads >= pullReads) {
+        const error = new Error('API rate limit exceeded');
+        error.status = 403;
+        error.response = {headers: {
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 2),
+        }};
+        throw error;
+      }
+      if (options.nonRatePRReadAfterRateLimit && pullReads === 2) throw Error('Pull read unavailable');
       if (options.pullFailure) throw Error('Pull read unavailable');
       if (options.finalizeReadFailure && pullReads === 2) throw Error('Pull read unavailable');
       if (request.pull_number === 100) return {data: {
@@ -319,7 +329,9 @@ const transport = options.conditionalTransport ? require(process.argv[4]).instal
   for (cycle = 0; cycle < (options.cycles || 1); cycle++) {
   context.runId = 99 + cycle;
   for (const key of Object.keys(outputs)) delete outputs[key];
-  try {await (options.mergedRecovery ? (gate.prepareMergedRecovery || gate.prepare) : gate.prepare)({number: 7, head: options.wrongRecoveryHead ? 'f'.repeat(40) : HEAD, github, context, core, root, recovery: {number: 7, head: eventPR.head.sha}});} catch (e) {error = e.message;}
+  try {await (options.mergedRecovery ? (gate.prepareMergedRecovery || gate.prepare) : gate.prepare)({number: 7, head: options.wrongRecoveryHead ? 'f'.repeat(40) : HEAD, github, context, core, root, sleep: async () => {
+    if (options.mergeDuringRetry) {pr.merged = true; pr.state = 'closed';}
+  }, recovery: {number: 7, head: eventPR.head.sha}});} catch (e) {error = e.message;}
   if (options.beforeFinalDrift === 'head') pr.head.sha = 'new-head';
   if (options.beforeFinalDrift === 'base') pr.base.ref = 'release';
   if (options.beforeFinalDrift === 'base-sha') pr.base.sha = 'new-base';
@@ -341,6 +353,7 @@ const transport = options.conditionalTransport ? require(process.argv[4]).instal
       preparedResult: options.preparedResultOverride ?? (!error ? outputs.prepared_result : ''),
       preparationSucceeded: !error && !options.preparationInterrupted,
       validationReady: outputs.ready === 'true' && !error && !options.preparationInterrupted,
+      resolutionDeferred: outputs.resolution_deferred === 'true',
       });
   } catch (e) {error = e.message;}
   }
@@ -837,6 +850,37 @@ result.then(value => {
         self.assertEqual(result['value'], 'resolved')
         self.assertEqual(result['calls'], 2)
         self.assertEqual(len(result['warnings']), 1)
+
+    def test_exhausted_rate_limit_hands_known_unmerged_pr_to_finalizer(self):
+        result = exercise({'rateLimitPRReads': 3})
+        self.assertIn('rate limit', result['error'].lower())
+        self.assertEqual(result['outputs']['pr_number'], '7')
+        self.assertEqual(result['outputs']['head_sha'], 'head')
+        self.assertEqual(result['status'], 'failure')
+
+    def test_retry_error_after_merge_preserves_published_status(self):
+        result = exercise({
+            'rateLimitPRReads': 1,
+            'nonRatePRReadAfterRateLimit': True,
+            'mergeDuringRetry': True,
+            'initialStatus': 'success',
+        })
+        self.assertIn('Pull read unavailable', result['error'])
+        self.assertEqual(result['outputs']['pr_number'], '7')
+        self.assertEqual(result['status'], 'success')
+        self.assertNotIn(['status', 'failure', 'head'], result['calls'])
+
+    def test_deferred_resolution_does_not_overwrite_status_when_pr_is_unreadable(self):
+        result = exercise({
+            'rateLimitPRReads': 1,
+            'nonRatePRReadAfterRateLimit': True,
+            'mergeDuringRetry': True,
+            'unreadableBeforeFinal': True,
+            'initialStatus': 'success',
+        })
+        self.assertIn('Pull read unavailable', result['error'])
+        self.assertEqual(result['status'], 'success')
+        self.assertNotIn(['status', 'failure', 'head'], result['calls'])
 
     def test_verified_ci_is_independent_of_author_association(self):
         authors = [

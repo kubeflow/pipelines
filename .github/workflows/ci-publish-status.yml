@@ -82,6 +82,7 @@ jobs:
           CI_PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
           CI_HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
           CI_PR_SNAPSHOT: ${{ steps.prepare.outputs.snapshot }}
+          CI_RESOLUTION_DEFERRED: ${{ steps.prepare.outputs.resolution_deferred }}
           CI_PREPARATION_SUCCEEDED: ${{ job.status == 'success' && steps.prepare.outcome == 'success' }}
           CI_VALIDATION_READY: ${{ job.status == 'success' && steps.prepare.outcome == 'success' && steps.prepare.outputs.ready == 'true' }}
           CI_PREPARED_RESULT: ${{ steps.prepare.outcome == 'success' && steps.prepare.outputs.prepared_result || '' }}
@@ -96,6 +97,7 @@ jobs:
                 head: process.env.CI_HEAD_SHA,
                 before: process.env.CI_PR_SNAPSHOT,
                 preparationSucceeded: process.env.CI_PREPARATION_SUCCEEDED === 'true',
+                resolutionDeferred: process.env.CI_RESOLUTION_DEFERRED === 'true',
                 validationReady: process.env.CI_VALIDATION_READY === 'true',
                 preparedResult: process.env.CI_PREPARED_RESULT});
               if (pr && !policyReason(pr, `${context.repo.owner}/${context.repo.repo}`, pr.base?.ref)) {
