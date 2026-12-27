@@ -16,6 +16,7 @@ package validation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
 
 // Default allowed domains for pipeline URLs
@@ -181,13 +183,26 @@ func isDomainAllowed(host string) bool {
 
 const dnsLookupTimeout = 5 * time.Second
 
+func pipelineDNSError(err error) error {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsTimeout {
+			return util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source DNS lookup timed out. Retry later")
+		}
+		if dnsErr.IsTemporary {
+			return util.NewUnavailableError("Pipeline source DNS lookup is temporarily unavailable. Retry later")
+		}
+	}
+	return util.NewInvalidInputError("Cannot resolve the pipeline source. Check the URL hostname")
+}
+
 func validateResolvedIPs(host string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
 	defer cancel()
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return util.NewInvalidInputError("DNS resolution failed for %q: %v", host, err)
+		return pipelineDNSError(err)
 	}
 
 	for _, addr := range addrs {
@@ -259,7 +274,7 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("DNS resolution failed for %q: %v", host, err)
+		return nil, pipelineDNSError(err)
 	}
 
 	for _, a := range addrs {

@@ -21,17 +21,27 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"net"
 	"strings"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
+
+func pipelineIOError(err error) error {
+	var networkErr net.Error
+	if errors.As(err, &networkErr) && networkErr.Timeout() {
+		return util.NewPublicStatusError(codes.DeadlineExceeded, "Reading the pipeline file timed out. Retry later")
+	}
+	return util.NewPublicStatusError(codes.Internal, "Failed to read the pipeline file. Retry later")
+}
 
 func loadFile(fileReader io.Reader, MaxFileLength int) ([]byte, error) {
 	limitedReader := io.LimitReader(fileReader, util.SaturatingAdd(int64(MaxFileLength), 1))
 	pipelineFile, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return nil, util.NewInvalidInputErrorWithDetails(err, "Error read pipeline file")
+		return nil, pipelineIOError(err)
 	}
 	if len(pipelineFile) > MaxFileLength {
 		return nil, common.NewSizeLimitError("pipeline_upload", int64(MaxFileLength), common.MaxPipelineUploadBytesEnv)

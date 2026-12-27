@@ -1,0 +1,164 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type pipelineDownloadResponse struct {
+	io.Reader
+	code   int
+	closed bool
+}
+
+func (r *pipelineDownloadResponse) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: r.code, Status: http.StatusText(r.code), Body: r}, nil
+}
+
+func (r *pipelineDownloadResponse) Close() error {
+	r.closed = true
+	return nil
+}
+
+func TestPipelineDownloadErrors(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	for _, tc := range []struct {
+		name    string
+		code    int
+		readErr error
+		want    codes.Code
+	}{
+		{"source forbidden", 403, nil, codes.InvalidArgument},
+		{"source missing", 404, nil, codes.InvalidArgument},
+		{"source error", 500, nil, codes.Internal},
+		{"source unavailable", 503, nil, codes.Unavailable},
+		{"source timed out", 504, nil, codes.DeadlineExceeded},
+		{"interrupted body", 200, io.ErrUnexpectedEOF, codes.Internal},
+		{"body timed out", 200, context.DeadlineExceeded, codes.DeadlineExceeded},
+		{"invalid package", 200, nil, codes.InvalidArgument},
+	} {
+		for _, route := range []string{"pipeline and version", "version"} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
+				upstream := &pipelineDownloadResponse{code: tc.code, Reader: strings.NewReader("invalid archive")}
+				if tc.readErr != nil {
+					upstream.Reader = iotest.ErrReader(tc.readErr)
+				}
+				server := createPipelineServer(manager, &http.Client{Transport: upstream})
+				version := &apiv2.PipelineVersion{
+					PipelineId: DefaultFakeUUID, Name: "v1",
+					PackageUrl: &apiv2.Url{PipelineUrl: "https://source.example.test/spec.zip?test=source-marker"},
+				}
+				var err error
+				if route == "version" {
+					_, err = server.CreatePipelineVersion(t.Context(), &apiv2.CreatePipelineVersionRequest{
+						PipelineId: version.PipelineId, PipelineVersion: version,
+					})
+				} else {
+					_, err = server.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
+						Pipeline: &apiv2.Pipeline{Name: "pipeline"}, PipelineVersion: version,
+					})
+				}
+				require.Error(t, err)
+				st := status.Convert(util.ToGRPCError(err))
+				require.Equal(t, tc.want, st.Code())
+				require.True(t, upstream.closed)
+				require.NotContains(t, st.Proto().String(), "source-marker")
+			})
+		}
+	}
+}
+
+func TestPipelineDownloadDNSTimeout(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
+	viper.Set(common.PipelineURLValidationEnabled, true)
+	previous := net.DefaultResolver
+	defer func() { net.DefaultResolver = previous }()
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	pipeline := createPipelineServer(manager, &http.Client{Transport: errorRoundTripper{err: errors.New("unexpected download")}})
+	_, err := pipeline.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
+		Pipeline: &apiv2.Pipeline{Name: "pipeline"},
+		PipelineVersion: &apiv2.PipelineVersion{
+			Name: "v1", PackageUrl: &apiv2.Url{PipelineUrl: "https://storage.googleapis.com/spec.yaml"},
+		},
+	})
+	require.Equal(t, codes.DeadlineExceeded, status.Code(util.ToGRPCError(err)))
+}
+
+func TestPipelineUploadLocalReadFailure(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	clients, server := setupClientManagerAndServer()
+	defer clients.Close()
+	parent, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "parent"})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/apis/v2/pipelines/upload", server.UploadPipeline},
+		{"/apis/v2/pipelines/upload_version?pipelineid=" + parent.UUID, server.UploadPipelineVersion},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			body, writer := setupWriter("")
+			setWriterWithBuffer(FormFileKey, "valid.yaml", testIRPipeline, writer)
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(body.Bytes()))
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			// Force this small, valid form to disk, then simulate loss of its temporary file.
+			require.NoError(t, req.ParseMultipartForm(1))
+			require.NoError(t, req.MultipartForm.RemoveAll())
+			_, _, err := req.FormFile(FormFileKey)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			response := httptest.NewRecorder()
+			tc.handler(response, req)
+			require.Equal(t, http.StatusInternalServerError, response.Code)
+			require.NotContains(t, response.Body.String(), os.TempDir())
+		})
+	}
+}

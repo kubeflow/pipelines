@@ -23,7 +23,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/golang/glog"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -188,26 +188,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 		return nil, nil, util.NewInvalidInputError("invalid pipeline spec URL: %v", pipelineURLStr)
 	}
 
-	if err := validation.ValidatePipelineURL(pipelineURL.String()); err != nil {
-		glog.Warningf("Pipeline URL validation failed: %v", err)
-		return nil, nil, util.NewInvalidInputError("Pipeline URL validation failed")
-	}
-
-	resp, err := s.httpClient.Get(pipelineURL.String())
-	if err != nil {
-		// Unwrap redirect validation errors so they return 4xx, not 500
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			if userErr, ok := urlErr.Err.(*util.UserError); ok {
-				return nil, nil, userErr
-			}
-		}
-		return nil, nil, util.NewInternalServerError(err, "error downloading the pipeline spec from %v", pipelineURL.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, nil, util.NewInvalidInputError("error fetching pipeline spec from %v - request returned %v", pipelineURL.String(), resp.Status)
-	}
-	defer resp.Body.Close()
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
+	pipelineFile, err := s.downloadPipelineFile(pipelineURL, pipelineFileName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,6 +201,43 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 	// Create both pipeline and pipeline version is a single transaction
 	return s.resourceManager.CreatePipelineAndPipelineVersion(pipeline, pipelineVersion)
+}
+
+// Both create routes fetch a user-supplied package. A failure to retrieve
+// the bytes is distinct from a complete but invalid package.
+func (s *BasePipelineServer) downloadPipelineFile(source *url.URL, filename string) ([]byte, error) {
+	if err := validation.ValidatePipelineURL(source.String()); err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	resp, err := s.httpClient.Get(source.String())
+	if err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return ReadPipelineFileWithConfiguredLimits(filename, resp.Body)
+	case resp.StatusCode == http.StatusServiceUnavailable:
+		return nil, util.NewUnavailableError("Pipeline source is unavailable. Retry later")
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return nil, util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source timed out. Retry later")
+	case resp.StatusCode >= 500:
+		return nil, util.NewPublicStatusError(codes.Internal, "Pipeline source returned a server error. Retry later")
+	default:
+		return nil, util.NewInvalidInputError("Pipeline download returned HTTP %d. Check the source URL and access permissions", resp.StatusCode)
+	}
+}
+
+func pipelineDownloadError(err error) error {
+	// net/http wraps redirect checks in a URL error that can contain the full URL.
+	var validationErr *util.UserError
+	if errors.As(err, &validationErr) {
+		if validationErr.ExternalStatusCode() == codes.InvalidArgument {
+			return util.NewInvalidInputError("Pipeline URL validation failed. Check the source URL")
+		}
+		return validationErr
+	}
+	return pipelineIOError(err)
 }
 
 // Creates a pipeline, but does not create a pipeline version.
@@ -608,26 +626,8 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 		return nil, util.NewInvalidInputError("Failed to create a pipeline version due to invalid pipeline spec URI. PipelineSpecURI: %v. Please specify a valid URL", pv.PipelineSpecURI)
 	}
 
-	if err := validation.ValidatePipelineURL(pipelineUrl.String()); err != nil {
-		glog.Warningf("Pipeline URL validation failed: %v", err)
-		return nil, util.NewInvalidInputError("Pipeline URL validation failed")
-	}
-	resp, err := s.httpClient.Get(pipelineUrl.String())
-	if err != nil {
-		// Unwrap redirect validation errors so they return 4xx, not 500
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			if userErr, ok := urlErr.Err.(*util.UserError); ok {
-				return nil, userErr
-			}
-		}
-		return nil, util.NewInternalServerError(err, "Failed to create a pipeline version due error downloading the pipeline spec from %v", pipelineUrl.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, util.NewInvalidInputError("Failed to fetch pipeline spec with url: %v. Request returned %v", pipelineUrl.String(), resp.Status)
-	}
-	defer resp.Body.Close()
 	pipelineFileName := path.Base(pipelineUrl.String())
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
+	pipelineFile, err := s.downloadPipelineFile(pipelineUrl, pipelineFileName)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a pipeline version due error reading the pipeline spec")
 	}
