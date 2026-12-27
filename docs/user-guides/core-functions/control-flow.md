@@ -125,19 +125,21 @@ KFP evaluates conditions, and the selectors that read fields of loop items, as [
 
 - **10,000 characters.**
 - **An evaluation cost of 1,000,000.** CEL cost counts operations such as comparisons, field accesses and loop steps. It is not a measure of CPU time or memory.
-- **10,000,000 bytes (about 9.5 MiB) of input to each `parseJson` call.** Selectors the SDK generates read JSON outputs with `parseJson`, so this also limits the size of a JSON parameter that a downstream task selects from. Larger inputs are rejected before parsing.
+- **10,000,000 bytes (about 9.5 MiB) of input to each `parseJson` call.** Selectors the SDK generates read JSON outputs with `parseJson`, so this also limits the size of a JSON parameter that a downstream task selects from. A larger input makes that `parseJson` call fail before parsing.
 
 Expressions the SDK generates from `dsl.If`, `dsl.Elif`, `dsl.Else` and `dsl.ParallelFor` are usually far below these limits, typically under 200 characters with a cost under 20. Each `dsl.Elif` and `dsl.Else` condition repeats the negated conditions of all earlier branches, so it grows by about 80 characters per branch (more with long task names); a chain needs more than 100 branches to reach the length limit. CEL written by hand, for example in a pipeline spec edited directly or produced by another tool, is more likely to reach the cost limit: a single pass over a 10,000-item list fits within the budget, but nested loops over 1,000-item lists do not.
 
-When an expression exceeds a limit, the task fails rather than being skipped, and the error names the expression. For example:
+When an expression exceeds the length or cost limit, the task fails rather than being skipped, and the error names the expression. For example:
 
 ```text
 trigger condition "...": exceeded the evaluation cost limit of 1000000; simplify the expression or reduce the size of its input: operation cancelled: actual cost limit exceeded
 ```
 
+An oversized `parseJson` input is an ordinary evaluation error: the task fails unless the expression itself absorbs the error, for example with `|| true`.
+
 To stay within the limits, avoid nested loops over large lists in an expression, and do heavy processing in a component instead.
 
-The limits are not configurable. They bound repeated work, not every resource. CEL charges an operation after it runs, so a single expensive operation is not stopped: `parseJson` on an input just under its limit can still take seconds and several hundred MiB of memory, and comparing deeply nested lists with `==` can take far longer than its cost suggests.
+The limits are not configurable. They bound repeated work, not every resource. CEL charges an operation after it runs, so a single expensive operation is not stopped: `parseJson` on an input just under its limit can still take seconds and several hundred MiB of memory, and comparing deeply nested lists with `==` can take far longer than its cost suggests. Cost also does not account for the size of a string used as a map index, or of strings held inside lists and maps that are compared with `==`.
 
 ## Loops
 

@@ -337,6 +337,18 @@ func TestConversionsAndSizeAreChargedBySize(t *testing.T) {
 		_, err := expr.Condition(input, loop+".all(x, !(inputs.parameter_values['big'] in {'a': 1}))")
 		require.ErrorContains(t, err, costLimitMessage)
 	})
+	t.Run("in on a list holding a large string in a loop", func(t *testing.T) {
+		// Same length and a long shared prefix, so every check scans both strings.
+		input := conditionInput(map[string]string{"l": jsonIntList(t, 1000), "big": big, "other": big[1:] + "b"})
+		_, err := expr.Condition(input, loop+".all(x, !(inputs.parameter_values['big'] in [inputs.parameter_values['other']]))")
+		require.ErrorContains(t, err, costLimitMessage)
+	})
+	t.Run("in on a list of short strings in a loop is allowed", func(t *testing.T) {
+		input := conditionInput(map[string]string{"l": jsonIntList(t, 1000), "region": "us-central1"})
+		got, err := expr.Condition(input, loop+".all(x, inputs.parameter_values['region'] in ['us-central1', 'us-east1', 'europe-west1'])")
+		require.NoError(t, err)
+		require.True(t, got)
+	})
 	t.Run("comparing a large string with another type keeps its result", func(t *testing.T) {
 		got, err := expr.Condition(input, "inputs.parameter_values['big'] != 1 && !(inputs.parameter_values['big'] == b'x')")
 		require.NoError(t, err)

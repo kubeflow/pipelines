@@ -51,7 +51,7 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 		}
 	case operators.In:
 		if len(args) == 2 && args[1].Type() == types.ListType {
-			return costOf(1 + size(args[1]))
+			return costOf(1 + size(args[1]) + comparedBytes(args[0], args[1])/stringCostDivisor)
 		}
 		// A map lookup hashes the key.
 		if len(args) == 2 && args[1].Type() == types.MapType && isText(args[0]) {
@@ -100,6 +100,38 @@ func size(v ref.Val) uint64 {
 		}
 	}
 	return 1
+}
+
+// comparedBytes is how much string data an in check on a list can scan: for
+// each element of the same type and length as v, the leading bytes they share.
+// Go compares lengths first, so elements of other lengths are not scanned.
+func comparedBytes(v, list ref.Val) uint64 {
+	l, ok := list.(traits.Lister)
+	if !ok || !isText(v) {
+		return 0
+	}
+	var total uint64
+	for it := l.Iterator(); it.HasNext() == types.True; {
+		switch e := it.Next().(type) {
+		case types.String:
+			if s, ok := v.(types.String); ok && len(s) == len(e) {
+				total += sharedPrefix(s, e)
+			}
+		case types.Bytes:
+			if b, ok := v.(types.Bytes); ok && len(b) == len(e) {
+				total += sharedPrefix(b, e)
+			}
+		}
+	}
+	return total
+}
+
+func sharedPrefix[T ~string | ~[]byte](a, b T) uint64 {
+	n := 0
+	for n < len(a) && a[n] == b[n] {
+		n++
+	}
+	return uint64(n)
 }
 
 func isText(v ref.Val) bool {
