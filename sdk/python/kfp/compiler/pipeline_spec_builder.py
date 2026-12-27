@@ -1790,11 +1790,28 @@ def modify_pipeline_spec_with_override(
     # that match the pipeline inputs definition.
     for input_name, input_value in (pipeline_parameters or {}).items():
         if input_name in pipeline_spec.root.input_definitions.parameters:
-            # Validate the override value against any Literal constraint that
-            # was compiled into the spec before writing it as the default.
             param_spec = pipeline_spec.root.input_definitions.parameters[
                 input_name
             ]
+            container_type = {
+                type_utils.LIST: list,
+                type_utils.STRUCT: dict,
+            }.get(param_spec.parameter_type)
+            if (
+                container_type is not None
+                and input_value is not None
+                and not isinstance(input_value, container_type)
+            ):
+                expected = 'List' if container_type is list else 'Dict'
+                type_utils.verify_type_compatibility(
+                    given_value=input_value,
+                    expected_spec=structures.InputSpec(type=expected),
+                    error_message_prefix=f'Pipeline parameter {input_name!r}: ',
+                    raise_on_error=kfp.TYPE_CHECK,
+                )
+
+            # Validate the override value against any Literal constraint that
+            # was compiled into the spec before writing it as the default.
             if param_spec.literals and input_value is not None:
                 allowed: List[Union[str, int, float]] = []
                 for lit_val in param_spec.literals:

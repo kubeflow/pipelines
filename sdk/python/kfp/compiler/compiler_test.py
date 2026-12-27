@@ -10612,6 +10612,81 @@ class TestConditionNonFiniteFloat(parameterized.TestCase):
             compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
 
 
+class TestContainerParameterOverrides(parameterized.TestCase):
+    """Check compiler overrides against the declared container type."""
+
+    def setUp(self):
+        super().setUp()
+
+        @dsl.component(base_image='python:3.11')
+        def consume(items: list, config: dict):
+            print(items, config)
+
+        @dsl.pipeline
+        def process(items: list, config: dict):
+            consume(items=items, config=config)
+
+        self.pipeline = process
+
+    @parameterized.parameters(
+        ('items', {'color': 'red'}, 'STRUCT', 'LIST'),
+        ('config', ['red'], 'LIST', 'STRUCT'),
+        ('items', {}, 'STRUCT', 'LIST'),
+        ('config', [], 'LIST', 'STRUCT'),
+    )
+    def test_rejects_mismatched_override(self, name, value, actual, expected):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertRaisesRegex(
+                type_utils.InconsistentTypeException,
+                f'{name}.*{actual}.*{expected}',
+            ):
+                compiler.Compiler().compile(
+                    self.pipeline, path, pipeline_parameters={name: value}
+                )
+            self.assertFalse(os.path.exists(path))
+
+    @parameterized.parameters(
+        ('items', {'color': 'red'}, 'LIST'),
+        ('config', ['red'], 'STRUCT'),
+    )
+    def test_warns_and_compiles_without_type_check(self, name, value, expected):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertWarnsRegex(
+                type_utils.InconsistentTypeWarning, f'{name}.*{expected}'
+            ):
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    path,
+                    pipeline_parameters={name: value},
+                    type_check=False,
+                )
+            loaded = components.load_component_from_file(path)
+            self.assertEqual(loaded.component_spec.inputs[name].default, value)
+
+    @parameterized.parameters(
+        ([], {}),
+        ([{}], {'items': []}),
+        ([{'colors': ['red']}, {}], {'groups': [{'items': []}]}),
+    )
+    def test_valid_overrides_round_trip(self, items, config):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            compiler.Compiler().compile(
+                self.pipeline,
+                path,
+                pipeline_parameters={'items': items, 'config': config},
+            )
+            loaded = components.load_component_from_file(path)
+            self.assertEqual(
+                loaded.component_spec.inputs['items'].default, items
+            )
+            self.assertEqual(
+                loaded.component_spec.inputs['config'].default, config
+            )
+
+
 class TestLiteralCompilerOverrideValidation(unittest.TestCase):
     """Regression tests for P5: compiler parameter overrides validation against Literal constraints."""
 
