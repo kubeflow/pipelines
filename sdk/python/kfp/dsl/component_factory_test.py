@@ -35,6 +35,37 @@ def strip_kfp_version(command: List[str]) -> List[str]:
 
 
 class TestGetPackagesToInstallCommand(unittest.TestCase):
+    def test_venv_activated_before_user_packages(self) -> None:
+        for install_kfp in (True, False):
+            with self.subTest(install_kfp_package=install_kfp):
+                command = component_factory._get_packages_to_install_command(
+                    packages_to_install=['numpy'],
+                    install_kfp_package=install_kfp,
+                    use_venv=True,
+                )
+                script = command[2]
+                create = 'python3 -m venv "$tmp/venv" --system-site-packages'
+                activate = '. "$tmp/venv/bin/activate"'
+                self.assertEqual(script.count(create), 1)
+                self.assertEqual(script.count(activate), 1)
+                self.assertLess(script.index(create), script.index(activate))
+                self.assertLess(
+                    script.index(activate), script.index('pip install')
+                )
+                self.assertIn("'numpy'", script)
+                if install_kfp:
+                    self.assertLess(
+                        script.index("'numpy'"), script.index("'kfp==")
+                    )
+                else:
+                    self.assertNotIn("'kfp==", script)
+
+    def test_venv_skipped_when_nothing_to_install(self) -> None:
+        command = component_factory._get_packages_to_install_command(
+            install_kfp_package=False, use_venv=True
+        )
+        self.assertEqual(command, [])
+
     def test_with_no_user_packages_to_install(self):
         packages_to_install = []
 

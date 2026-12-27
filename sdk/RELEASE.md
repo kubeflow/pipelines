@@ -130,6 +130,11 @@
 
 ## Bug fixes and other changes
 
+* With `@dsl.component(use_venv=True)`, user packages now install inside
+  the component's virtual environment, including when
+  `install_kfp_package=False`. Recompile existing pipelines to update the
+  generated install command.
+
 * With local caching enabled, a malformed cache entry now causes the task to
   run again and replace the entry on success. Previously, reading the entry
   could stop the pipeline or return incomplete artifact outputs.
