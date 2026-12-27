@@ -569,6 +569,132 @@ func TestParameterInputIterator(t *testing.T) {
 	require.Equal(t, "file-2", collectOutputsByIteration[2])
 }
 
+func TestParameterInputIterator_NonArrayJSONStringFails(t *testing.T) {
+	tests := []struct {
+		name           string
+		input          string
+		wantErr        bool
+		wantErrContain string
+		wantCount      int
+	}{
+		{
+			name:      "empty JSON array produces zero iterations",
+			input:     `[]`,
+			wantCount: 0,
+		},
+		{
+			name:           "JSON null fails task",
+			input:          `null`,
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "JSON number fails task",
+			input:          `42`,
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "JSON object fails task",
+			input:          `{"a":1}`,
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "JSON boolean fails task",
+			input:          `true`,
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "JSON string fails task",
+			input:          `"hello"`,
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:    "malformed JSON fails task",
+			input:   `not-json`,
+			wantErr: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tc := NewTestContextWithRootExecuted(
+				t,
+				&pipelinespec.PipelineJob_RuntimeConfig{},
+				"test_data/loop_collected_InputParameter_Iterator.yaml",
+			)
+			_, secondaryPipelineTask := tc.RunDagDriver("secondary-pipeline", tc.RootTask)
+			_, splitIDsTask := tc.RunContainerDriver("split-ids", secondaryPipelineTask, nil, false)
+			// Persist a string value directly as split-ids' Output parameter, matching
+			// a producer that emits a JSON string rather than a native protobuf list.
+			splitIDsTask.State = apiv2.PipelineTask_SUCCEEDED
+			splitIDsTask.Outputs = &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{
+						ParameterKey: "Output",
+						Type:         apiv2.IOType_OUTPUT,
+						Value:        structpb.NewStringValue(test.input),
+						Producer: &apiv2.IOProducer{
+							TaskName: splitIDsTask.GetName(),
+						},
+					},
+				},
+			}
+			_, err := tc.ClientManager.KFPAPIClient().UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
+				RunId:  splitIDsTask.GetRunId(),
+				TaskId: splitIDsTask.GetTaskId(),
+				Task:   splitIDsTask,
+			})
+			require.NoError(t, err)
+			tc.RefreshRun()
+			_, ok := tc.Pop()
+			require.True(t, ok)
+
+			require.NoError(t, tc.Push("for-loop-1"))
+			opts := tc.setupDagOptions(secondaryPipelineTask, tc.GetLast().GetTaskSpec(), nil)
+			// Configure the iterator input parameter as STRING so resolveParameters
+			// passes the raw JSON string through to driver.DAG's getItems check.
+			opts.Component.GetInputDefinitions().GetParameters()["pipelinechannel--split-ids-Output"].ParameterType = pipelinespec.ParameterType_STRING
+			execution, err := DAG(context.Background(), opts, tc.ClientManager)
+			if test.wantErr {
+				require.Error(t, err)
+				if test.wantErrContain != "" {
+					assert.ErrorContains(t, err, test.wantErrContain)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, execution)
+			require.NotNil(t, execution.IterationCount)
+			assert.Equal(t, test.wantCount, *execution.IterationCount)
+		})
+	}
+
+	t.Run("raw double-encoded JSON string fails task", func(t *testing.T) {
+		tc := NewTestContextWithRootExecuted(
+			t,
+			&pipelinespec.PipelineJob_RuntimeConfig{},
+			"test_data/loop_collected_InputParameter_Iterator.yaml",
+		)
+		_, secondaryPipelineTask := tc.RunDagDriver("secondary-pipeline", tc.RootTask)
+		require.NoError(t, tc.Push("for-loop-1"))
+		opts := tc.setupDagOptions(secondaryPipelineTask, tc.GetLast().GetTaskSpec(), nil)
+		opts.Task.Inputs = nil
+		delete(opts.Component.GetInputDefinitions().GetParameters(), "pipelinechannel--split-ids-Output")
+		opts.Task.GetParameterIterator().Items = &pipelinespec.ParameterIteratorSpec_ItemsSpec{
+			Kind: &pipelinespec.ParameterIteratorSpec_ItemsSpec_Raw{
+				Raw: `"null"`,
+			},
+		}
+		_, err := DAG(context.Background(), opts, tc.ClientManager)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "cannot be iterated")
+	})
+}
+
 func TestNestedDag(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/nested_naming_conflicts.yaml")
 	parentTask := tc.RootTask
