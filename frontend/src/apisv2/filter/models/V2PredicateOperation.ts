@@ -24,7 +24,8 @@
  *  - LESS_THAN: Less than operation.
  *  - LESS_THAN_EQUALS: Less than or equals operation
  *  - IN: Checks if the value is a member of a given array, which should be one of
- * |int_values|, |long_values| or |string_values|.
+ * |int_values|, |long_values| or |string_values|. All lists in a filter
+ * can have at most 1000 values in total.
  *  - IS_SUBSTRING: Checks if the value contains |string_value| as a substring match. Only
  * applies to |string_value|.
  * @export

@@ -62,12 +62,17 @@ import {
  *     }
  *   }
  * }
+ *
+ * Limits: a filter can have at most 100 predicates, counting tag predicates,
+ * and at most 1000 list values in total across all predicates. Requests and
+ * page tokens over either limit fail with InvalidArgument.
  * @export
  * @interface V2Filter
  */
 export interface V2Filter {
   /**
-   * All predicates are AND-ed when this filter is applied.
+   * All predicates are AND-ed when this filter is applied. At most 100
+   * predicates are allowed.
    * @type {Array<V2Predicate>}
    * @memberof V2Filter
    */

@@ -16,6 +16,7 @@ package filter
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -27,8 +28,11 @@ import (
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	v2beta1crd "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -1372,6 +1376,112 @@ func TestSetCaseInsensitiveFields_ClearsStaleMetadata(t *testing.T) {
 			assert.Equal(t, `SELECT UUID WHERE ("UUID" = ?)`, sql)
 			assert.Equal(t, []interface{}{"ExactID"}, args)
 			assert.Empty(t, f.caseInsensitiveKeys)
+		})
+	}
+}
+
+func substringPredicates(n int) []*apiv2.Predicate {
+	preds := make([]*apiv2.Predicate, n)
+	for i := range preds {
+		preds[i] = &apiv2.Predicate{
+			Key:       "name",
+			Operation: apiv2.Predicate_IS_SUBSTRING,
+			Value:     &apiv2.Predicate_StringValue{StringValue: fmt.Sprintf("v%d", i)},
+		}
+	}
+	return preds
+}
+
+func inPredicate(n int) *apiv2.Predicate {
+	vals := make([]string, n)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("v%d", i)
+	}
+	return &apiv2.Predicate{
+		Key:       "name",
+		Operation: apiv2.Predicate_IN,
+		Value:     &apiv2.Predicate_StringValues_{StringValues: &apiv2.Predicate_StringValues{Values: vals}},
+	}
+}
+
+func assertInvalidInput(t *testing.T, err error, wantSubstr string) {
+	t.Helper()
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "want InvalidArgument, got %v", err)
+	assert.Contains(t, err.Error(), wantSubstr)
+}
+
+func TestNew_PredicateCountLimit(t *testing.T) {
+	_, err := New(&apiv2.Filter{Predicates: substringPredicates(MaxPredicates)})
+	assert.NoError(t, err, "a filter at the predicate limit must be accepted")
+
+	_, err = New(&apiv2.Filter{Predicates: substringPredicates(MaxPredicates + 1)})
+	assertInvalidInput(t, err, "predicates")
+
+	_, err = NewWithKeyMap(&apiv2.Filter{Predicates: substringPredicates(MaxPredicates + 1)},
+		map[string]string{"name": "Name"}, "pipelines")
+	assertInvalidInput(t, err, "predicates")
+}
+
+func TestNew_InListLengthLimit(t *testing.T) {
+	_, err := New(&apiv2.Filter{Predicates: []*apiv2.Predicate{inPredicate(MaxInValues)}})
+	assert.NoError(t, err, "an IN list at the limit must be accepted")
+
+	_, err = New(&apiv2.Filter{Predicates: []*apiv2.Predicate{inPredicate(MaxInValues + 1)}})
+	assertInvalidInput(t, err, "values")
+}
+
+// MaxInValues caps the total across all lists, not each list.
+func TestNew_TotalInValuesLimit(t *testing.T) {
+	half := MaxInValues / 2
+	_, err := New(&apiv2.Filter{Predicates: []*apiv2.Predicate{inPredicate(half), inPredicate(MaxInValues - half)}})
+	assert.NoError(t, err, "IN lists totalling exactly the limit must be accepted")
+
+	_, err = New(&apiv2.Filter{Predicates: []*apiv2.Predicate{inPredicate(half + 1), inPredicate(MaxInValues - half)}})
+	assertInvalidInput(t, err, "values")
+}
+
+// Page tokens carry a JSON Filter that skips New(), so limits must hold after unmarshaling.
+func TestCheckLimits_UnmarshaledFilter(t *testing.T) {
+	vals := make([]string, MaxPredicates+1)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("v%d", i)
+	}
+	b, err := json.Marshal(map[string]interface{}{
+		"SUBSTRING": map[string]interface{}{"pipelines.Name": vals},
+	})
+	require.NoError(t, err)
+
+	f := &Filter{}
+	require.NoError(t, json.Unmarshal(b, f))
+	assertInvalidInput(t, f.CheckLimits(), "predicates")
+
+	// Non-string lists decode to []interface{} and must still be counted.
+	ints := make([]int, MaxInValues+1)
+	b, err = json.Marshal(map[string]interface{}{
+		"IN": map[string]interface{}{"pipelines.Count": []interface{}{ints}},
+	})
+	require.NoError(t, err)
+	f = &Filter{}
+	require.NoError(t, json.Unmarshal(b, f))
+	assertInvalidInput(t, f.CheckLimits(), "values")
+}
+
+// A list under EQ or NEQ becomes IN or NOT IN, so it must count toward MaxInValues.
+func TestCheckLimits_ListUnderEQ(t *testing.T) {
+	vals := make([]string, MaxInValues+1)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("v%d", i)
+	}
+	for _, op := range []string{"EQ", "NEQ"} {
+		t.Run(op, func(t *testing.T) {
+			b, err := json.Marshal(map[string]interface{}{
+				op: map[string]interface{}{"pipelines.Name": []interface{}{vals}},
+			})
+			require.NoError(t, err)
+			f := &Filter{}
+			require.NoError(t, json.Unmarshal(b, f))
+			assertInvalidInput(t, f.CheckLimits(), "values")
 		})
 	}
 }

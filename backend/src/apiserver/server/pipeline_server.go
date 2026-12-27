@@ -30,6 +30,7 @@ import (
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -354,7 +355,7 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 	// the standard filter/list options which map keys to DB columns.
 	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to list pipelines due to invalid tag filter in filter spec")
+		return nil, util.Wrapf(err, "Failed to list pipelines due to invalid filter")
 	}
 
 	// Validate list options with the cleaned filter (tag predicates removed)
@@ -395,6 +396,12 @@ func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cle
 	// there is nothing to reconcile against. Resending the filter was the only
 	// way to paginate a tag-filtered query then, so honor what was requested.
 	if pageToken == "" || !opts.TagFiltersRecorded {
+		// opts.Filter can come from a page token that was never compared with
+		// the current request, so check that its predicates plus the requested
+		// tags stay within filter.MaxPredicates.
+		if opts.Filter.PredicateCount()+len(requested) > filter.MaxPredicates {
+			return nil, filter.NewPredicateLimitError()
+		}
 		opts.TagFilters = requested
 		return requested, nil
 	}
@@ -440,6 +447,10 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 	f := &apiv2.Filter{}
 	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
 		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+	}
+	// Check the predicate limit before removing tag predicates below, since they never reach filter.New.
+	if len(f.GetPredicates()) > filter.MaxPredicates {
+		return "", nil, filter.NewPredicateLimitError()
 	}
 
 	var remainingPredicates []*apiv2.Predicate
@@ -759,7 +770,7 @@ func (s *PipelineServer) ListPipelineVersions(ctx context.Context, request *apiv
 	// the standard filter/list options which map keys to DB columns.
 	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(filterSpec)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to list pipeline versions due to invalid tag filter in filter spec")
+		return nil, util.Wrapf(err, "Failed to list pipeline versions due to invalid filter")
 	}
 
 	// Validate query parameters with the cleaned filter (tag predicates removed)
