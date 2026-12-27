@@ -49,7 +49,14 @@ func TestStringComparisonsArePricedByEstimator(t *testing.T) {
 		require.Equal(t, uint64(1), *cost, "%s (%q) is charged by the shorter operand", c.function, c.overloadID)
 	}
 
+	for _, other := range []ref.Val{types.Int(1), types.Bytes("x")} {
+		for _, args := range [][]ref.Val{{big, other}, {other, big}} {
+			cost := sizeCostEstimator{}.CallCost(operators.NotEquals, overloads.NotEquals, args, nil)
+			require.NotNil(t, cost, "string compared with %s", other.Type())
+			require.Equal(t, uint64(1), *cost)
+		}
+	}
+
 	// Other operands keep CEL's default costs.
 	require.Nil(t, sizeCostEstimator{}.CallCost(operators.Equals, overloads.Equals, []ref.Val{types.Int(1), types.Int(1)}, nil))
-	require.Nil(t, sizeCostEstimator{}.CallCost(operators.Equals, overloads.Equals, []ref.Val{big, types.Int(1)}, nil))
 }

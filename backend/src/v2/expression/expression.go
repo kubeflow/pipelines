@@ -109,12 +109,19 @@ func programOptions() []cel.ProgramOption {
 	}
 }
 
+// maxParseJSONInputBytes is the largest input parseJson accepts. One call at
+// this size would use the whole budget, so larger inputs are rejected before
+// parsing. Parsing can allocate more than 50 times the input size for a list
+// of short items, so this limit alone does not bound memory.
+const maxParseJSONInputBytes = MaxEvaluationCost * stringCostDivisor
+
 // parseJSONCost charges parseJson by input size. CEL otherwise counts a
 // custom-function call as 1, so repeated large parses would go unbudgeted.
 func parseJSONCost(args []ref.Val, _ ref.Val) *uint64 {
 	cost := uint64(1)
 	if len(args) == 1 {
-		if str, ok := args[0].Value().(string); ok {
+		// Charge only inputs that are parsed, or the cost limit would hide the size error.
+		if str, ok := args[0].Value().(string); ok && len(str) <= maxParseJSONInputBytes {
 			cost += uint64(len(str)) / stringCostDivisor
 		}
 	}
@@ -133,7 +140,9 @@ func evalError(err error) error {
 
 const maxErrorExpressionLength = 200
 
-func truncate(expr string) string {
+// Truncate shortens an expression to 200 bytes, on a UTF-8 boundary, for use
+// in an error message.
+func Truncate(expr string) string {
 	if len(expr) <= maxErrorExpressionLength {
 		return expr
 	}
@@ -155,7 +164,7 @@ func compileError(expr string, issues *cel.Issues) error {
 	for _, e := range issues.Errors() {
 		msgs = append(msgs, fmt.Sprintf("ERROR: %d:%d: %s", e.Location.Line(), e.Location.Column()+1, e.Message))
 	}
-	return errors.New(truncate(strings.Join(msgs, "\n")))
+	return errors.New(Truncate(strings.Join(msgs, "\n")))
 }
 
 // Select from a protobuf.Value using a CEL expression.
@@ -217,24 +226,24 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (bool, error) {
 	ast, issues := e.conditionEnv.Compile(condition)
 	if issues != nil && issues.Err() != nil {
-		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), compileError(condition, issues))
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), compileError(condition, issues))
 	}
 	program, err := e.conditionEnv.Program(ast, programOptions()...)
 	if err != nil {
-		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), err)
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), err)
 	}
 	fields, err := msgToCELMap(input, false)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), err)
 	}
 	result, _, err := program.Eval(fields)
 	if err != nil {
-		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), evalError(err))
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), evalError(err))
 	}
 	raw := result.Value()
 	res, isBool := raw.(bool)
 	if !isBool {
-		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %T", truncate(condition), raw)
+		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %T", Truncate(condition), raw)
 	}
 	return res, nil
 }
@@ -247,6 +256,9 @@ func celParseJson(arg ref.Val) ref.Val {
 	str, ok := arg.Value().(string)
 	if !ok {
 		return types.NewErr("bug: arg is string type, but cannot convert")
+	}
+	if len(str) > maxParseJSONInputBytes {
+		return types.NewErr("parseJson input is %d bytes, over the limit of %d bytes", len(str), maxParseJSONInputBytes)
 	}
 	var result interface{}
 	err := json.Unmarshal([]byte(str), &result)

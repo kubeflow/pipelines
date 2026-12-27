@@ -22,13 +22,14 @@ import (
 	"github.com/google/cel-go/common/types/traits"
 )
 
-// sizeCostEstimator prices +, in, string comparisons and equality, size() of
-// strings and conversions from strings by operand size.
+// sizeCostEstimator prices +, in on lists and maps, comparisons and equality
+// involving strings, size() of strings and conversions from strings by operand
+// size.
 // CEL picks runtime costs by overload ID, which is empty when operand types are
 // unknown (parameter values, parseJson results, struct fields), so these calls
 // would cost 1 at any size and doubling a value with + would go unbudgeted.
-// CEL never prices double(), int(), uint(), duration() or timestamp() parsing,
-// so those are charged for typed strings too.
+// CEL never prices double(), int(), uint(), duration(), timestamp() or bool()
+// parsing, so those are charged for typed strings too.
 // CEL's defaults already price the other operations, so it returns nil for them.
 type sizeCostEstimator struct{}
 
@@ -52,11 +53,16 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 		if len(args) == 2 && args[1].Type() == types.ListType {
 			return costOf(1 + size(args[1]))
 		}
+		// A map lookup hashes the key.
+		if len(args) == 2 && args[1].Type() == types.MapType && isText(args[0]) {
+			return costOf(1 + size(args[0])/stringCostDivisor)
+		}
 	case operators.Equals, operators.NotEquals,
 		operators.Less, operators.LessEquals, operators.Greater, operators.GreaterEquals:
-		// CEL's own estimate counts the runes of both strings but charges only the
-		// shorter one, so price typed strings here too.
-		if len(args) == 2 && sameTextType(args[0], args[1]) {
+		// CEL's own estimate counts the runes of any string operand but charges
+		// only the shorter one, so price these whenever a string or bytes value
+		// is involved, typed or not.
+		if len(args) == 2 && (isText(args[0]) || isText(args[1])) {
 			return costOf(1 + min(size(args[0]), size(args[1]))/stringCostDivisor)
 		}
 	case overloads.TypeConvertBytes, overloads.TypeConvertString:
@@ -65,7 +71,7 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 			return costOf(1 + size(args[0])/stringCostDivisor)
 		}
 	case overloads.TypeConvertDouble, overloads.TypeConvertInt, overloads.TypeConvertUint,
-		overloads.TypeConvertDuration, overloads.TypeConvertTimestamp:
+		overloads.TypeConvertDuration, overloads.TypeConvertTimestamp, overloads.TypeConvertBool:
 		// Parsing a string scans it. CEL prices none of these, typed or not.
 		if len(args) == 1 && args[0].Type() == types.StringType {
 			return costOf(1 + size(args[0])/stringCostDivisor)
@@ -96,8 +102,8 @@ func size(v ref.Val) uint64 {
 	return 1
 }
 
-func sameTextType(a, b ref.Val) bool {
-	return a.Type() == b.Type() && (a.Type() == types.StringType || a.Type() == types.BytesType)
+func isText(v ref.Val) bool {
+	return v.Type() == types.StringType || v.Type() == types.BytesType
 }
 
 func costOf(c uint64) *uint64 {

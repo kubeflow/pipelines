@@ -163,6 +163,22 @@ func TestParseJsonIsChargedByInputSize(t *testing.T) {
 	require.Contains(t, err.Error(), costLimitMessage)
 }
 
+func TestParseJsonInputSizeLimit(t *testing.T) {
+	expr, err := expression.New()
+	require.NoError(t, err)
+	jsonOfSize := func(n int) *structpb.Value {
+		return structpb.NewStringValue(`{"key": 1, "pad": "` + strings.Repeat("a", n) + `"}`)
+	}
+
+	got, err := expr.Select(jsonOfSize(9<<20), `parseJson(string_value)["key"]`)
+	require.NoError(t, err)
+	require.Equal(t, float64(1), got.GetNumberValue())
+
+	_, err = expr.Select(jsonOfSize(11<<20), `parseJson(string_value)["key"]`)
+	require.ErrorContains(t, err, "over the limit of 10000000 bytes")
+	require.NotContains(t, err.Error(), costLimitMessage)
+}
+
 func TestExpressionLengthLimit(t *testing.T) {
 	expr, err := expression.New()
 	require.NoError(t, err)
@@ -309,6 +325,20 @@ func TestConversionsAndSizeAreChargedBySize(t *testing.T) {
 	t.Run("string() of a small parameter is allowed", func(t *testing.T) {
 		// The SDK may wrap numeric channels in string() in conditions.
 		got, err := expr.Condition(input, "string(inputs.parameter_values['n']) == '7'")
+		require.NoError(t, err)
+		require.True(t, got)
+	})
+	t.Run("bool() of a large string in a loop", func(t *testing.T) {
+		// The conversion fails, and || absorbs the error, so the loop runs on.
+		_, err := expr.Condition(input, loop+".all(x, bool(inputs.parameter_values['big']) || true)")
+		require.ErrorContains(t, err, costLimitMessage)
+	})
+	t.Run("in on a map with a large key in a loop", func(t *testing.T) {
+		_, err := expr.Condition(input, loop+".all(x, !(inputs.parameter_values['big'] in {'a': 1}))")
+		require.ErrorContains(t, err, costLimitMessage)
+	})
+	t.Run("comparing a large string with another type keeps its result", func(t *testing.T) {
+		got, err := expr.Condition(input, "inputs.parameter_values['big'] != 1 && !(inputs.parameter_values['big'] == b'x')")
 		require.NoError(t, err)
 		require.True(t, got)
 	})

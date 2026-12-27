@@ -64,15 +64,28 @@ func selectorOptions(t *testing.T, spec *pipelinespec.TaskInputsSpec_InputParame
 	}
 }
 
-func selectedInput() *pipelinespec.TaskInputsSpec_InputParameterSpec {
+func selectedInput(selector string) *pipelinespec.TaskInputsSpec_InputParameterSpec {
 	return &pipelinespec.TaskInputsSpec_InputParameterSpec{
 		Kind:                        &pipelinespec.TaskInputsSpec_InputParameterSpec_ComponentInputParameter{ComponentInputParameter: "item"},
-		ParameterExpressionSelector: expensiveSelector,
+		ParameterExpressionSelector: selector,
+	}
+}
+
+func listItemInput(selector string) *pipelinespec.TaskInputsSpec_InputParameterSpec {
+	return &pipelinespec.TaskInputsSpec_InputParameterSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
+			ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{
+				Items: []*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{{
+					Kind:                        &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{ComponentInputParameter: "item"},
+					ParameterExpressionSelector: selector,
+				}},
+			},
+		},
 	}
 }
 
 func TestResolveParameters_SelectorOverCostLimitFails(t *testing.T) {
-	opts := selectorOptions(t, selectedInput(), &pipelinespec.ComponentInputsSpec_ParameterSpec{
+	opts := selectorOptions(t, selectedInput(expensiveSelector), &pipelinespec.ComponentInputsSpec_ParameterSpec{
 		ParameterType: pipelinespec.ParameterType_NUMBER_INTEGER,
 	})
 
@@ -84,17 +97,7 @@ func TestResolveParameters_SelectorOverCostLimitFails(t *testing.T) {
 }
 
 func TestResolveParameters_StaticListSelectorOverCostLimitFails(t *testing.T) {
-	spec := &pipelinespec.TaskInputsSpec_InputParameterSpec{
-		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
-			ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{
-				Items: []*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{{
-					Kind:                        &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{ComponentInputParameter: "item"},
-					ParameterExpressionSelector: expensiveSelector,
-				}},
-			},
-		},
-	}
-	opts := selectorOptions(t, spec, &pipelinespec.ComponentInputsSpec_ParameterSpec{
+	opts := selectorOptions(t, listItemInput(expensiveSelector), &pipelinespec.ComponentInputsSpec_ParameterSpec{
 		ParameterType: pipelinespec.ParameterType_LIST,
 	})
 
@@ -107,7 +110,7 @@ func TestResolveParameters_StaticListSelectorOverCostLimitFails(t *testing.T) {
 func TestResolveInputParameter_ConstantChannelSelectorOverCostLimitFails(t *testing.T) {
 	opts := selectorOptions(t, nil, nil)
 	opts.Task.Inputs.Parameters = map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
-		"pipelinechannel--sub": selectedInput(),
+		"pipelinechannel--sub": selectedInput(expensiveSelector),
 	}
 
 	_, _, err := ResolveInputParameter(
@@ -118,4 +121,41 @@ func TestResolveInputParameter_ConstantChannelSelectorOverCostLimitFails(t *test
 	require.Error(t, err)
 	require.ErrorContains(t, err, "pipelinechannel--sub")
 	require.ErrorContains(t, err, costLimitMessage)
+}
+
+func TestSelectorErrorsTruncateLongSelectors(t *testing.T) {
+	long := "string_value == '" + strings.Repeat("x", 300) + "' || undeclared"
+	requireTruncated := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		require.ErrorContains(t, err, "undeclared reference to 'undeclared'")
+		require.NotContains(t, err.Error(), long)
+		require.Contains(t, err.Error(), long[:150])
+		require.Less(t, len(err.Error()), 600)
+	}
+
+	t.Run("input parameter", func(t *testing.T) {
+		_, err := resolveParameters(selectorOptions(t, selectedInput(long), &pipelinespec.ComponentInputsSpec_ParameterSpec{
+			ParameterType: pipelinespec.ParameterType_STRING,
+		}))
+		requireTruncated(t, err)
+	})
+	t.Run("list item", func(t *testing.T) {
+		_, err := resolveParameters(selectorOptions(t, listItemInput(long), &pipelinespec.ComponentInputsSpec_ParameterSpec{
+			ParameterType: pipelinespec.ParameterType_LIST,
+		}))
+		requireTruncated(t, err)
+	})
+	t.Run("channel inside a constant", func(t *testing.T) {
+		opts := selectorOptions(t, nil, nil)
+		opts.Task.Inputs.Parameters = map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+			"pipelinechannel--sub": selectedInput(long),
+		}
+		_, _, err := ResolveInputParameter(
+			opts,
+			common.InputParamConstant("n={{$.inputs.parameters['pipelinechannel--sub']}}"),
+			opts.ParentTask.GetInputs().GetParameters(),
+		)
+		requireTruncated(t, err)
+	})
 }

@@ -153,7 +153,7 @@ func resolveParameterInput(
 			return nil, fmt.Errorf(
 				"resolving parameter %q: evaluation of parameter expression selector %q failed: %w",
 				key,
-				selector,
+				expression.Truncate(selector),
 				err,
 			)
 		}
@@ -264,7 +264,7 @@ func resolveParameterList(
 		if selector := item.GetParameterExpressionSelector(); selector != "" {
 			value, err = expr.Select(value, selector)
 			if err != nil {
-				return nil, fmt.Errorf("resolving parameter %q list item %d: evaluation of parameter expression selector %q failed: %w", inputName, itemIndex, selector, err)
+				return nil, fmt.Errorf("resolving parameter %q list item %d: evaluation of parameter expression selector %q failed: %w", inputName, itemIndex, expression.Truncate(selector), err)
 			}
 		}
 		// A selector can extract a list or struct from a STRING source, so
@@ -503,7 +503,7 @@ func resolveInputParameter(
 				}
 				selected, err := expr.Select(resolved.GetValue(), selector)
 				if err != nil {
-					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: evaluation of parameter expression selector %q failed: %w", paramName, opts.TaskName, selector, err)
+					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: evaluation of parameter expression selector %q failed: %w", paramName, opts.TaskName, expression.Truncate(selector), err)
 				}
 				// Build a new parameter, since resolved belongs to the run.
 				return &apiv2.PipelineTask_InputOutputs_IOParameter{
