@@ -1233,7 +1233,7 @@ func newStandardBackoffPolicy() backoff.BackOff {
 
 // Deletes a run entry with a given id.
 func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
-	run, err := r.GetRun(runId)
+	run, err := r.GetRunWithHydration(runId, false)
 	if err != nil {
 		return util.Wrapf(err, "Failed to delete run %v as it does not exist", runId)
 	}
@@ -1432,7 +1432,7 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 
 // Retries a run given its id.
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
-	run, err := r.GetRun(runId)
+	run, err := r.GetRunWithHydration(runId, false)
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
@@ -1728,12 +1728,24 @@ func isTransientWorkflowReconcileError(err error) bool {
 }
 
 func (r *ResourceManager) resetRetriedTaskState(run *model.Run) error {
-	if run == nil || len(run.Tasks) == 0 {
+	if run == nil {
 		return nil
 	}
 
-	taskIDsToReset := make([]string, 0, len(run.Tasks))
-	for _, task := range run.Tasks {
+	tasks := run.Tasks
+	if len(tasks) == 0 && run.UUID != "" {
+		allTasks, err := fetchAllTasksForRun(r, run.UUID)
+		if err != nil {
+			return err
+		}
+		tasks = allTasks
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+
+	taskIDsToReset := make([]string, 0, len(tasks))
+	for _, task := range tasks {
 		if task == nil || task.UUID == "" || shouldPreserveTaskAcrossRetry(task) {
 			continue
 		}
@@ -2317,7 +2329,7 @@ func (r *ResourceManager) reportWorkflowResource(
 	// If run already exists, simply update it
 	var updateError error
 	if run == nil {
-		run, updateError = r.GetRun(runId)
+		run, updateError = r.GetRunWithHydration(runId, false)
 	} else if run.UUID != runId {
 		return nil, util.NewInvalidInputError(
 			"Failed to report workflow: provided run does not match the workflow run ID")
@@ -2760,7 +2772,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			// Refresh the process-local identity cache from the authoritative
 			// row, then retry the complete RPC with a freshly loaded run.
 			r.storedWorkflowIdentities.delete(runId)
-			currentRun, readError := r.GetRun(runId)
+			currentRun, readError := r.GetRunWithHydration(runId, false)
 			if readError != nil {
 				return nil, util.NewUnavailableServerError(
 					readError,
@@ -2792,8 +2804,19 @@ func (r *ResourceManager) reportWorkflowResource(
 				manifestDigest:  sha256.Sum256([]byte(run.WorkflowRuntimeManifest)),
 			})
 	}
-	if len(run.Tasks) > 0 {
-		if err := r.persistTaskLifecycleMessages(run.Tasks, execSpec); err != nil {
+	if _, _, err := r.reconcileStrandedTasks(ctx, run, execSpec, execSpec.ExecutionStatus().IsInFinalState(), false); err != nil {
+		return nil, util.Wrapf(err, "Failed to reconcile stranded tasks for run %s", run.UUID)
+	}
+	tasks := run.Tasks
+	if len(tasks) == 0 && run.UUID != "" {
+		allTasks, err := fetchAllTasksForRun(r, run.UUID)
+		if err != nil {
+			return nil, util.Wrapf(err, "Failed to list tasks for pod lifecycle message persistence on run %s", run.UUID)
+		}
+		tasks = allTasks
+	}
+	if len(tasks) > 0 {
+		if err := r.persistTaskLifecycleMessages(tasks, execSpec); err != nil {
 			return nil, util.Wrapf(err, "Failed to persist pod lifecycle messages for run %s", run.UUID)
 		}
 	}
@@ -4339,7 +4362,7 @@ func (r *ResourceManager) namespaceFromExperiment(ctx context.Context, experimen
 
 // Fetches namespace that a run belongs to.
 func (r *ResourceManager) getNamespaceFromRunId(runId string) (string, error) {
-	run, err := r.GetRun(runId)
+	run, err := r.GetRunWithHydration(runId, false)
 	if err != nil {
 		return "", util.Wrapf(err, "Failed to fetch namespace from run %v due to fetching error", runId)
 	}
@@ -4917,6 +4940,11 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		// other chance to reconcile this task. Returning the error keeps that from happening.
 		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("reconciling task %q: %w", task.UUID, err))
+		}
+		// Keep the failure message reconciliation stored on a FAILED task. Other terminal tasks
+		// go on, so a task that succeeded can still clear a recovered startup warning.
+		if task.State == model.TaskStatus(apiv2.PipelineTask_FAILED) && task.LifecycleMessage != nil && *task.LifecycleMessage != "" {
+			continue
 		}
 		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved, tasksByUUID)
 		if !matched {
