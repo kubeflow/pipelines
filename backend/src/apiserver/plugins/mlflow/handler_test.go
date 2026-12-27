@@ -203,6 +203,51 @@ func TestOnBeforeRunCreation_Success(t *testing.T) {
 	assert.Equal(t, "exp-42", rtCfg.ExperimentID)
 	assert.Equal(t, "kubernetes", rtCfg.AuthType)
 	assert.False(t, rtCfg.InjectUserEnvVars, "InjectUserEnvVars should default to false")
+	assert.False(t, rtCfg.SuppressAutomaticLogging, "SuppressAutomaticLogging should default to false")
+}
+
+func TestOnBeforeRunCreation_SuppressAutomaticLogging(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/experiments/get-by-name":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"experiment":{"experiment_id":"exp-42","name":"Default"}}`))
+		case "/api/2.0/mlflow/runs/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"mlflow-run-1"}}}`))
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, nil) })
+
+	injectUserEnvVars := true
+	cfg := testResolvedConfig(server.URL)
+	cfg.Config.Settings.InjectUserEnvVars = &injectUserEnvVars
+
+	handler := NewMLflowRunHandler()
+	run := testPendingRun("kfp-run-1", "my-run")
+	pluginInput := &MLflowPluginInput{SuppressAutomaticLogging: true}
+
+	output, env, err := handler.OnBeforeRunCreation(context.Background(), run, cfg, pluginInput)
+	require.NoError(t, err)
+	require.NotNil(t, output)
+	assert.Equal(t, apiv2.PluginState_PLUGIN_SUCCEEDED, output.State)
+	assert.Equal(t, "exp-42", output.Entries[EntryExperimentID].Value.GetStringValue())
+	assert.Equal(t, "mlflow-run-1", output.Entries[apiserverPlugins.EntryRootRunID].Value.GetStringValue())
+
+	var rtCfg commonmlflow.MLflowRuntimeConfig
+	require.NoError(t, json.Unmarshal([]byte(getEnvVarValue(t, env, commonmlflow.EnvMLflowConfig)), &rtCfg))
+	assert.True(t, rtCfg.SuppressAutomaticLogging)
+	assert.True(t, rtCfg.InjectUserEnvVars)
+	assert.Equal(t, "mlflow-run-1", rtCfg.ParentRunID)
+	assert.Equal(t, "exp-42", rtCfg.ExperimentID)
 }
 
 func TestOnBeforeRunCreation_BasicAuthInjectsCredentialEnvVars(t *testing.T) {

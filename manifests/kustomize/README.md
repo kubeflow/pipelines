@@ -302,10 +302,18 @@ When a run is failed this way, the workflow is annotated with
 
 Like image pull failure handling, this needs permissions that the base
 persistence agent Role / ClusterRole does not carry: `get`, `list` and `watch`
-on pods, and `patch` on Argo Workflows. Without them the agent cannot sync its
-pod cache and exits after the initialization timeout (two minutes by default)
-with a log message naming the missing pod permissions, so it never reports
-workflows. Do not set `UNSCHEDULABLE_HANDLING_ENABLED=true` before granting them.
+on pods, and `patch` on Argo Workflows. Each one fails differently when it is
+missing, which tells you what to check:
+
+| Missing permission | Effect | What you see in the persistence agent log |
+|---|---|---|
+| `list` on pods | The pod cache never syncs, so the agent exits after the initialization timeout (two minutes by default) and reports no workflows. | `Timed out ... waiting for the pod informer to sync` |
+| `watch` on pods | The agent starts, but the pod cache stops updating, so grace periods are judged against stale pod state. | Repeated watch errors from the pod informer. |
+| `get` on pods | Before terminating, the agent confirms the failure by reading the pod directly. That read fails, so no workflow is terminated. Reporting continues. | Warning `error checking for stuck pods: failed to confirm ... forbidden` |
+| `patch` on Argo Workflows | The agent decides to terminate a workflow but cannot. Reporting continues. | Warning `error checking for stuck pods: failed to patch workflow ... forbidden` |
+
+The wording of the watch errors comes from client-go and varies by version.
+Do not set `UNSCHEDULABLE_HANDLING_ENABLED=true` before granting all four.
 
 The `image-pull-failure-handling` components grant exactly these permissions,
 but they also turn image pull handling on. To enable unschedulable handling

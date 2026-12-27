@@ -108,34 +108,58 @@ func TestCheckAndTerminate_UnschedulablePodTerminatesAfterGracePeriod(t *testing
 func TestCheckAndTerminate_UnschedulableReplacesEarlierImagePullDetails(t *testing.T) {
 	// An image pull failure of the main task sets failed-image before Argo
 	// runs the exit handler. If that handler is then unschedulable, the new
-	// reason must not keep the image of the earlier failure next to it.
-	pod := newUnschedulablePod("exit-pod", "my-workflow", "0/3 nodes are available: 3 Insufficient cpu.")
-	pod.Labels[argocommon.LabelKeyOnExit] = "true"
-	podIndexer := newTestPodIndexer(pod)
-	fakeExecInterface := &fakeExecutionInterface{}
-	checker, _ := newTestCheckerWithConditions(podIndexer, &fakeExecutionClient{executionInterface: fakeExecInterface},
-		ImagePullCondition(time.Hour), UnschedulableCondition(0))
+	// reason must not keep the image of the earlier failure next to it, whether
+	// or not image pull handling is enabled now.
+	for _, tc := range []struct {
+		name       string
+		conditions []StuckPodCondition
+	}{
+		{"image pull handling enabled", []StuckPodCondition{ImagePullCondition(time.Hour), UnschedulableCondition(0)}},
+		{"image pull handling disabled", []StuckPodCondition{UnschedulableCondition(0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := newUnschedulablePod("exit-pod", "my-workflow", "0/3 nodes are available: 3 Insufficient cpu.")
+			pod.Labels[argocommon.LabelKeyOnExit] = "true"
+			podIndexer := newTestPodIndexer(pod)
+			fakeExecInterface := &fakeExecutionInterface{}
+			checker, _ := newTestCheckerWithConditions(podIndexer, &fakeExecutionClient{executionInterface: fakeExecInterface}, tc.conditions...)
 
-	workflow := testWorkflowMeta("my-workflow")
-	workflow.Annotations = map[string]string{
-		util.AnnotationKeyTerminationReason: util.TerminationReasonImagePullFailure,
-		util.AnnotationKeyFailedImage:       "bad-image:latest",
-	}
-	require.NoError(t, checker.CheckAndTerminate(context.Background(), workflow))
-	require.Equal(t, 1, fakeExecInterface.patchCount)
+			workflow := testWorkflowMeta("my-workflow")
+			workflow.Annotations = map[string]string{
+				util.AnnotationKeyTerminationReason: util.TerminationReasonImagePullFailure,
+				util.AnnotationKeyFailedImage:       "bad-image:latest",
+			}
+			require.NoError(t, checker.CheckAndTerminate(context.Background(), workflow))
+			require.Equal(t, 1, fakeExecInterface.patchCount)
 
-	var patch struct {
-		Metadata struct {
-			Annotations map[string]*string `json:"annotations"`
-		} `json:"metadata"`
+			var patch struct {
+				Metadata struct {
+					Annotations map[string]*string `json:"annotations"`
+				} `json:"metadata"`
+			}
+			require.NoError(t, json.Unmarshal(fakeExecInterface.patchData, &patch))
+			reason := patch.Metadata.Annotations[util.AnnotationKeyTerminationReason]
+			require.NotNil(t, reason)
+			assert.Equal(t, util.TerminationReasonUnschedulable, *reason)
+			image, named := patch.Metadata.Annotations[util.AnnotationKeyFailedImage]
+			assert.True(t, named, "the stale failed image must be named in the patch so it is removed")
+			assert.Nil(t, image, "a null value deletes the stale failed image in a merge patch")
+		})
 	}
-	require.NoError(t, json.Unmarshal(fakeExecInterface.patchData, &patch))
-	reason := patch.Metadata.Annotations[util.AnnotationKeyTerminationReason]
-	require.NotNil(t, reason)
-	assert.Equal(t, util.TerminationReasonUnschedulable, *reason)
-	image, named := patch.Metadata.Annotations[util.AnnotationKeyFailedImage]
-	assert.True(t, named, "the stale failed image must be named in the patch so it is removed")
-	assert.Nil(t, image, "a null value deletes the stale failed image in a merge patch")
+}
+
+func TestWorkflowDetailAnnotationKeysCoverEveryCondition(t *testing.T) {
+	// A key a condition sets but the list misses would never be cleared when
+	// a later termination replaces the reason.
+	for _, condition := range []StuckPodCondition{ImagePullCondition(time.Minute), UnschedulableCondition(time.Minute)} {
+		if condition.annotations == nil {
+			continue
+		}
+		for key := range condition.annotations(stuckPodFailure{container: "c", subject: "s"}) {
+			assert.Contains(t, workflowDetailAnnotationKeys, key,
+				"condition %q sets %s: add it to workflowDetailAnnotationKeys", condition.name, key)
+		}
+	}
 }
 
 func TestCheckAndTerminate_UnschedulableMessageChangeKeepsClock(t *testing.T) {

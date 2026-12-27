@@ -75,6 +75,7 @@ While most MLflow settings are configured at the API server level, you can overr
 - **experiment_name**: Specify a custom experiment name for the run (overrides the default experiment)
 - **experiment_id**: Use a specific experiment ID (overrides experiment name at all levels)
 - **disabled**: Set to `true` to disable MLflow tracking for this run
+- **suppressAutomaticLogging**: Set to `true` to skip automatic KFP logging of task metrics, parameters, and tags on task completion while still creating and finalizing MLflow parent and nested task runs (and injecting MLflow environment variables when `injectUserEnvVars` is enabled)
 
 Note: These overrides are only available through direct API calls, not through the KFP UI or Python SDK. See [Run a Pipeline](run-a-pipeline.md) for examples.
 

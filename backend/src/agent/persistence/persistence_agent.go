@@ -16,6 +16,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	workflowregister "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow"
@@ -41,6 +42,15 @@ type PersistenceAgent struct {
 	workflowWorker *worker.PersistenceWorker
 }
 
+var registerSchemeOnce sync.Once
+
+// registerScheme adds the controller types to the default Kubernetes scheme so
+// that Events can be logged for them. A scheme is only thread-safe after
+// registration, so main calls this before starting anything that uses it.
+func registerScheme() {
+	registerSchemeOnce.Do(func() { swfScheme.AddToScheme(scheme.Scheme) })
+}
+
 // NewPersistenceAgent returns a new persistence agent.
 // stuckPodChecker is optional (may be nil) and enables detection and
 // termination of workflows with pods stuck in ImagePullBackOff/ErrImagePull or
@@ -48,16 +58,12 @@ type PersistenceAgent struct {
 func NewPersistenceAgent(
 	swfInformerFactory swfinformers.SharedInformerFactory,
 	execInformer util.ExecutionInformer,
-	pipelineClient *client.PipelineClient,
+	pipelineClient client.PipelineClientInterface,
 	time util.TimeInterface,
 	stuckPodChecker worker.StuckPodChecker,
 ) (*PersistenceAgent, error) {
 	// obtain references to shared informers
 	swfInformer := swfInformerFactory.Scheduledworkflow().V1beta1().ScheduledWorkflows()
-
-	// Add controller types to the default Kubernetes Scheme so Events can be
-	// logged for controller types.
-	swfScheme.AddToScheme(scheme.Scheme)
 
 	swfClient := client.NewScheduledWorkflowClient(swfInformer)
 	workflowClient := client.NewWorkflowClient(execInformer)

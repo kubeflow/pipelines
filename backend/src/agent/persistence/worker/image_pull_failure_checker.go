@@ -118,12 +118,15 @@ type StuckPodCondition struct {
 	// annotations returns extra annotations that describe the failure on the
 	// terminated workflow. It may be nil.
 	annotations func(failure stuckPodFailure) map[string]string
-	// detailAnnotationKeys lists every annotation key that annotations can
-	// return. When a workflow is terminated for a different condition, any of
-	// these keys already on the workflow is removed, so details of an earlier
-	// termination reason are not left next to the new one.
-	detailAnnotationKeys []string
 }
+
+// workflowDetailAnnotationKeys lists every annotation key a condition can set
+// to describe its failure. When a termination replaces the reason, any of these
+// keys the new termination does not set is removed from the workflow. The list
+// is independent of the enabled conditions, because an earlier termination may
+// have been made under a different configuration. Add a key here whenever a
+// condition's annotations function returns a new one.
+var workflowDetailAnnotationKeys = []string{util.AnnotationKeyFailedImage}
 
 // stuckPodFailure is one detected failure of a condition on a pod.
 type stuckPodFailure struct {
@@ -152,7 +155,6 @@ func ImagePullCondition(gracePeriod time.Duration) StuckPodCondition {
 		annotations: func(failure stuckPodFailure) map[string]string {
 			return map[string]string{util.AnnotationKeyFailedImage: failure.subject}
 		},
-		detailAnnotationKeys: []string{util.AnnotationKeyFailedImage},
 	}
 }
 
@@ -618,18 +620,14 @@ func (c *stuckPodChecker) terminateWorkflow(ctx context.Context, workflow *metav
 	}
 	// An earlier termination can leave details of another condition on the
 	// workflow: an image pull failure of the main task sets failed-image, and
-	// the exit handler that then runs may be unschedulable. Replacing only the
-	// reason would leave the old image next to the new reason, so remove the
-	// details this termination does not set. A null value deletes the key in a
-	// merge patch.
-	for _, condition := range c.conditions {
-		for _, key := range condition.detailAnnotationKeys {
-			if _, setNow := annotations[key]; setNow {
-				continue
-			}
-			if _, present := workflow.Annotations[key]; present {
-				annotations[key] = nil
-			}
+	// the exit handler that then runs may be unschedulable. Remove the details
+	// this termination does not set. A null value deletes the key in a merge patch.
+	for _, key := range workflowDetailAnnotationKeys {
+		if _, setNow := annotations[key]; setNow {
+			continue
+		}
+		if _, present := workflow.Annotations[key]; present {
+			annotations[key] = nil
 		}
 	}
 	patch := map[string]interface{}{
