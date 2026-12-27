@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -43,11 +44,16 @@ func (s parentExperimentStore) GetExperiment(string) (*model.Experiment, error) 
 
 type parentPipelineStore struct {
 	storage.PipelineStoreInterface
-	err error
+	remainingReads int
+	err            error
 }
 
-func (s parentPipelineStore) GetPipeline(string) (*model.Pipeline, error) {
-	return nil, s.err
+func (s *parentPipelineStore) GetPipeline(id string) (*model.Pipeline, error) {
+	if s.remainingReads == 0 {
+		return nil, s.err
+	}
+	s.remainingReads--
+	return s.PipelineStoreInterface.GetPipeline(id)
 }
 
 func TestParentLookupErrors(t *testing.T) {
@@ -68,7 +74,7 @@ func TestParentLookupErrors(t *testing.T) {
 			clients := resource.NewFakeClientManagerOrFatalV2()
 			defer clients.Close()
 			clients.SetExperimentStore(parentExperimentStore{clients.ExperimentStore(), tc.err})
-			clients.SetPipelineStore(parentPipelineStore{clients.PipelineStore(), tc.err})
+			clients.SetPipelineStore(&parentPipelineStore{PipelineStoreInterface: clients.PipelineStore(), err: tc.err})
 			manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
 
 			t.Run("legacy run", func(t *testing.T) {
@@ -94,4 +100,35 @@ func TestParentLookupErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestUploadVersionAuthorizesWithOneParentRead(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, true)
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	parent, err := manager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
+	require.NoError(t, err)
+	store := &parentPipelineStore{
+		PipelineStoreInterface: clients.PipelineStore(), remainingReads: 1,
+		err: util.NewUnavailableError("unexpected second parent read"),
+	}
+	clients.SetPipelineStore(store)
+	reviews := &recordingSubjectAccessReviewClient{allowed: true}
+	clients.SubjectAccessReviewClientFake = reviews
+	manager = resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	server := NewPipelineUploadServer(manager, &PipelineUploadServerOptions{})
+	body, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	req := httptest.NewRequest(http.MethodPost, "/apis/v2/pipelines/upload_version?pipelineid="+parent.UUID, body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set(common.GetKubeflowUserIDHeader(), common.GetKubeflowUserIDPrefix()+"user@example.com")
+	response := httptest.NewRecorder()
+	server.UploadPipelineVersion(response, req)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Zero(t, store.remainingReads)
+	require.Len(t, reviews.requests, 1)
+	require.Equal(t, "team", reviews.requests[0].Namespace)
+	require.Equal(t, common.RbacResourceVerbCreate, reviews.requests[0].Verb)
 }

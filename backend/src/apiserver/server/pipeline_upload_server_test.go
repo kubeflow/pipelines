@@ -1162,7 +1162,7 @@ func TestCanUploadVersionedPipeline_PropagatesRequestContext(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/apis/v2beta1/pipelines/upload?namespace=tenant-ns", nil).WithContext(ctx)
 	req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 
-	err := server.canUploadVersionedPipeline(req, "", &authorizationv1.ResourceAttributes{
+	err := server.canUploadVersionedPipeline(req, &authorizationv1.ResourceAttributes{
 		Namespace: "tenant-ns",
 		Verb:      common.RbacResourceVerbCreate,
 	})
