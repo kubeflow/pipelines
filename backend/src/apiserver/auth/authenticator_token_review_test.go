@@ -22,8 +22,10 @@ import (
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	authv1 "k8s.io/api/authentication/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -178,7 +180,9 @@ func TestTokenReviewAuthenticator_TransportErrorDoesNotRetry(t *testing.T) {
 
 	_, err := authenticator.GetUserIdentity(ctx)
 	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
 	assert.Contains(t, err.Error(), "Failed to review the token provided")
+	assert.NotContains(t, err.Error(), "tokenreview unavailable")
 	assert.Equal(t, int64(1), fakeClient.calls.Load())
 }
 
@@ -269,6 +273,7 @@ func TestTokenReviewAuthenticatorUnauthenticated(t *testing.T) {
 	_, err := authenticator.GetUserIdentity(ctx)
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "Failed to authenticate token review")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
 }
 
 func TestTokenReviewAuthenticatorError(t *testing.T) {
@@ -284,7 +289,9 @@ func TestTokenReviewAuthenticatorError(t *testing.T) {
 
 	_, err := authenticator.GetUserIdentity(ctx)
 	assert.NotNil(t, err)
-	assert.Contains(t, err.Error(), "Request header error: Failed to review the token provided")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+	assert.Contains(t, err.Error(), "Failed to review the token provided")
+	assert.NotContains(t, err.Error(), "failed to create token review")
 }
 
 func TestTokenReviewAuthenticator_ensureAudience(t *testing.T) {

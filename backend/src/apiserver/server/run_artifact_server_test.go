@@ -27,6 +27,7 @@ import (
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/gorilla/mux"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/auth"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -569,6 +570,69 @@ func TestReadArtifactAccessErrors(t *testing.T) {
 				require.Equal(t, response.Body.String(), noRun.Body.String())
 			} else {
 				require.Equal(t, http.StatusForbidden, noRun.Code)
+			}
+		})
+	}
+}
+
+type artifactReviewClients struct {
+	*resource.FakeClientManager
+	authenticators []auth.Authenticator
+}
+
+func (c artifactReviewClients) ArtifactAuthenticators() []auth.Authenticator {
+	return c.authenticators
+}
+
+func TestRunReadTokenReview(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, true)
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+
+	// A successful identity check must reach the denying access review.
+	// The general API's client rejects every token, independently of these reads.
+	clients.AuthenticatorsFake = auth.GetAuthenticators(client.NewFakeTokenReviewClientUnauthenticated())
+	clients.SubjectAccessReviewClientFake = client.NewFakeSubjectAccessReviewClientUnauthorized()
+	for _, tc := range []struct {
+		name     string
+		reviewer client.TokenReviewInterface
+		token    string
+		header   bool
+		want     int
+	}{
+		{"review unavailable", client.NewFakeTokenReviewClientError(), "fixture", false, http.StatusServiceUnavailable},
+		{"rejected", client.NewFakeTokenReviewClientUnauthenticated(), "fixture", false, http.StatusUnauthorized},
+		{"wrong audience", taskTokenReview{wrongAudience: true}, "fixture", false, http.StatusUnauthorized},
+		{"empty bearer", client.NewFakeTokenReviewClientError(), "", false, http.StatusUnauthorized},
+		{"separate review client", client.NewFakeTokenReviewClient(), "fixture", false, http.StatusForbidden},
+		{"identity header first", client.NewFakeTokenReviewClientError(), "fixture", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := auth.GetAuthenticators(tc.reviewer)
+			artifacts := NewRunArtifactServer(resource.NewResourceManager(artifactReviewClients{clients, chain}, &resource.ResourceManagerOptions{}))
+			logs := NewRunLogServer(resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), chain))
+			for route, handler := range map[string]http.HandlerFunc{"artifact": artifacts.ReadArtifact, "log": logs.ReadRunLog} {
+				t.Run(route, func(t *testing.T) {
+					for _, id := range []string{run.UUID, "missing"} {
+						req := httptest.NewRequest(http.MethodGet, "/read?archive_context=true", nil)
+						req.Header.Set(common.AuthorizationBearerTokenHeader, common.AuthorizationBearerTokenPrefix+tc.token)
+						if tc.header {
+							req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+						}
+						req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a", ArtifactNameKey: "result"})
+						w := httptest.NewRecorder()
+						handler(w, req)
+						assert.Equal(t, tc.want, w.Code)
+						if tc.want == http.StatusUnauthorized {
+							assert.Equal(t, "Bearer", w.Header().Get("WWW-Authenticate"))
+						} else {
+							assert.Empty(t, w.Header().Get("WWW-Authenticate"))
+						}
+						assert.NotContains(t, w.Body.String(), "failed to create token review")
+						assert.NotContains(t, w.Body.String(), "fixture")
+					}
+				})
 			}
 		})
 	}

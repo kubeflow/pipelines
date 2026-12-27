@@ -58,6 +58,10 @@ func (tra *TokenReviewAuthenticator) GetUserIdentity(ctx context.Context) (strin
 		return "", err
 	}
 
+	if token == "" {
+		return "", util.NewUnauthenticatedError(errors.New("empty bearer token"), "Provide a nonempty bearer token")
+	}
+
 	requestedAudiences := append([]string(nil), tra.audiences...)
 	requestedRunID := ""
 	if runID, ok := RequestedRunIDFromContext(ctx); ok {
@@ -93,7 +97,8 @@ func (tra *TokenReviewAuthenticator) doTokenReview(ctx context.Context, userIden
 		v1.CreateOptions{},
 	)
 	if err != nil {
-		return nil, nil, util.NewUnauthenticatedError(err, "Request header error: Failed to review the token provided")
+		// Failure to perform a review says nothing about the token's validity.
+		return nil, nil, util.NewUnavailableError("Failed to review the token provided. Retry later")
 	}
 
 	if !review.Status.Authenticated {
