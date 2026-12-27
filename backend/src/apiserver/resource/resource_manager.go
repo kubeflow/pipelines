@@ -1130,7 +1130,7 @@ func (r *ResourceManager) AuthorizeRunArtifact(ctx context.Context, runID string
 }
 
 // Authenticate before looking up the run so a missing identity always gets
-// the same response. Only log reads use caller admission.
+// the same response.
 func (r *ResourceManager) authorizeRunRead(ctx context.Context, runID, verb string, admit func(string) bool) (string, error) {
 	if !common.IsMultiUserMode() {
 		return "", nil
@@ -1143,10 +1143,15 @@ func (r *ResourceManager) authorizeRunRead(ctx context.Context, runID, verb stri
 	if err := kfpauth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return "", err
 	}
-	if admit != nil && !admit(user) {
-		return "", ErrLogCapacity
+	// The scope query is shared, but only log requests consume log permits.
+	lookupScope := r.runStore.GetRunLogScope
+	if verb == common.RbacResourceVerbReadLog {
+		if !admit(user) {
+			return "", ErrLogCapacity
+		}
+		lookupScope = r.GetRunLogScope
 	}
-	namespace, workflow, err := r.GetRunLogScope(ctx, runID)
+	namespace, workflow, err := lookupScope(ctx, runID)
 	if err != nil {
 		return "", err
 	}
