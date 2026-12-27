@@ -238,6 +238,12 @@ func TestErrorsIdentifyExpression(t *testing.T) {
 		require.Contains(t, err.Error(), `trigger condition "`+condition+`"`)
 		require.Contains(t, err.Error(), "return type is not bool")
 	})
+	t.Run("non-bool condition does not repeat a large value", func(t *testing.T) {
+		big := strings.Repeat("a", 1<<20)
+		_, err := expr.Condition(conditionInput(map[string]string{"p": big}), "inputs.parameter_values['p']")
+		require.ErrorContains(t, err, "return type is not bool, got string")
+		require.Less(t, len(err.Error()), 500)
+	})
 }
 
 // doubled wraps e in depth one-element map() calls, each doubling its value

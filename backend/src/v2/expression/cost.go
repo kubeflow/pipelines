@@ -22,8 +22,8 @@ import (
 	"github.com/google/cel-go/common/types/traits"
 )
 
-// sizeCostEstimator prices +, in, ordering comparisons, size() of strings and
-// conversions from strings by operand size.
+// sizeCostEstimator prices +, in, string comparisons and equality, size() of
+// strings and conversions from strings by operand size.
 // CEL picks runtime costs by overload ID, which is empty when operand types are
 // unknown (parameter values, parseJson results, struct fields), so these calls
 // would cost 1 at any size and doubling a value with + would go unbudgeted.
@@ -52,8 +52,11 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 		if len(args) == 2 && args[1].Type() == types.ListType {
 			return costOf(1 + size(args[1]))
 		}
-	case operators.Less, operators.LessEquals, operators.Greater, operators.GreaterEquals:
-		if overloadID == "" && len(args) == 2 {
+	case operators.Equals, operators.NotEquals,
+		operators.Less, operators.LessEquals, operators.Greater, operators.GreaterEquals:
+		// CEL's own estimate counts the runes of both strings but charges only the
+		// shorter one, so price typed strings here too.
+		if len(args) == 2 && sameTextType(args[0], args[1]) {
 			return costOf(1 + min(size(args[0]), size(args[1]))/stringCostDivisor)
 		}
 	case overloads.TypeConvertBytes, overloads.TypeConvertString:
@@ -76,13 +79,25 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 	return nil
 }
 
+// size uses byte length for strings: their Size() counts runes, which scans
+// the whole string.
 func size(v ref.Val) uint64 {
+	switch v := v.(type) {
+	case types.String:
+		return max(uint64(len(v)), 1)
+	case types.Bytes:
+		return max(uint64(len(v)), 1)
+	}
 	if s, ok := v.(traits.Sizer); ok {
 		if n, ok := s.Size().(types.Int); ok && n > 0 {
 			return uint64(n)
 		}
 	}
 	return 1
+}
+
+func sameTextType(a, b ref.Val) bool {
+	return a.Type() == b.Type() && (a.Type() == types.StringType || a.Type() == types.BytesType)
 }
 
 func costOf(c uint64) *uint64 {

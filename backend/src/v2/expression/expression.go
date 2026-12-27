@@ -234,7 +234,7 @@ func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (b
 	raw := result.Value()
 	res, isBool := raw.(bool)
 	if !isBool {
-		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %+v", truncate(condition), raw)
+		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %T", truncate(condition), raw)
 	}
 	return res, nil
 }
