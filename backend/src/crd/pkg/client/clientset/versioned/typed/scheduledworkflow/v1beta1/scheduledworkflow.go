@@ -37,6 +37,7 @@ type ScheduledWorkflowsGetter interface {
 type ScheduledWorkflowInterface interface {
 	Create(context.Context, *v1beta1.ScheduledWorkflow) (*v1beta1.ScheduledWorkflow, error)
 	Update(context.Context, *v1beta1.ScheduledWorkflow) (*v1beta1.ScheduledWorkflow, error)
+	UpdateStatus(context.Context, *v1beta1.ScheduledWorkflow) (*v1beta1.ScheduledWorkflow, error)
 	Delete(ctx context.Context, name string, options *v1.DeleteOptions) error
 	DeleteCollection(ctx context.Context, options *v1.DeleteOptions, listOptions v1.ListOptions) error
 	Get(ctx context.Context, name string, options v1.GetOptions) (*v1beta1.ScheduledWorkflow, error)
@@ -124,6 +125,20 @@ func (c *scheduledWorkflows) Update(ctx context.Context, scheduledWorkflow *v1be
 		Namespace(c.ns).
 		Resource("scheduledworkflows").
 		Name(scheduledWorkflow.Name).
+		Body(scheduledWorkflow).
+		Do(ctx).
+		Into(result)
+	return
+}
+
+// UpdateStatus takes the representation of a scheduledWorkflow and updates its status subresource.
+func (c *scheduledWorkflows) UpdateStatus(ctx context.Context, scheduledWorkflow *v1beta1.ScheduledWorkflow) (result *v1beta1.ScheduledWorkflow, err error) {
+	result = &v1beta1.ScheduledWorkflow{}
+	err = c.client.Put().
+		Namespace(c.ns).
+		Resource("scheduledworkflows").
+		Name(scheduledWorkflow.Name).
+		SubResource("status").
 		Body(scheduledWorkflow).
 		Do(ctx).
 		Into(result)

@@ -500,7 +500,12 @@ class InlineCommandTest(unittest.TestCase):
         self.assertEqual(command[:3], ['docker', 'run', '--rm'])
         self.assertIn('ghcr.io/kubeflow/kfp-api-generator:release-3.2', command)
         script = command[-1]
-        self.assertIn('wget -qO api/v2alpha1/google/rpc/status.proto', script)
+        self.assertNotIn('raw.githubusercontent.com', script)
+        self.assertIn('backend/api/v2/google/rpc/status.proto', script)
+        self.assertIn('backend/api/v2beta1/google/rpc/status.proto', script)
+        self.assertIn(
+            'cp "$status_proto" api/v2alpha1/google/rpc/status.proto', script
+        )
         self.assertIn('python3 generate_proto.py', script)
         self.assertIn('if [ -f pyproject.toml ]; then', script)
         self.assertIn(
