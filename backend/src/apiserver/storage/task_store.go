@@ -99,6 +99,9 @@ type TaskStoreInterface interface {
 	// applied is false, with no error, when the guard does not hold.
 	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
 
+	// GetRetryTaskIDs selects attempts that have not completed successfully.
+	GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error)
+
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
 	ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error
@@ -1627,6 +1630,37 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 
 	glog.Infof("Successfully updated task %s with row-level locking", new.UUID)
 	return s.GetTask(new.UUID)
+}
+
+// GetRetryTaskIDs avoids loading task payloads and artifacts for successful
+// siblings. ResetTasksForRetry checks state again while holding the row locks.
+func (s *TaskStore) GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().
+		Select(q("UUID")).From(q(tableName)).
+		Where(sq.Eq{q("RunUUID"): runUUID}).
+		Where(sq.NotEq{q("State"): []apiv2.PipelineTask_TaskState{
+			apiv2.PipelineTask_SUCCEEDED, apiv2.PipelineTask_CACHED, apiv2.PipelineTask_SKIPPED,
+		}}).ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error {
