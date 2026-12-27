@@ -227,8 +227,8 @@ github.com/go-openapi/strfmt v0.28.1 h1:0BmiQ3qsnDDnsXK5hAY5jSd7x6U5Ji13+t8jp6Q9
 github.com/go-openapi/strfmt v0.28.1/go.mod h1:vquiO0Z4wJNR5McBVTaaMxADkzpNtpkGawPpggerR1A=
 github.com/go-openapi/swag v0.30.1 h1:NDpzfrtesH9weHf3Y051RPdyyAkrXJdPLYF3cEO3gM4=
 github.com/go-openapi/swag v0.30.1/go.mod h1:aHdYWDVfJBgesEX6x0Gje3XieyERe0gqremDw0yVpWY=
-github.com/go-openapi/swag/cmdutils v0.30.1 h1:Rhk9EljFh7HfdFHFlsSPM1kC9mR5MrUuJERCTu8/1lI=
-github.com/go-openapi/swag/cmdutils v0.30.1/go.mod h1:XziaSVzYqkDvpWXzASfWajw2YvJrLscq610O2XiyqJw=
+github.com/go-openapi/swag/cmdutils v0.31.0 h1:oZTUw0huyUUimLTYDQzm7yzld5uLS9PT6McDi1NpFfM=
+github.com/go-openapi/swag/cmdutils v0.31.0/go.mod h1:XziaSVzYqkDvpWXzASfWajw2YvJrLscq610O2XiyqJw=
 github.com/go-openapi/swag/conv v0.30.1 h1:jH9/+RgjTbRnQ71gJ2pPC5sun4Kx6m9vDYMHRKNNRE0=
 github.com/go-openapi/swag/conv v0.30.1/go.mod h1:IuUFczvgMTjP0CZAMjlxcpVlKOx8GLOg8kYyTCeA724=
 github.com/go-openapi/swag/fileutils v0.30.1 h1:HCu1lEY2p1OCSC19OLZs+f9+3ErS5tpNr+SUl7Qh2yA=
