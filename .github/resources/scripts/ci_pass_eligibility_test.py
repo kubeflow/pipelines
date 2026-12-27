@@ -803,6 +803,41 @@ class CIPassedTest(unittest.TestCase):
         self.assertTrue(statuses, result)
         self.assertEqual(statuses[-1], ['status', state, 'head'], result)
 
+    def test_rate_limit_error_retries_before_resolving_pr(self):
+        script = r"""
+const gate = require(process.argv[1]);
+let calls = 0;
+const warnings = [];
+const error = new Error('API rate limit exceeded');
+error.status = 403;
+error.response = {headers: {
+  'x-ratelimit-remaining': '0',
+  'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 2),
+}};
+const result = gate.retryRateLimited(async () => {
+  calls++;
+  if (calls === 1) throw error;
+  return 'resolved';
+}, {
+  core: {warning: message => warnings.push(message)},
+  now: () => Date.now(),
+  sleep: async () => {},
+});
+result.then(value => {
+  process.stdout.write(JSON.stringify({value, calls, warnings}));
+});
+"""
+        completed = subprocess.run(
+            ['node', '-e', script, str(MODULE)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = json.loads(completed.stdout)
+        self.assertEqual(result['value'], 'resolved')
+        self.assertEqual(result['calls'], 2)
+        self.assertEqual(len(result['warnings']), 1)
+
     def test_verified_ci_is_independent_of_author_association(self):
         authors = [
             ('outsider', 'NONE'),
