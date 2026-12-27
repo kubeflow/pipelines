@@ -117,6 +117,13 @@ type PipelineVersionReadyCreator interface {
 
 var _ PipelineVersionReadyCreator = (*PipelineStore)(nil)
 
+// EmptyPipelineDeleter checks for versions and deletes the parent in one transaction.
+type EmptyPipelineDeleter interface {
+	DeletePipelineIfEmpty(pipelineID string) error
+}
+
+var _ EmptyPipelineDeleter = (*PipelineStore)(nil)
+
 type PipelineStore struct {
 	db        *sql.DB
 	time      util.TimeInterface
@@ -442,9 +449,70 @@ func (s *PipelineStore) GetPipelineWithStatus(id string, status model.PipelineSt
 	return pipelines[0], nil
 }
 
+// lockReadyPipeline serializes version creation and non-cascade deletion on
+// the parent row. Call it before checking versions so the check sees a
+// concurrent writer that committed while we waited for the lock.
+func (s *PipelineStore) lockReadyPipeline(tx *sql.Tx, id string) (bool, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().
+		Select(q("UUID")).From(q("pipelines")).
+		Where(sq.Eq{q("UUID"): id, q("Status"): model.PipelineReady}).ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build pipeline readiness check")
+	}
+	var pipelineID string
+	err = tx.QueryRow(s.dbDialect.SelectForUpdate(query), args...).Scan(&pipelineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to lock pipeline %v", id)
+	}
+	return true, nil
+}
+
+// DeletePipelineIfEmpty never relies on a version count read outside the transaction.
+func (s *PipelineStore) DeletePipelineIfEmpty(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to start transaction to delete pipeline %v", id)
+	}
+	defer tx.Rollback()
+	ready, err := s.lockReadyPipeline(tx, id)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return util.NewResourceNotFoundError("Pipeline", id)
+	}
+	versionID, err := s.getAnyPipelineVersionID(tx, id)
+	if err != nil {
+		return err
+	}
+	if versionID != "" {
+		return NewPipelineNotEmptyError(id, versionID)
+	}
+	if err := s.deletePipeline(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return util.NewInternalServerError(err, "Failed to commit deletion of pipeline %v", id)
+	}
+	return nil
+}
+
+// NewPipelineNotEmptyError identifies the version blocking a non-cascade delete.
+func NewPipelineNotEmptyError(pipelineID, versionID string) error {
+	return util.NewInvalidInputError("Failed to delete pipeline with id %v as it has existing pipeline versions (e.g. %v). Set cascade=true to delete all versions", pipelineID, versionID)
+}
+
 // Removes a pipeline from the DB.
 // DB should take care of the corresponding records in pipeline_versions.
 func (s *PipelineStore) DeletePipeline(id string) error {
+	return s.deletePipeline(s.db, id)
+}
+
+func (s *PipelineStore) deletePipeline(db sq.Execer, id string) error {
 	// Prepare the query (dialect-aware)
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
@@ -455,7 +523,10 @@ func (s *PipelineStore) DeletePipeline(id string) error {
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to delete a pipeline with id %v", id)
 	}
-	return s.ExecuteSQL(sql, args, "delete", "pipeline")
+	if _, err := db.Exec(sql, args...); err != nil {
+		return util.NewInternalServerError(err, "Failed to delete pipeline %v", id)
+	}
+	return nil
 }
 
 // DeletePipelineAndVersions atomically deletes a pipeline and all its versions.
@@ -918,6 +989,13 @@ func (s *PipelineStore) CreatePipelineVersion(pv *model.PipelineVersion) (*model
 			"Failed to insert a new pipeline version")
 	}
 	defer tx.Rollback()
+	ready, err := s.lockReadyPipeline(tx, pv.PipelineId)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		return nil, util.NewInvalidInputError("Cannot find the parent pipeline. Check the pipeline ID")
+	}
 	_, err = tx.Exec(versionSQL, versionArgs...)
 	if err != nil {
 		tx.Rollback()
@@ -1157,13 +1235,18 @@ func (s *PipelineStore) scanPipelineVersionsRowsWithDescriptions(rows *sql.Rows)
 }
 
 func (s *PipelineStore) GetAnyPipelineVersionID(pipelineID string) (string, error) {
+	return s.getAnyPipelineVersionID(s.db, pipelineID)
+}
+
+func (s *PipelineStore) getAnyPipelineVersionID(db sqlQuerier, pipelineID string) (string, error) {
 	q := s.dbDialect.QuoteIdentifier
 	query, args, err := s.dbDialect.QueryBuilder().
 		Select(q("UUID")).
 		From(q("pipeline_versions")).
 		Where(sq.And{
 			sq.Eq{q("PipelineId"): pipelineID},
-			sq.Eq{q("Status"): model.PipelineVersionReady},
+			// A new pipeline becomes READY immediately before its first version.
+			sq.Eq{q("Status"): []model.PipelineVersionStatus{model.PipelineVersionCreating, model.PipelineVersionReady}},
 		}).
 		Limit(1).
 		ToSql()
@@ -1172,7 +1255,7 @@ func (s *PipelineStore) GetAnyPipelineVersionID(pipelineID string) (string, erro
 	}
 
 	var pipelineVersionID string
-	if err := s.db.QueryRow(query, args...).Scan(&pipelineVersionID); err != nil {
+	if err := db.QueryRow(query, args...).Scan(&pipelineVersionID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
@@ -1386,9 +1469,10 @@ func (s *PipelineStore) getTags(tableName, idColumn, entityID string) (map[strin
 	return tags, nil
 }
 
-// sqlQuerier is satisfied by both *sql.DB and *sql.Tx, allowing tag queries
+// sqlQuerier is satisfied by both *sql.DB and *sql.Tx, allowing queries
 // to run either standalone or inside an existing transaction.
 type sqlQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
 	Query(query string, args ...any) (*sql.Rows, error)
 }
 

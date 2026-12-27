@@ -412,7 +412,9 @@ func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dial
 		if driver == "mysql" {
 			_, err := db.Exec("SET SESSION innodb_lock_wait_timeout = 15")
 			require.NoError(t, err)
-			require.NoError(t, db.QueryRow("SELECT @@transaction_isolation").Scan(&isolation))
+			// MySQL 8 uses transaction_isolation and MariaDB 10.11 uses tx_isolation.
+			var variable string
+			require.NoError(t, db.QueryRow("SHOW VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')").Scan(&variable, &isolation))
 			require.Equal(t, "REPEATABLE-READ", isolation)
 		} else {
 			_, err := db.Exec("SET statement_timeout = '15s'")
@@ -431,6 +433,9 @@ func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dial
 func recurringWaitForLock(t *testing.T, db *sql.DB, driver string, sessionID int64) {
 	t.Helper()
 	query := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
+	if driver == "mariadb" {
+		query = `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = ? AND trx_state = 'LOCK WAIT'`
+	}
 	if driver == "pgx" {
 		query = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`
 	}

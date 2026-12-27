@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
 type parentExperimentStore struct {
@@ -117,18 +118,46 @@ func TestUploadVersionAuthorizesWithOneParentRead(t *testing.T) {
 	clients.SetPipelineStore(store)
 	reviews := &recordingSubjectAccessReviewClient{allowed: true}
 	clients.SubjectAccessReviewClientFake = reviews
-	manager = resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
-	server := NewPipelineUploadServer(manager, &PipelineUploadServerOptions{})
-	body, writer := setupWriter("")
-	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
-	req := httptest.NewRequest(http.MethodPost, "/apis/v2/pipelines/upload_version?pipelineid="+parent.UUID, body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set(common.GetKubeflowUserIDHeader(), common.GetKubeflowUserIDPrefix()+"user@example.com")
-	response := httptest.NewRecorder()
-	server.UploadPipelineVersion(response, req)
+	response := uploadVersionForParent(clients, parent.UUID)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Zero(t, store.remainingReads)
 	require.Len(t, reviews.requests, 1)
 	require.Equal(t, "team", reviews.requests[0].Namespace)
 	require.Equal(t, common.RbacResourceVerbCreate, reviews.requests[0].Verb)
+}
+
+func TestUploadVersionRejectsDeletingParent(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, true)
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	parent, err := manager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
+	require.NoError(t, err)
+
+	// Start deleting the parent after the namespace lookup, while authorization is in flight.
+	reviews := &recordingSubjectAccessReviewClient{authorize: func(authorizationv1.ResourceAttributes) bool {
+		require.NoError(t, clients.PipelineStore().UpdatePipelineStatus(parent.UUID, model.PipelineDeleting))
+		return true
+	}}
+	clients.SubjectAccessReviewClientFake = reviews
+	response := uploadVersionForParent(clients, parent.UUID)
+	require.Len(t, reviews.requests, 1)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	versionID, err := clients.PipelineStore().GetAnyPipelineVersionID(parent.UUID)
+	require.NoError(t, err)
+	require.Empty(t, versionID)
+}
+
+func uploadVersionForParent(clients *resource.FakeClientManager, parentID string) *httptest.ResponseRecorder {
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	server := NewPipelineUploadServer(manager, &PipelineUploadServerOptions{})
+	body, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	req := httptest.NewRequest(http.MethodPost, "/apis/v2/pipelines/upload_version?pipelineid="+parentID, body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set(common.GetKubeflowUserIDHeader(), common.GetKubeflowUserIDPrefix()+"user@example.com")
+	response := httptest.NewRecorder()
+	server.UploadPipelineVersion(response, req)
+	return response
 }

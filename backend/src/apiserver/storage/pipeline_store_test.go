@@ -16,6 +16,7 @@ package storage
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -2217,6 +2218,65 @@ func TestGetAnyPipelineVersionID_IgnoresDeletedVersions(t *testing.T) {
 	pipelineVersionID, err := pipelineStore.GetAnyPipelineVersionID(pipeline.UUID)
 	require.Nil(t, err)
 	assert.Empty(t, pipelineVersionID)
+}
+
+func TestPipelineVersionParentGuardProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			var version string
+			require.NoError(t, dbs[0].QueryRow("SELECT VERSION()").Scan(&version))
+			t.Logf("Pipeline parent lock test on %s", version)
+			engine := driver
+			if strings.Contains(version, "MariaDB") {
+				engine = "mariadb"
+			}
+
+			writer := NewPipelineStore(dbs[1], util.NewRealTime(), util.NewUUIDGenerator(), d)
+			deleter := NewPipelineStore(dbs[2], util.NewRealTime(), util.NewUUIDGenerator(), d)
+			parent, err := writer.CreatePipeline(createPipeline("parent", "", ""))
+			require.NoError(t, err)
+
+			// Queue both operations on the same parent. Observe the actual waits on
+			// separate sessions so a sequential run cannot pass as a race test.
+			sessionQuery := "SELECT CONNECTION_ID()"
+			if driver == "pgx" {
+				sessionQuery = "SELECT pg_backend_pid()"
+			}
+			var writerID, deleterID int64
+			require.NoError(t, dbs[1].QueryRow(sessionQuery).Scan(&writerID))
+			require.NoError(t, dbs[2].QueryRow(sessionQuery).Scan(&deleterID))
+			tx, err := dbs[0].Begin()
+			require.NoError(t, err)
+			defer tx.Rollback()
+			ready, err := writer.lockReadyPipeline(tx, parent.UUID)
+			require.NoError(t, err)
+			require.True(t, ready)
+
+			writeResult, deleteResult := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := writer.CreatePipelineVersionReady(createPipelineVersion(parent.UUID, "first", "", "", "", ""))
+				writeResult <- err
+			}()
+			go func() { deleteResult <- deleter.DeletePipelineIfEmpty(parent.UUID) }()
+			recurringWaitForLock(t, dbs[3], engine, writerID)
+			recurringWaitForLock(t, dbs[3], engine, deleterID)
+			require.NoError(t, tx.Commit())
+
+			writeErr, deleteErr := <-writeResult, <-deleteResult
+			if writeErr == nil {
+				require.True(t, util.IsUserErrorCodeMatch(deleteErr, codes.InvalidArgument), "delete returned %v", deleteErr)
+				saved, err := writer.GetDefaultPipelineVersion(parent.UUID)
+				require.NoError(t, err)
+				require.Equal(t, "first", saved.Name)
+			} else {
+				require.NoError(t, deleteErr)
+				require.True(t, util.IsUserErrorCodeMatch(writeErr, codes.InvalidArgument), "write returned %v", writeErr)
+				_, err := writer.GetPipeline(parent.UUID)
+				require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "lookup returned %v", err)
+			}
+		})
+	}
 }
 
 func TestDeletePipelineAndVersions(t *testing.T) {

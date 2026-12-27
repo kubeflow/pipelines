@@ -2414,6 +2414,24 @@ func TestDeletePipelineVersion_FileError(t *testing.T) {
 	assert.Nil(t, version)
 }
 
+func TestDeletePipelineWhileVersionIsCreating(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+	parent, err := manager.CreatePipeline(&model.Pipeline{Name: "parent"})
+	require.NoError(t, err)
+	version, err := clients.PipelineStore().CreatePipelineVersion(&model.PipelineVersion{
+		PipelineId: parent.UUID, Name: "first", Status: model.PipelineVersionCreating,
+	})
+	require.NoError(t, err)
+
+	err = manager.DeletePipeline(parent.UUID, false)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "got %v", err)
+	require.ErrorContains(t, err, version.UUID)
+	_, err = manager.GetPipeline(parent.UUID)
+	require.NoError(t, err)
+}
+
 // Tests DeletePipeline
 func TestDeletePipeline(t *testing.T) {
 	initEnvVars()

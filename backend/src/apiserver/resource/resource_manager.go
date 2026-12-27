@@ -479,6 +479,10 @@ func (r *ResourceManager) GetPipelineByNameAndNamespace(name string, namespace s
 // If cascade is false, fails if the pipeline has existing pipeline versions.
 // If cascade is true, deletes all pipeline versions first, then deletes the pipeline.
 func (r *ResourceManager) DeletePipeline(pipelineId string, cascade bool) error {
+	if store, ok := r.pipelineStore.(storage.EmptyPipelineDeleter); ok && !cascade {
+		return store.DeletePipelineIfEmpty(pipelineId)
+	}
+
 	// Check if pipeline exists
 	_, err := r.pipelineStore.GetPipeline(pipelineId)
 	if err != nil {
@@ -501,7 +505,7 @@ func (r *ResourceManager) DeletePipeline(pipelineId string, cascade bool) error 
 		return util.Wrapf(err, "Failed to delete pipeline with id %v as it failed to check existing pipeline versions", pipelineId)
 	}
 	if pipelineVersionID != "" {
-		return util.NewInvalidInputError("Failed to delete pipeline with id %v as it has existing pipeline versions (e.g. %v). Set cascade=true to delete all versions", pipelineId, pipelineVersionID)
+		return storage.NewPipelineNotEmptyError(pipelineId, pipelineVersionID)
 	}
 
 	// Mark pipeline as deleting so it's not visible to user.
