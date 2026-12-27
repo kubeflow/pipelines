@@ -185,7 +185,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 	// Download and parse pipeline spec
 	pipelineURL, err := url.ParseRequestURI(pipelineURLStr)
 	if err != nil {
-		return nil, nil, util.NewInvalidInputError("invalid pipeline spec URL: %v", pipelineURLStr)
+		return nil, nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
 	}
 
 	pipelineFile, err := s.downloadPipelineFile(ctx, pipelineURL, pipelineFileName)
@@ -206,7 +206,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 // Both create routes fetch a user-supplied package. A failure to retrieve
 // the bytes is distinct from a complete but invalid package.
 func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL, filename string) ([]byte, error) {
-	if err := validation.ValidatePipelineURL(source.String()); err != nil {
+	if err := validation.ValidatePipelineURLWithContext(ctx, source.String()); err != nil {
 		return nil, pipelineDownloadError(err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.String(), nil)
@@ -558,7 +558,7 @@ func (s *BasePipelineServer) validatePipelineVersionBeforeCreating(p *model.Pipe
 			return nil
 		}
 	}
-	return util.NewInvalidInputError("Pipeline version must have a pipeline spec or a valid source code's URL. PipelineSpec: %s. PipelineSpecURI: %s. CodeSourceUrl: %s. At least one of them must have a valid pipeline spec", p.PipelineSpec, p.PipelineSpecURI, p.CodeSourceUrl)
+	return util.NewInvalidInputError("Provide a pipeline spec or a valid source URL")
 }
 
 func NewPipelineServer(resourceManager *resource.ResourceManager, options *PipelineServerOptions) *PipelineServer {
@@ -627,7 +627,7 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 	// nolint:staticcheck // [ST1003] Field name matches upstream legacy naming
 	pipelineUrl, err := url.ParseRequestURI(string(pv.PipelineSpecURI))
 	if err != nil {
-		return nil, util.NewInvalidInputError("Failed to create a pipeline version due to invalid pipeline spec URI. PipelineSpecURI: %v. Please specify a valid URL", pv.PipelineSpecURI)
+		return nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
 	}
 
 	pipelineFileName := path.Base(pipelineUrl.String())

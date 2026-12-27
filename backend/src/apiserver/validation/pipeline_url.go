@@ -129,6 +129,11 @@ func initURLConfig() {
 // ValidatePipelineURL validates a pipeline URL is safe to fetch
 // Can be disabled via PIPELINE_URL_VALIDATION_ENABLED=false (for testing purposes only)
 func ValidatePipelineURL(urlStr string) error {
+	return ValidatePipelineURLWithContext(context.Background(), urlStr)
+}
+
+// ValidatePipelineURLWithContext stops DNS validation when the request ends.
+func ValidatePipelineURLWithContext(ctx context.Context, urlStr string) error {
 	// Allow disabling validation
 	if !common.GetBoolConfigWithDefault(common.PipelineURLValidationEnabled, true) {
 		return nil
@@ -138,7 +143,7 @@ func ValidatePipelineURL(urlStr string) error {
 
 	parsed, err := url.ParseRequestURI(urlStr)
 	if err != nil {
-		return util.NewInvalidInputError("invalid URL: %v", err)
+		return util.NewInvalidInputError("invalid URL")
 	}
 
 	// Validate scheme
@@ -165,7 +170,7 @@ func ValidatePipelineURL(urlStr string) error {
 	}
 
 	// Resolve DNS and validate IPs are not in blocked ranges
-	if err := validateResolvedIPs(host); err != nil {
+	if err := validateResolvedIPs(ctx, host); err != nil {
 		return err
 	}
 
@@ -183,26 +188,28 @@ func isDomainAllowed(host string) bool {
 
 const dnsLookupTimeout = 5 * time.Second
 
-func pipelineDNSError(err error) error {
+func pipelineDNSError(ctx context.Context, err error) error {
 	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		if dnsErr.IsTimeout {
-			return util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source DNS lookup timed out. Retry later")
-		}
-		if dnsErr.IsTemporary {
-			return util.NewUnavailableError("Pipeline source DNS lookup is temporarily unavailable. Retry later")
-		}
+	isDNS := errors.As(err, &dnsErr)
+	switch {
+	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) || (isDNS && dnsErr.IsTimeout):
+		return util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source DNS lookup timed out. Retry later")
+	case ctx.Err() == context.Canceled || errors.Is(err, context.Canceled):
+		return util.NewPublicStatusError(codes.Canceled, "Pipeline source DNS lookup canceled")
+	case isDNS && dnsErr.IsTemporary:
+		return util.NewUnavailableError("Pipeline source DNS lookup is temporarily unavailable. Retry later")
+	default:
+		return util.NewInvalidInputError("Cannot resolve the pipeline source. Check the URL hostname")
 	}
-	return util.NewInvalidInputError("Cannot resolve the pipeline source. Check the URL hostname")
 }
 
-func validateResolvedIPs(host string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
+func validateResolvedIPs(ctx context.Context, host string) error {
+	ctx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
 	defer cancel()
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return pipelineDNSError(err)
+		return pipelineDNSError(ctx, err)
 	}
 
 	for _, addr := range addrs {
@@ -255,7 +262,7 @@ func SafePipelineHTTPClient() *http.Client {
 			if len(via) >= 10 {
 				return util.NewInvalidInputError("too many redirects")
 			}
-			return ValidatePipelineURL(req.URL.String())
+			return ValidatePipelineURLWithContext(req.Context(), req.URL.String())
 		},
 	}
 }
@@ -274,7 +281,7 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return nil, pipelineDNSError(err)
+		return nil, pipelineDNSError(ctx, err)
 	}
 
 	for _, a := range addrs {

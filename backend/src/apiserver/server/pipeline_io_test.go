@@ -59,9 +59,13 @@ func (r *pipelineDownloadResponse) Close() error {
 }
 
 func createPipelineFromTestURL(ctx context.Context, server *PipelineServer, route string) error {
+	return createPipelineFromSource(ctx, server, route, "https://source.example.test/spec.zip?test=source-marker")
+}
+
+func createPipelineFromSource(ctx context.Context, server *PipelineServer, route, source string) error {
 	version := &apiv2.PipelineVersion{
 		PipelineId: DefaultFakeUUID, Name: "v1",
-		PackageUrl: &apiv2.Url{PipelineUrl: "https://source.example.test/spec.zip?test=source-marker"},
+		PackageUrl: &apiv2.Url{PipelineUrl: source},
 	}
 	var err error
 	if route == "version" {
@@ -242,6 +246,52 @@ func TestPipelineDownloadCancellation(t *testing.T) {
 			defer cancel()
 			server := createPipelineServer(manager, &http.Client{Transport: cancelingPipelineDownload{cancel}})
 			err := createPipelineFromTestURL(ctx, server, route)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			st := status.Convert(util.ToGRPCError(err))
+			require.Equal(t, codes.Canceled, st.Code())
+			require.NotContains(t, st.Proto().String(), "source-marker")
+		})
+	}
+}
+
+func TestPipelineSourceValidation(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
+	viper.Set(common.PipelineURLValidationEnabled, true)
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	server := createPipelineServer(manager, &http.Client{Transport: errorRoundTripper{err: errors.New("unexpected download")}})
+
+	for _, route := range []string{"pipeline and version", "version"} {
+		t.Run(route+"/malformed", func(t *testing.T) {
+			err := createPipelineFromSource(t.Context(), server, route, "https://storage.googleapis.com/%zz/spec.yaml?test=source-marker")
+			st := status.Convert(util.ToGRPCError(err))
+			require.Equal(t, codes.InvalidArgument, st.Code())
+			require.NotContains(t, st.Proto().String(), "source-marker")
+		})
+	}
+
+	// Cancel during name resolution, before the HTTP transport is reached.
+	const source = "https://storage.googleapis.com/spec.yaml?test=source-marker"
+	for _, route := range []string{"pipeline and version", "version", "redirect"} {
+		t.Run(route+"/cancel DNS", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			previous := net.DefaultResolver
+			defer func() { net.DefaultResolver = previous }()
+			net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+				cancel()
+				return nil, errors.New("interrupted lookup")
+			}}
+			var err error
+			if route == "redirect" {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+				err = validation.SafePipelineHTTPClient().CheckRedirect(req, nil)
+			} else {
+				err = createPipelineFromSource(ctx, server, route, source)
+			}
 			require.ErrorIs(t, ctx.Err(), context.Canceled)
 			st := status.Convert(util.ToGRPCError(err))
 			require.Equal(t, codes.Canceled, st.Code())
