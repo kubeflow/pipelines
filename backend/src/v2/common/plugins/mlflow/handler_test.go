@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1700,4 +1701,131 @@ func TestOnTaskStart_SequentialReplay_PreCreateSearchFailureFailsClosed(t *testi
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, 0, createCalls)
+}
+
+func TestDeriveNestedRunIdentityKey(t *testing.T) {
+	baseKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	k1, err := deriveNestedRunIdentityKey(baseKey, 0, "CONTAINER")
+	require.NoError(t, err)
+	k2, err := deriveNestedRunIdentityKey(baseKey, 0, "CONTAINER")
+	require.NoError(t, err)
+	assert.Equal(t, k1, k2, "identical inputs must produce deterministic identity")
+
+	kGen1, err := deriveNestedRunIdentityKey(baseKey, 1, "CONTAINER")
+	require.NoError(t, err)
+	assert.NotEqual(t, k1, kGen1, "different manual-retry generations must produce distinct identities")
+
+	kDag, err := deriveNestedRunIdentityKey(baseKey, 0, "DAG")
+	require.NoError(t, err)
+	assert.NotEqual(t, k1, kDag, "different driver types must produce distinct identities")
+}
+
+func TestOnTaskStart_ManualRetryAndDriverType_CreateDistinctNestedRuns(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	type storedRun struct {
+		runID  string
+		status string
+		tags   map[string]string
+	}
+	var (
+		mu     sync.Mutex
+		runs   []storedRun
+		nextID int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/search":
+			var req struct {
+				Filter string `json:"filter"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			var matched []map[string]interface{}
+			for _, run := range runs {
+				tagVal := run.tags[commonmlflow.TaskLogicalKeyTagKey]
+				if tagVal != "" && strings.Contains(req.Filter, tagVal) {
+					matched = append(matched, map[string]interface{}{
+						"info": map[string]interface{}{"run_id": run.runID, "status": run.status},
+					})
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"runs": matched})
+		case "/api/2.0/mlflow/runs/create":
+			var req struct {
+				Tags []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"tags"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tags := make(map[string]string, len(req.Tags))
+			for _, tg := range req.Tags {
+				tags[tg.Key] = tg.Value
+			}
+			mu.Lock()
+			nextID++
+			id := fmt.Sprintf("nested-%d", nextID)
+			runs = append(runs, storedRun{runID: id, status: "RUNNING", tags: tags})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"run": map[string]interface{}{"info": map[string]interface{}{"run_id": id, "status": "RUNNING"}},
+			})
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	iter := int64(0)
+	base := plugins.TaskInfo{
+		Name:                  "train",
+		RunID:                 "kfp-run-1",
+		ParentTaskID:          "outer-0",
+		ScopePath:             "root.outer.inner",
+		TaskType:              apiV2.PipelineTask_RUNTIME,
+		DriverType:            "CONTAINER",
+		DriverRetryGeneration: 0,
+		IterationIndex:        &iter,
+	}
+
+	h1 := newTestMLflowHandler(t, server.URL, "5s")
+	res1, err := h1.OnTaskStart(context.Background(), &base)
+	require.NoError(t, err)
+	assert.Equal(t, "nested-1", res1.(*MLflowStartResult).RunID)
+
+	// Automatic retry / sequential replay with same generation and driver type reuses nested-1.
+	hReplay := newTestMLflowHandler(t, server.URL, "5s")
+	resReplay, err := hReplay.OnTaskStart(context.Background(), &base)
+	require.NoError(t, err)
+	assert.Equal(t, "nested-1", resReplay.(*MLflowStartResult).RunID)
+
+	// Manual retry (generation incremented) creates a new nested run.
+	manualRetry := base
+	manualRetry.DriverRetryGeneration = 1
+	hManual := newTestMLflowHandler(t, server.URL, "5s")
+	resManual, err := hManual.OnTaskStart(context.Background(), &manualRetry)
+	require.NoError(t, err)
+	assert.Equal(t, "nested-2", resManual.(*MLflowStartResult).RunID)
+
+	// Different driver type creates a distinct nested run.
+	otherDriver := base
+	otherDriver.DriverType = "DAG"
+	hDriver := newTestMLflowHandler(t, server.URL, "5s")
+	resDriver, err := hDriver.OnTaskStart(context.Background(), &otherDriver)
+	require.NoError(t, err)
+	assert.Equal(t, "nested-3", resDriver.(*MLflowStartResult).RunID)
+
+	// Same inner iteration index under different outer parent task ID creates a distinct nested run.
+	otherOuter := base
+	otherOuter.ParentTaskID = "outer-1"
+	hOuter := newTestMLflowHandler(t, server.URL, "5s")
+	resOuter, err := hOuter.OnTaskStart(context.Background(), &otherOuter)
+	require.NoError(t, err)
+	assert.Equal(t, "nested-4", resOuter.(*MLflowStartResult).RunID)
 }

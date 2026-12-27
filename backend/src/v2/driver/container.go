@@ -328,7 +328,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		dispatcher = plugins.NoOpDispatcher{}
 	}
 	applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate)
+	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate, opts.DriverType, 0)
 	pluginStarted := false
 	pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 	if dispatchErr != nil {

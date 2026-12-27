@@ -2,7 +2,11 @@
 package mlflow
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -83,12 +87,16 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 
 	var nestedRunID string
 	if logicalKey != nil && *logicalKey != "" {
+		nestedRunIdentityKey, idErr := deriveNestedRunIdentityKey(*logicalKey, taskInfo.DriverRetryGeneration, taskInfo.DriverType)
+		if idErr != nil {
+			return nil, fmt.Errorf("failed to derive MLflow nested run identity key: %w", idErr)
+		}
 		nestedRunID, err = requestCtx.Client.CreateRunWithTaskIdentity(
 			ctx,
 			h.runtimeCfg.ExperimentID,
 			taskInfo.Name,
 			h.runtimeCfg.ParentRunID,
-			*logicalKey,
+			nestedRunIdentityKey,
 			nil,
 		)
 	} else {
@@ -245,6 +253,36 @@ func (h *MLflowHandler) ApplyCustomProperties(props map[string]string) error {
 		h.nestedRunID = runID
 	}
 	return nil
+}
+
+// nestedRunIdentityVersion versions the MLflow nested-run identity digest
+// encoding independently of TaskStore's TaskLogicalKey (idx_tasks_logical_key).
+const nestedRunIdentityVersion = "v1"
+
+// deriveNestedRunIdentityKey computes a deterministic, versioned SHA-256 hex
+// digest for MLflow nested-run recovery from:
+//   - version prefix ("v1")
+//   - canonical util.TaskLogicalKey (runID, parentTaskID, scopePath, name, taskType, iterationIndex)
+//   - DriverRetryGeneration (int64, advances on manual retry, constant on automatic retry/replay)
+//   - DriverType (string, e.g. "ROOT_DAG", "DAG", "CONTAINER")
+//
+// DriverRetryAttempt is intentionally excluded so automatic retries within the
+// same manual-retry generation reuse the same nested MLflow run.
+func deriveNestedRunIdentityKey(taskLogicalKey string, driverRetryGeneration int64, driverType string) (string, error) {
+	var buf bytes.Buffer
+	for _, s := range []string{nestedRunIdentityVersion, taskLogicalKey, driverType} {
+		if err := binary.Write(&buf, binary.BigEndian, uint32(len(s))); err != nil {
+			return "", err
+		}
+		if _, err := buf.WriteString(s); err != nil {
+			return "", err
+		}
+	}
+	if err := binary.Write(&buf, binary.BigEndian, driverRetryGeneration); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // mapToMetrics converts a map of string to float64 into a slice of MLflow Metric structs.

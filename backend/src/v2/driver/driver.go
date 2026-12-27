@@ -82,11 +82,15 @@ func structValuesToStringMap(properties map[string]*structpb.Value) map[string]s
 }
 
 // taskInfoFromPipelineTask builds a plugins.TaskInfo carrying the canonical
-// logical task identity fields already populated on taskToCreate. It preserves
+// logical task identity fields already populated on taskToCreate, plus driverType
+// and driverRetryGeneration (0 on current main prior to PR #14622). It preserves
 // the distinction between an absent IterationIndex (nil) and an explicit 0.
-func taskInfoFromPipelineTask(task *apiV2.PipelineTask) *plugins.TaskInfo {
+func taskInfoFromPipelineTask(task *apiV2.PipelineTask, driverType string, driverRetryGeneration int64) *plugins.TaskInfo {
 	if task == nil {
-		return &plugins.TaskInfo{}
+		return &plugins.TaskInfo{
+			DriverType:            driverType,
+			DriverRetryGeneration: driverRetryGeneration,
+		}
 	}
 	var iterIdx *int64
 	if attrs := task.GetTypeAttributes(); attrs != nil && attrs.IterationIndex != nil {
@@ -94,12 +98,14 @@ func taskInfoFromPipelineTask(task *apiV2.PipelineTask) *plugins.TaskInfo {
 		iterIdx = &idx
 	}
 	return &plugins.TaskInfo{
-		Name:           task.GetName(),
-		RunID:          task.GetRunId(),
-		ParentTaskID:   task.GetParentTaskId(),
-		ScopePath:      task.GetScopePath(),
-		TaskType:       task.GetType(),
-		IterationIndex: iterIdx,
+		Name:                  task.GetName(),
+		RunID:                 task.GetRunId(),
+		ParentTaskID:          task.GetParentTaskId(),
+		ScopePath:             task.GetScopePath(),
+		TaskType:              task.GetType(),
+		DriverType:            driverType,
+		DriverRetryGeneration: driverRetryGeneration,
+		IterationIndex:        iterIdx,
 	}
 }
 

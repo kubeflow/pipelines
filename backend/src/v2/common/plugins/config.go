@@ -10,8 +10,10 @@ type TaskInfo struct {
 	RunID          string                       `json:"runId,omitempty"`
 	ParentTaskID   string                       `json:"parentTaskId,omitempty"`
 	ScopePath      string                       `json:"scopePath,omitempty"`
-	TaskType       apiV2.PipelineTask_TaskType  `json:"taskType,omitempty"`
-	IterationIndex *int64                       `json:"iterationIndex,omitempty"`
+	TaskType              apiV2.PipelineTask_TaskType  `json:"taskType,omitempty"`
+	DriverType            string                       `json:"driverType,omitempty"`
+	DriverRetryGeneration int64                        `json:"driverRetryGeneration,omitempty"`
+	IterationIndex        *int64                       `json:"iterationIndex,omitempty"`
 	RunEndTime     int64                        `json:"runEndTime"`
 	RunStatus      apiV2.PipelineTask_TaskState `json:"runStatus"`
 	ScalarMetrics  map[string]float64

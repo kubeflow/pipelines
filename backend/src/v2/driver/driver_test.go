@@ -2575,12 +2575,14 @@ func TestTaskInfoFromPipelineTask_PreservesIterationIndexPresence(t *testing.T) 
 		ParentTaskId: &parentID,
 		ScopePath:    "root.train",
 		Type:         apiv2.PipelineTask_RUNTIME,
-	})
+	}, "CONTAINER", 0)
 	assert.Equal(t, "train", absent.Name)
 	assert.Equal(t, "run-1", absent.RunID)
 	assert.Equal(t, "parent-task-1", absent.ParentTaskID)
 	assert.Equal(t, "root.train", absent.ScopePath)
 	assert.Equal(t, apiv2.PipelineTask_RUNTIME, absent.TaskType)
+	assert.Equal(t, "CONTAINER", absent.DriverType)
+	assert.Equal(t, int64(0), absent.DriverRetryGeneration)
 	assert.Nil(t, absent.IterationIndex)
 
 	zero := int64(0)
@@ -2591,9 +2593,11 @@ func TestTaskInfoFromPipelineTask_PreservesIterationIndexPresence(t *testing.T) 
 		ScopePath:      "root.train",
 		Type:           apiv2.PipelineTask_RUNTIME,
 		TypeAttributes: &apiv2.PipelineTask_TypeAttributes{IterationIndex: &zero},
-	})
+	}, "DAG", 2)
 	require.NotNil(t, explicitZero.IterationIndex)
 	assert.Equal(t, int64(0), *explicitZero.IterationIndex)
+	assert.Equal(t, "DAG", explicitZero.DriverType)
+	assert.Equal(t, int64(2), explicitZero.DriverRetryGeneration)
 }
 
 // A $(VAR) reference in a value expands from the entries before it, so the pod
