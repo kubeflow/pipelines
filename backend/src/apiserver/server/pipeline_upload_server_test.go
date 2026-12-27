@@ -50,6 +50,15 @@ const (
 	fakeDescription = "a_fake_description"
 )
 
+func requireUploadError(t *testing.T, response *httptest.ResponseRecorder) apiError {
+	t.Helper()
+	var body apiError
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.NotEmpty(t, body.ErrorMessage)
+	assert.Equal(t, body.ErrorMessage, body.ErrorDetails)
+	return body
+}
+
 func TestUploadPipelineAuthorization(t *testing.T) {
 	for _, apiVersion := range []string{"v2"} {
 		for _, versionUpload := range []bool{false, true} {
@@ -109,10 +118,7 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						// Denials must not trigger a 100 Continue or parse the form.
 						assert.Nil(t, request.MultipartForm)
 						assert.Equal(t, buffer.Len(), body.Len())
-						var responseError struct {
-							ErrorMessage string `json:"error_message"`
-						}
-						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &responseError))
+						responseError := requireUploadError(t, response)
 						assert.Contains(t, responseError.ErrorMessage, "permission to create pipelines.pipelines.kubeflow.org")
 						switch {
 						case versionUpload:
@@ -220,7 +226,7 @@ func TestPipelineUploadAuthorizationOutage(t *testing.T) {
 					w := httptest.NewRecorder()
 					route.handler(w, req)
 					assert.Equal(t, tc.status, w.Code)
-					assert.Contains(t, w.Body.String(), "Retry later")
+					assert.Contains(t, requireUploadError(t, w).ErrorMessage, "Retry later")
 					assert.NotContains(t, w.Body.String(), "tenant@example.com")
 					assert.NotContains(t, w.Body.String(), "SubjectAccessReview")
 					assert.Nil(t, req.MultipartForm)
@@ -659,7 +665,7 @@ func TestUploadPipeline_GetFormFileError(t *testing.T) {
 	response := uploadPipeline("/apis/v2/pipelines/upload",
 		bytes.NewReader(bytesBuffer.Bytes()), writer, server.UploadPipeline)
 	assert.Equal(t, 400, response.Code)
-	assert.Contains(t, response.Body.String(), "Failed to read pipeline")
+	assert.Contains(t, requireUploadError(t, response).ErrorMessage, "Failed to read pipeline")
 }
 
 func TestUploadPipeline_SpecifyFileName(t *testing.T) {
@@ -779,7 +785,7 @@ func TestUploadPipelineVersion_GetFromFileError(t *testing.T) {
 	response = uploadPipeline("/apis/v2/pipelines/upload_version?name="+fakeVersionName+"&pipelineid="+DefaultFakeUUID,
 		bytes.NewReader(bytesBuffer.Bytes()), writer, server.UploadPipelineVersion)
 	assert.Equal(t, 400, response.Code)
-	assert.Contains(t, response.Body.String(), "Failed to create a pipeline version")
+	assert.Contains(t, requireUploadError(t, response).ErrorMessage, "Failed to create a pipeline version")
 }
 
 func TestUploadPipelineVersion_NameTooLong(t *testing.T) {

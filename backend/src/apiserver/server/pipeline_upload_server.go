@@ -423,7 +423,9 @@ func (s *PipelineUploadServer) writePipelineReadError(w http.ResponseWriter, err
 func (s *PipelineUploadServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {
 	glog.Errorf("Failed to upload pipelines. Error: %+v", err)
 	w.WriteHeader(code)
-	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
+	// Keep the legacy details field without sending the logged stack trace.
+	message := err.Error()
+	errorResponse := &apiError{ErrorMessage: message, ErrorDetails: message}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {
 		w.Write([]byte("Error uploading pipeline"))
