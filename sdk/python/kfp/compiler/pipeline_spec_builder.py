@@ -1758,7 +1758,7 @@ def build_task_spec_for_group(
 
 
 def _verify_container_override(
-    input_name: str, input_value: Any, parameter_type: int
+    input_name: str, input_value: Any, parameter_type: int, type_check: bool
 ) -> None:
     """Check the outer type without altering the serialized value."""
     expected = {type_utils.LIST: 'List', type_utils.STRUCT: 'Dict'}.get(
@@ -1767,18 +1767,18 @@ def _verify_container_override(
     if expected is None or input_value is None:
         return
 
-    # The verifier looks up exact Python types, while the serializer accepts
-    # subclasses. Only the outer type matters, so avoid copying the contents.
-    if isinstance(input_value, list):
-        input_value = []
-    elif isinstance(input_value, dict):
-        input_value = {}
+    # Match the serializer's isinstance checks, including bool before int.
+    # The verifier only needs the exact builtin type, not the contents.
+    for builtin in (bool, str, int, float, dict, list):
+        if isinstance(input_value, builtin):
+            input_value = builtin()
+            break
 
     type_utils.verify_type_compatibility(
         given_value=input_value,
         expected_spec=structures.InputSpec(type=expected),
         error_message_prefix=f'Pipeline parameter {input_name!r}: ',
-        raise_on_error=kfp.TYPE_CHECK,
+        raise_on_error=type_check,
     )
 
 
@@ -1787,6 +1787,7 @@ def modify_pipeline_spec_with_override(
     pipeline_name: Optional[str],
     pipeline_parameters: Optional[Mapping[str, Any]],
     pipeline_display_name: Optional[str] = None,
+    type_check: bool = True,
 ) -> pipeline_spec_pb2.PipelineSpec:
     """Modifies the PipelineSpec using arguments passed to the Compiler.compile
     method.
@@ -1796,6 +1797,7 @@ def modify_pipeline_spec_with_override(
         pipeline_name (Optional[str]): Name of the pipeline. Overrides component name.
         pipeline_parameters (Optional[Mapping[str, Any]]): Pipeline parameters. Overrides component input default values.
         pipeline_display_name (Optional[str]): Display Name of the pipeline. Overrides default which is pipeline name
+        type_check: Whether to raise on incompatible container overrides.
 
     Returns:
         The modified PipelineSpec copy.
@@ -1819,7 +1821,7 @@ def modify_pipeline_spec_with_override(
                 input_name
             ]
             _verify_container_override(
-                input_name, input_value, param_spec.parameter_type
+                input_name, input_value, param_spec.parameter_type, type_check
             )
 
             # Validate the override value against any Literal constraint that

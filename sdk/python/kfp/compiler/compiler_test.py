@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import collections
+import enum
 import json
 import os
 import re
@@ -10618,6 +10619,11 @@ class TestContainerParameterOverrides(parameterized.TestCase):
     class ListSubclass(list):
         """Exercise list subclasses alongside OrderedDict."""
 
+    class Color(str, enum.Enum):
+        """A string subclass accepted by the protobuf serializer."""
+
+        RED = 'red'
+
     def setUp(self) -> None:
         super().setUp()
 
@@ -10632,16 +10638,39 @@ class TestContainerParameterOverrides(parameterized.TestCase):
         assert isinstance(process, graph_component.GraphComponent)
         self.pipeline = process
 
+    def test_override_uses_call_local_type_check(self) -> None:
+        # Simulate another compile changing the shared flag before validation.
+        other_mode = type_utils.TypeCheckManager(enable=False)
+        with (
+            mock.patch.object(
+                type_utils, 'TypeCheckManager', return_value=other_mode
+            ),
+            tempfile.TemporaryDirectory() as tmpdir,
+        ):
+            with self.assertRaises(type_utils.InconsistentTypeException):
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    os.path.join(tmpdir, 'pipeline.yaml'),
+                    pipeline_parameters={'items': {}},
+                    type_check=True,
+                )
+
     @parameterized.parameters(
         ('items', {'color': 'red'}, 'STRUCT', 'LIST'),
         ('config', ['red'], 'LIST', 'STRUCT'),
         ('items', collections.OrderedDict(color='red'), 'STRUCT', 'LIST'),
         ('config', ListSubclass(['red']), 'LIST', 'STRUCT'),
+        ('items', Color.RED, 'STRING', 'LIST'),
+        ('config', True, 'BOOLEAN', 'STRUCT'),
         ('items', {}, 'STRUCT', 'LIST'),
         ('config', [], 'LIST', 'STRUCT'),
     )
     def test_rejects_mismatched_override(
-        self, name: str, value: list | dict, actual: str, expected: str
+        self,
+        name: str,
+        value: type_utils.PARAMETER_TYPES,
+        actual: str,
+        expected: str,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, 'pipeline.yaml')
@@ -10659,9 +10688,11 @@ class TestContainerParameterOverrides(parameterized.TestCase):
         ('config', ['red'], 'STRUCT'),
         ('items', collections.OrderedDict(color='red'), 'LIST'),
         ('config', ListSubclass(['red']), 'STRUCT'),
+        ('items', Color.RED, 'LIST'),
+        ('config', Color.RED, 'STRUCT'),
     )
     def test_warns_and_compiles_without_type_check(
-        self, name: str, value: list | dict, expected: str
+        self, name: str, value: type_utils.PARAMETER_TYPES, expected: str
     ) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, 'pipeline.yaml')

@@ -87,6 +87,7 @@ class Compiler:
                 pipeline_name=pipeline_name,
                 pipeline_parameters=pipeline_parameters,
                 pipeline_display_name=pipeline_display_name,
+                type_check=type_check,
             )
 
             builder.write_pipeline_spec_to_file(
