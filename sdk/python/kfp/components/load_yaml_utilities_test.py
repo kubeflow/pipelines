@@ -23,7 +23,7 @@ import yaml
 from absl.testing import parameterized
 
 from kfp import compiler, components, dsl
-from kfp.dsl import placeholders
+from kfp.dsl import base_component, placeholders
 
 
 @dsl.container_component
@@ -204,7 +204,7 @@ spec:
             self.assertEqual(reloaded.pipeline_spec, loaded.pipeline_spec)
             self.assertEqual(reloaded.component_spec, spec)
 
-    def test_same_name_pipeline_round_trip(self):
+    def test_same_name_pipeline_round_trip(self) -> None:
         @dsl.component
         def train(data: str, label: str) -> str:
             return data + label
@@ -230,7 +230,7 @@ spec:
             return renamed(text=source, label=label).output
 
         @dsl.pipeline(name='train')
-        def dropped(data: str, label: str):
+        def dropped(data: str, label: str) -> None:
             train(data=data, label=label)
 
         @dsl.pipeline(name='train')
@@ -267,7 +267,9 @@ spec:
             with self.subTest(case):
                 self._assert_pipeline_round_trip(pipeline)
 
-    def _assert_pipeline_round_trip(self, pipeline):
+    def _assert_pipeline_round_trip(
+        self, pipeline: base_component.BaseComponent
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'pipeline.yaml')
             compiler.Compiler().compile(pipeline, path)
@@ -280,7 +282,7 @@ spec:
             # Reusing the loaded component exercises its implementation.
             # Compiling it directly would just copy the original YAML.
             @dsl.pipeline
-            def wrapper():
+            def wrapper() -> None:
                 args = {
                     name: name for name in pipeline.component_spec.inputs or {}
                 }

@@ -111,7 +111,9 @@ def execute_single_task(
     ):
         container = executor_spec.container
         full_command = list(container.command) + list(container.args)
-        env_vars = {env_var.name: env_var.value for env_var in container.env}
+        env_vars = task_dispatcher.get_effective_env_vars(
+            runner, {env_var.name: env_var.value for env_var in container.env}
+        )
         cache_key = local_cache.compute_key(
             component_name=component_name,
             image=container.image,

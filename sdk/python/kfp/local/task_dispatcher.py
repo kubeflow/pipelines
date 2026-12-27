@@ -121,6 +121,19 @@ def _normalize_environment_config(environment: Any) -> Dict[str, Any]:
     )
 
 
+def get_effective_env_vars(
+    runner: config.LocalRunnerType,
+    env_vars: Dict[str, str],
+) -> Dict[str, str]:
+    """Use the same environment for cache lookups and task execution."""
+    if not isinstance(runner, local.DockerRunner):
+        return env_vars
+    runner_env = _normalize_environment_config(
+        runner.container_run_args.get('environment')
+    )
+    return {**env_vars, **runner_env}
+
+
 def _prepare_runner_and_env_vars(
     runner: config.LocalRunnerType,
     env_vars: Dict[str, str],
@@ -129,11 +142,7 @@ def _prepare_runner_and_env_vars(
     if not isinstance(runner, local.DockerRunner):
         return runner, env_vars
 
-    runner_env = _normalize_environment_config(
-        runner.container_run_args.get('environment')
-    )
-    merged_env = {**env_vars, **runner_env}
-
+    merged_env = get_effective_env_vars(runner, env_vars)
     runner_copy = copy.copy(runner)
     runner_copy.container_run_args = dict(runner.container_run_args)
     runner_copy.container_run_args.pop('environment', None)

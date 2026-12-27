@@ -17,6 +17,7 @@ import abc
 import dataclasses
 import os
 import tempfile
+import threading
 from typing import Optional, Union
 
 from kfp import local
@@ -216,12 +217,13 @@ class DockerRunner:
 
 class LocalExecutionConfig:
     instance = None
+    _workspace_lock = threading.Lock()
 
     def __new__(
         cls,
         runner: SubprocessRunner,
         pipeline_root: str,
-        workspace_root: str,
+        workspace_root: Optional[str],
         raise_on_error: bool,
         enable_caching: bool = False,
         cache_root: Optional[str] = None,
@@ -234,7 +236,7 @@ class LocalExecutionConfig:
         self,
         runner: SubprocessRunner,
         pipeline_root: str,
-        workspace_root: str,
+        workspace_root: Optional[str],
         raise_on_error: bool,
         enable_caching: bool = False,
         cache_root: Optional[str] = None,
@@ -252,10 +254,30 @@ class LocalExecutionConfig:
             )
         self.runner = runner
         self.pipeline_root = pipeline_root
-        self.workspace_root = workspace_root
+        self._workspace_root = workspace_root
+        self._temporary_workspace: Optional[tempfile.TemporaryDirectory] = None
         self.raise_on_error = raise_on_error
         self.enable_caching = enable_caching
         self.cache_root = cache_root
+
+    @property
+    def workspace_root(self) -> str:
+        """Return the caller's workspace or allocate one for this run."""
+        if self._workspace_root is not None:
+            return self._workspace_root
+        # Parallel tasks may be the first to request the workspace.
+        with self._workspace_lock:
+            if self._temporary_workspace is None:
+                self._temporary_workspace = tempfile.TemporaryDirectory(
+                    prefix='kfp-workspace-'
+                )
+            return self._temporary_workspace.name
+
+    def cleanup_temporary_workspace(self) -> None:
+        """Release only the workspace created by this session."""
+        if self._temporary_workspace is not None:
+            self._temporary_workspace.cleanup()
+            self._temporary_workspace = None
 
     @classmethod
     def validate(cls):
@@ -281,15 +303,13 @@ def init(
     Args:
         runner: The runner to use. Supported runners: kfp.local.SubprocessRunner and kfp.local.DockerRunner.
         pipeline_root: Destination for task outputs.
-        workspace_root: Directory to use as workspace. If None, a temporary directory will be created.
+        workspace_root: Directory to use as workspace. If None, a temporary directory will be created as needed and cleaned up after the pipeline run. Caller-provided directories are preserved.
         raise_on_error: If True, raises an exception when a local task execution fails. If False, fails gracefully and does not terminate the current program.
         enable_caching: If True, enables local task output caching (off by default). Tasks with `set_caching_options(enable_caching=False)` still bypass the cache.
         cache_root: Directory used to store cache entries. If None, defaults to `{pipeline_root}/.kfp_cache`.
     """
     # updates a global config
     pipeline_root = os.path.abspath(pipeline_root)
-    if workspace_root is None:
-        workspace_root = tempfile.mkdtemp(prefix='kfp-workspace-')
     if cache_root is not None:
         cache_root = os.path.abspath(cache_root)
 

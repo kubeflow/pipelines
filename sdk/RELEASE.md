@@ -155,6 +155,10 @@
   the pipeline's steps, inputs and outputs. Previously, reusing it in another
   pipeline could silently run only the matching task or reject valid inputs.
 
+* Local pipeline runs preserve caller-provided workspace directories and
+  clean up only temporary workspaces created by the SDK. The default local
+  cache key now accounts for Docker runner environment overrides.
+
 * Local execution passes whole numbers inside `List` and `Dict` parameters
   and outputs as ints, as the remote backend does, instead of floats.
 

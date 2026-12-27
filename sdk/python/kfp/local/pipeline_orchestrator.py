@@ -14,8 +14,6 @@
 """Code for locally executing a compiled pipeline."""
 
 import logging
-import os
-import shutil
 from typing import Any, Dict, List
 
 from kfp.local import config, logging_utils, placeholder_utils, status, utils
@@ -38,32 +36,27 @@ def run_local_pipeline(
 
     # validate and access all global state in this function, not downstream
     config.LocalExecutionConfig.validate()
+    session = config.LocalExecutionConfig.instance
     return _run_local_pipeline_implementation(
         pipeline_spec=placeholder_utils.expand_authored_workspace_paths(
             pipeline_spec
         ),
         arguments=arguments,
-        raise_on_error=config.LocalExecutionConfig.instance.raise_on_error,
-        pipeline_root=config.LocalExecutionConfig.instance.pipeline_root,
-        runner=config.LocalExecutionConfig.instance.runner,
+        session=session,
     )
 
 
 def _run_local_pipeline_implementation(
     pipeline_spec: pipeline_spec_pb2.PipelineSpec,
     arguments: Dict[str, Any],
-    raise_on_error: bool,
-    pipeline_root: str,
-    runner: config.LocalRunnerType,
+    session: config.LocalExecutionConfig,
 ) -> Dict[str, Any]:
     """Implementation of run local pipeline.
 
     Args:
         pipeline_spec: PipelineSpec to run.
         arguments: User-provided arguments.
-        raise_on_error: Whether to raise an exception if a task exits with failure.
-        pipeline_root: The local pipeline root.
-        runner: The user-specified local runner.
+        session: The local configuration captured at the start of the run.
 
     Returns:
         The pipeline outputs.
@@ -133,8 +126,8 @@ def _run_local_pipeline_implementation(
                 executors=executors,
                 components=components,
                 dag_arguments=arguments,
-                pipeline_root=pipeline_root,
-                runner=runner,
+                pipeline_root=session.pipeline_root,
+                runner=session.runner,
                 unique_pipeline_id=placeholder_utils.make_random_id(),
                 fail_stack=fail_stack,
             )
@@ -147,8 +140,8 @@ def _run_local_pipeline_implementation(
                 executors=executors,
                 components=components,
                 dag_arguments=arguments,
-                pipeline_root=pipeline_root,
-                runner=runner,
+                pipeline_root=session.pipeline_root,
+                runner=session.runner,
                 unique_pipeline_id=placeholder_utils.make_random_id(),
                 fail_stack=fail_stack,
             )
@@ -165,17 +158,13 @@ def _run_local_pipeline_implementation(
             log_and_maybe_raise_for_failure(
                 pipeline_name=pipeline_name,
                 fail_stack=fail_stack,
-                raise_on_error=raise_on_error,
+                raise_on_error=session.raise_on_error,
             )
             return {}
         else:
             raise ValueError(f'Got unknown task status {dag_status.name}')
     finally:
-        # Clean up the workspace directory
-        workspace_root = config.LocalExecutionConfig.instance.workspace_root
-        if workspace_root and os.path.exists(workspace_root):
-            shutil.rmtree(workspace_root)
-            logging.info(f'Cleaned up workspace: {workspace_root}')
+        session.cleanup_temporary_workspace()
 
 
 def log_and_maybe_raise_for_failure(
