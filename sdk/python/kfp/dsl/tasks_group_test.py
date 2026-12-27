@@ -191,7 +191,6 @@ class ExitHandlerTest(unittest.TestCase):
 
 
 class TestConditionValidation(unittest.TestCase):
-
     def setUp(self):
 
         @dsl.component
@@ -217,3 +216,38 @@ class TestConditionValidation(unittest.TestCase):
                     self.noop()
                 with dsl.Elif(flag):
                     self.noop()
+
+    def _assert_both_reject(self, value, error, message):
+        for entry_point in ('If', 'Elif'):
+            with self.subTest(entry_point=entry_point, value=value):
+                with self.assertRaisesRegex(error, message):
+
+                    @dsl.pipeline
+                    def my_pipeline(flag: bool):
+                        if entry_point == 'If':
+                            with dsl.If(value):
+                                self.noop()
+                        else:
+                            with dsl.If(flag == True):
+                                self.noop()
+                            with dsl.Elif(value):
+                                self.noop()
+
+    def test_rejects_other_non_conditions(self):
+        for value in ('yes', 1, None):
+            self._assert_both_reject(value, TypeError, 'Expected a condition')
+
+    def test_rejects_constant_bool(self):
+        for value in (True, False):
+            self._assert_both_reject(value, ValueError, 'Got constant boolean')
+
+    def test_accepts_comparisons(self):
+
+        @dsl.pipeline
+        def my_pipeline(flag: bool):
+            with dsl.If(flag == True):
+                self.noop()
+            with dsl.Elif(flag == False):
+                self.noop()
+
+        self.assertIsNotNone(my_pipeline.pipeline_spec)
