@@ -14,6 +14,7 @@
 """Tests for pipeline_orchestrator.py."""
 
 import io as stdlib_io
+import json
 import os
 import unittest
 from typing import List, NamedTuple
@@ -650,6 +651,27 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertIsInstance(task, pipeline_task.PipelineTask)
         # ParallelFor detection should route to enhanced orchestrator
         # and execute tasks in parallel
+
+    def test_loop_record_field_in_list_and_string(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def consume(values: list, label: str) -> str:
+            assert label == 'x-' + values[0]
+            return values[0]
+
+        @dsl.pipeline
+        def my_pipeline(records: List[dict]) -> List[str]:
+            with dsl.ParallelFor(records) as record:
+                task = consume(values=[record.v], label=f'x-{record.v}')
+            return dsl.Collected(task.output)
+
+        fields = [[1, 'two'], {'x': 3}]
+        result = my_pipeline(records=[{'v': value} for value in fields])
+        self.assertEqual([json.loads(value) for value in result.output], fields)
 
     def test_parallel_for_uses_iterator_policy_parallelism_limit(self):
         local.init(

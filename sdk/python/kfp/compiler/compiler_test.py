@@ -6171,6 +6171,18 @@ class TestFanInTaskOutputs(unittest.TestCase):
             with dsl.ParallelFor([{'label': 'ok', 'nums': [1]}]) as record:
                 consume_untyped(values=[record.nums])
 
+        def input_record_field(records: List[dict]):
+            with dsl.ParallelFor(records) as record:
+                consume_untyped(values=[record.nums])
+
+        @dsl.component
+        def produce_untyped_records() -> list:
+            return [{'nums': [1, 2]}]
+
+        def output_record_field():
+            with dsl.ParallelFor(produce_untyped_records().output) as record:
+                consume_untyped(values=[record.nums])
+
         def consumer_input(
             pipeline: graph_component.GraphComponent,
         ) -> pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec:
@@ -6192,6 +6204,8 @@ class TestFanInTaskOutputs(unittest.TestCase):
             none_item,
             mixed_raw_items,
             raw_record_list_field,
+            input_record_field,
+            output_record_field,
         ]:
             with (
                 self.subTest(body.__name__),

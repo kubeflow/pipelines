@@ -24,6 +24,7 @@ from google.protobuf import struct_pb2
 
 from kfp import dsl
 from kfp.dsl import constants as dsl_constants
+from kfp.dsl import placeholders
 from kfp.local import config
 from kfp.pipeline_spec import pipeline_spec_pb2
 
@@ -113,21 +114,34 @@ def resolve_self_references_in_executor_input(
 
     The placeholder "{{$.inputs.parameters['pipelinechannel--identity-Output']}}-bar" points to parameter 'pipelinechannel--identity-Output' with the value 'foo'. This function replaces "{{$.inputs.parameters['pipelinechannel--identity-Output']}}-bar" with 'foo'.
     """
-    for k, v in (
-        executor_input_dict.get('inputs', {}).get('parameterValues', {}).items()
-    ):
-        if isinstance(v, str):
-            executor_input_dict['inputs']['parameterValues'][k] = (
-                resolve_individual_placeholder(
-                    v,
-                    executor_input_dict=executor_input_dict,
-                    pipeline_resource_name=pipeline_resource_name,
-                    task_resource_name=task_resource_name,
-                    pipeline_root=pipeline_root,
-                    pipeline_job_id=pipeline_job_id,
-                    pipeline_task_id=pipeline_task_id,
-                )
+    parameters = executor_input_dict.get('inputs', {}).get(
+        'parameterValues', {}
+    )
+    channel_references = {
+        str(placeholders.InputValuePlaceholder(name))
+        for name in parameters
+        if name.startswith('pipelinechannel--')
+    }
+    for name, value in parameters.items():
+        if isinstance(value, str):
+            parameters[name] = resolve_individual_placeholder(
+                value,
+                executor_input_dict=executor_input_dict,
+                pipeline_resource_name=pipeline_resource_name,
+                task_resource_name=task_resource_name,
+                pipeline_root=pipeline_root,
+                pipeline_job_id=pipeline_job_id,
+                pipeline_task_id=pipeline_task_id,
             )
+        elif channel_references and isinstance(value, list):
+            # Resolve whole channel items before serializing the executor input.
+            # Substituting quoted text into the JSON would break its escaping.
+            parameters[name] = [
+                resolve_io_placeholders(executor_input_dict, item)
+                if isinstance(item, str) and item in channel_references
+                else item
+                for item in value
+            ]
     return executor_input_dict
 
 

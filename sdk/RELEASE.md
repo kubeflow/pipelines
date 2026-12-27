@@ -122,6 +122,13 @@
 
 ## Bug fixes and other changes
 
+* When `dsl.ParallelFor` iterates over a pipeline input or task output
+  such as `List[dict]`, recompiling `[record.v]` now uses a placeholder
+  for an untyped field. This avoids rejecting list-valued fields as
+  non-scalar static list items. Local runs pass the field as text and
+  preserve quotes in the value. To keep numbers typed, declare the field
+  type, for example `List[Dict[str, int]]`.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
