@@ -171,7 +171,13 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 	}
 }
 
-func TestRejectedUploadHTTPBody(t *testing.T) {
+type uploadTestRoute struct {
+	path    string
+	handler http.HandlerFunc
+}
+
+func multiUserUploadRoutes(t *testing.T, review *recordingSubjectAccessReviewClient) []uploadTestRoute {
+	t.Helper()
 	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader, common.PodNamespace} {
 		previous := viper.Get(key)
 		t.Cleanup(func() { viper.Set(key, previous) })
@@ -183,19 +189,19 @@ func TestRejectedUploadHTTPBody(t *testing.T) {
 	t.Cleanup(func() { clients.Close() })
 	_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
 	require.NoError(t, err)
-	clients.SubjectAccessReviewClientFake = &recordingSubjectAccessReviewClient{allowed: false}
-	server = updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+	clients.SubjectAccessReviewClientFake = review
+	server = updateClientManager(clients, util.NewUUIDGenerator())
 	viper.Set(common.MultiUserMode, true)
-
-	buffer, writer := setupWriter("")
-	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
-	for _, route := range []struct {
-		path    string
-		handler http.HandlerFunc
-	}{
+	return []uploadTestRoute{
 		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
 		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
-	} {
+	}
+}
+
+func TestRejectedUploadHTTPBody(t *testing.T) {
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, route := range multiUserUploadRoutes(t, &recordingSubjectAccessReviewClient{allowed: false}) {
 		form := writer.FormDataContentType()
 		length := int64(buffer.Len())
 		for _, tc := range []struct {
@@ -1187,17 +1193,19 @@ sdkVersion: kfp-1.6.5
 
 func TestPipelineUploadAuthorizationErrorDoesNotExposeInfrastructureDetails(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name   string
+		err    error
+		status int
+		want   string
 	}{
-		{"unauthenticated", util.NewUnauthenticatedError(fmt.Errorf("private authentication detail"), "private identity"), "Authenticate the client"},
-		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), "Retry later"},
-		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), "Retry later"},
-		{"unknown", fmt.Errorf("private unexpected error"), "Retry later"},
+		{"unauthenticated", util.NewUnauthenticatedError(fmt.Errorf("private authentication detail"), "private identity"), http.StatusUnauthorized, "Authenticate the client"},
+		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusBadRequest, "Retry later"},
+		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusBadRequest, "Retry later"},
+		{"unknown", fmt.Errorf("private unexpected error"), http.StatusBadRequest, "Retry later"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := pipelineUploadAuthorizationError(util.Wrap(tc.err, "Authorization Failure"), "tenant-ns", false)
+			status, err := pipelineUploadAuthorizationError(util.Wrap(tc.err, "Authorization Failure"), "tenant-ns", false)
+			assert.Equal(t, tc.status, status)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.NotContains(t, err.Error(), "private")
 			assert.NotContains(t, err.Error(), "permission to create")

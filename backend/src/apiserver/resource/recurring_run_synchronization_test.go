@@ -70,6 +70,13 @@ func (c *adoptionInterruptedCR) Update(ctx context.Context, swf *swfapi.Schedule
 	return c.ScheduledWorkflowInterface.Update(ctx, swf)
 }
 
+func (c *adoptionInterruptedCR) UpdateStatus(ctx context.Context, swf *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	if c.failUpdate {
+		return nil, fmt.Errorf("interrupted Kubernetes status update")
+	}
+	return c.ScheduledWorkflowInterface.UpdateStatus(ctx, swf)
+}
+
 func TestAdoptionReadinessCancelsBlockedStateRead(t *testing.T) {
 	manager, clients := onlineAdoptionManager(t)
 	db := clients.DB()
@@ -335,6 +342,10 @@ func (c *countingStartupClient) Update(ctx context.Context, workflow *swfapi.Sch
 	c.writes++
 	return c.ScheduledWorkflowInterface.Update(ctx, workflow)
 }
+func (c *countingStartupClient) UpdateStatus(ctx context.Context, workflow *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	c.writes++
+	return c.ScheduledWorkflowInterface.UpdateStatus(ctx, workflow)
+}
 
 func TestRecurringRunStartupRepairScale(t *testing.T) {
 	manager, clients := onlineAdoptionManager(t)
@@ -369,4 +380,103 @@ func TestRecurringRunStartupRepairScale(t *testing.T) {
 	require.Equal(t, schedules, counter.reads)
 	require.Zero(t, counter.writes)
 	t.Logf("%d synchronized schedules, 3 pages: %d SQL receipt updates, %d CR reads, %d CR writes, %s excluding ticker waits (SQLite and fake Kubernetes)", schedules, writes, counter.reads, counter.writes, elapsed)
+}
+
+type statusSubresourceCountingClient struct {
+	swfclient.ScheduledWorkflowInterface
+	updates       int
+	statusUpdates int
+}
+
+func (c *statusSubresourceCountingClient) ScheduledWorkflow(string) swfclient.ScheduledWorkflowInterface {
+	return c
+}
+
+func (c *statusSubresourceCountingClient) Update(ctx context.Context, workflow *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	c.updates++
+	return c.ScheduledWorkflowInterface.Update(ctx, workflow)
+}
+
+func (c *statusSubresourceCountingClient) UpdateStatus(ctx context.Context, workflow *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	c.statusUpdates++
+	return c.ScheduledWorkflowInterface.UpdateStatus(ctx, workflow)
+}
+
+func TestSynchronizeRecurringRun_UpdatesStatusViaSubresource(t *testing.T) {
+	t.Run("status only uses UpdateStatus without main Update", func(t *testing.T) {
+		manager, clients := onlineAdoptionManager(t)
+		job := onlineLegacyJob(t, clients, true)
+		ctx := context.Background()
+		_, err := manager.PrepareRecurringRunStartupRepairs(ctx, "", 100)
+		require.NoError(t, err)
+		require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+
+		// Reset CR status trigger while keeping Spec canonical, and mark receipt pending.
+		wf := clients.SwfClient().ScheduledWorkflow(job.Namespace)
+		cr, err := wf.Get(ctx, job.K8SName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cr = cr.DeepCopy()
+		cr.Status.Trigger.LastIndex = util.Int64Pointer(0)
+		cr.Status.Trigger.LastTriggeredTime = nil
+		_, err = wf.UpdateStatus(ctx, cr)
+		require.NoError(t, err)
+
+		db, err := manager.recurringRunAdoptionDB(ctx)
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(`UPDATE recurring_run_states SET LastRunIndex = 4, LastScheduledAtInSec = 150 WHERE JobUUID = ?`, job.UUID).Error)
+		_, err = manager.PrepareRecurringRunStartupRepairs(ctx, "", 100)
+		require.NoError(t, err)
+
+		counter := &statusSubresourceCountingClient{ScheduledWorkflowInterface: wf}
+		manager.swfClient = counter
+		require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+		require.Zero(t, counter.updates)
+		require.Equal(t, 1, counter.statusUpdates)
+
+		updated, err := wf.Get(ctx, job.K8SName, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.NotNil(t, updated.Status.Trigger.LastIndex)
+		require.EqualValues(t, 4, *updated.Status.Trigger.LastIndex)
+		require.NotNil(t, updated.Status.Trigger.LastTriggeredTime)
+		require.EqualValues(t, 150, updated.Status.Trigger.LastTriggeredTime.Unix())
+	})
+
+	t.Run("spec and status change performs Update followed by UpdateStatus", func(t *testing.T) {
+		manager, clients := onlineAdoptionManager(t)
+		job := onlineLegacyJob(t, clients, true)
+		ctx := context.Background()
+		require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+
+		wf := clients.SwfClient().ScheduledWorkflow(job.Namespace)
+		cr, err := wf.Get(ctx, job.K8SName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cr = cr.DeepCopy()
+		cr.Spec.ServiceAccount = "stale-sa"
+		_, err = wf.Update(ctx, cr)
+		require.NoError(t, err)
+		cr.Status.Trigger.LastIndex = util.Int64Pointer(0)
+		cr.Status.Trigger.LastTriggeredTime = nil
+		_, err = wf.UpdateStatus(ctx, cr)
+		require.NoError(t, err)
+
+		db, err := manager.recurringRunAdoptionDB(ctx)
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(`UPDATE recurring_run_states SET LastRunIndex = 7, LastScheduledAtInSec = 220 WHERE JobUUID = ?`, job.UUID).Error)
+		_, err = manager.PrepareRecurringRunStartupRepairs(ctx, "", 100)
+		require.NoError(t, err)
+
+		counter := &statusSubresourceCountingClient{ScheduledWorkflowInterface: wf}
+		manager.swfClient = counter
+		require.NoError(t, manager.SynchronizeRecurringRun(ctx, job.UUID))
+		require.Equal(t, 1, counter.updates)
+		require.Equal(t, 1, counter.statusUpdates)
+
+		updated, err := wf.Get(ctx, job.K8SName, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, job.ServiceAccount, updated.Spec.ServiceAccount)
+		require.NotNil(t, updated.Status.Trigger.LastIndex)
+		require.EqualValues(t, 7, *updated.Status.Trigger.LastIndex)
+		require.NotNil(t, updated.Status.Trigger.LastTriggeredTime)
+		require.EqualValues(t, 220, updated.Status.Trigger.LastTriggeredTime.Unix())
+	})
 }

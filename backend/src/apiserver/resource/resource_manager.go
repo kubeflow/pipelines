@@ -1998,6 +1998,12 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 	job.UUID = string(swf.UID)
 	job.K8SName = swf.Name
 	job.Conditions = model.StatusState(swf.ConditionSummary()).ToString()
+	job.DesiredGeneration = swf.Generation
+	job.ObservedGeneration = swf.Status.ObservedGeneration
+	if swf.Status.ObservedGeneration > 0 && swf.Status.ObservedGeneration == swf.Generation {
+		obs := swf.Spec.Enabled
+		job.ObservedEnabled = &obs
+	}
 
 	created, err := r.jobStore.CreateJob(job)
 	if errors.Is(err, storage.ErrJobCreateRolledBack) && swf.UID != "" {

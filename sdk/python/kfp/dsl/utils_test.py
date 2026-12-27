@@ -105,6 +105,14 @@ class UtilsTest(parameterized.TestCase):
             'is_valid': False,
         },
         {
+            'pipeline_name': 'my-pipeline\n',
+            'is_valid': False,
+        },
+        {
+            'pipeline_name': 'p' * 128 + '\n',
+            'is_valid': False,
+        },
+        {
             'pipeline_name': 'my_pipeline',
             'is_valid': False,
         },
@@ -117,13 +125,13 @@ class UtilsTest(parameterized.TestCase):
             'is_valid': False,
         },
     )
-    def test(self, pipeline_name, is_valid):
+    def test_validate_pipeline_name(self, pipeline_name, is_valid):
 
         if is_valid:
             utils.validate_pipeline_name(pipeline_name)
         else:
             with self.assertRaisesRegex(ValueError, 'Invalid pipeline name: '):
-                utils.validate_pipeline_name('my_pipeline')
+                utils.validate_pipeline_name(pipeline_name)
 
 
 class NormalizeResourceQuantityTest(parameterized.TestCase):

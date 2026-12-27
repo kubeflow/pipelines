@@ -154,6 +154,51 @@ func TestConfiguredUploadHTTPSizeErrors(t *testing.T) {
 	}
 }
 
+func TestMultiUserUploadSizeLimits(t *testing.T) {
+	spec := []byte(v2SpecHelloWorld)
+	packed := sizeLimitedPackage(t, "zip", "pipeline.yaml", spec)
+	buf, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.zip", string(packed), writer)
+	review := &recordingSubjectAccessReviewClient{allowed: true}
+	for _, route := range multiUserUploadRoutes(t, review) {
+		for _, tc := range []struct {
+			name          string
+			authenticated bool
+			upload, spec  int
+			status        int
+			message       string
+		}{
+			{"no identity", false, len(packed) - 1, len(spec), http.StatusUnauthorized, "Pipeline upload authentication failed"},
+			{"package too large", true, len(packed) - 1, len(spec), http.StatusRequestEntityTooLarge, common.MaxPipelineUploadBytesEnv},
+			{"spec too large", true, len(packed), len(spec) - 1, http.StatusRequestEntityTooLarge, common.MaxPipelineSpecBytesEnv},
+			{"exact limits", true, len(packed), len(spec), http.StatusOK, ""},
+		} {
+			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
+				t.Setenv(common.MaxPipelineUploadBytesEnv, strconv.Itoa(tc.upload))
+				t.Setenv(common.MaxPipelineSpecBytesEnv, strconv.Itoa(tc.spec))
+				req := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(buf.Bytes()))
+				req.Header.Set("Content-Type", writer.FormDataContentType())
+				if tc.authenticated {
+					req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+				}
+				before := len(review.requests)
+				w := httptest.NewRecorder()
+				route.handler(w, req)
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+				if tc.message != "" {
+					require.Contains(t, w.Body.String(), tc.message)
+				}
+				if tc.authenticated {
+					require.Len(t, review.requests, before+1)
+				} else {
+					require.Len(t, review.requests, before)
+					require.Nil(t, req.MultipartForm)
+				}
+			})
+		}
+	}
+}
+
 func TestConfiguredPipelineTraversalLimit(t *testing.T) {
 	// A tiny compressed package can spend the extraction budget before the
 	// pipeline entry is found. Raising the input limit must not relax traversal.

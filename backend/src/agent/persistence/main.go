@@ -18,6 +18,9 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
+	"os"
+	"strconv"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/agent/persistence/client"
@@ -86,10 +89,20 @@ const (
 const (
 	DefaultConnectionTimeout              = 6 * time.Minute
 	DefaultSATokenRefresherIntervalInSecs = 60 * 60 // 1 Hour in seconds
+	leaseName                             = "kfp-persistenceagent"
 )
 
 func main() {
 	flag.Parse()
+
+	leaderElect, leaderElectError := leaderElectionEnabled(os.Getenv("LEADER_ELECT"))
+	if leaderElectError != nil {
+		log.Fatal(leaderElectError)
+	}
+
+	// Register before informers and leader election start: they use the
+	// scheme, and the agent is created later, when this replica leads.
+	registerScheme()
 
 	// set up signals so we handle the first shutdown signal gracefully
 	ctx := signals.SetupSignalHandler()
@@ -104,6 +117,11 @@ func main() {
 	}
 	cfg.QPS = float32(clientQPS)
 	cfg.Burst = clientBurst
+
+	kubeClient, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		log.Fatalf("Error building Kubernetes clientset: %s", err.Error())
+	}
 
 	swfClient, err := swfclientset.NewForConfig(cfg)
 	if err != nil {
@@ -168,10 +186,6 @@ func main() {
 			log.Fatalf("Invalid --%s=%d: the grace period must not be negative",
 				imagePullFailureGracePeriodInSecFlagName, imagePullFailureGracePeriodInSec)
 		}
-		kubeClient, err := kubernetes.NewForConfig(cfg)
-		if err != nil {
-			log.Fatalf("Error building Kubernetes clientset: %s", err.Error())
-		}
 		executionClient, err := util.NewExecutionClientFromConfig(
 			util.CurrentExecutionType(), cfg)
 		if err != nil {
@@ -219,22 +233,78 @@ func main() {
 		log.Infof("Image pull failure handling enabled (grace period: %v)", gracePeriod)
 	}
 
-	controller, err := NewPersistenceAgent(
-		swfInformerFactory,
-		execInformer,
-		pipelineClient,
-		util.NewRealTime(),
-		imagePullFailureChecker)
-	if err != nil {
-		log.Fatalf("Failed to instantiate the controller: %v", err)
+	newAgent := func() *PersistenceAgent {
+		agent, agentErr := NewPersistenceAgent(
+			swfInformerFactory,
+			execInformer,
+			pipelineClient,
+			util.NewRealTime(),
+			imagePullFailureChecker)
+		if agentErr != nil {
+			log.Fatalf("Failed to instantiate the controller: %v", agentErr)
+		}
+		return agent
 	}
+
+	// Request both informers so that the factories start them now: with leader
+	// election, the agent is created only when this replica becomes leader.
+	swfInformerFactory.Scheduledworkflow().V1beta1().ScheduledWorkflows().Informer()
+	execInformer.HasSynced()
 
 	go swfInformerFactory.Start(stopCh)
 	go execInformer.InformerFactoryStart(stopCh)
 
-	if err = controller.Run(numWorker, stopCh); err != nil {
-		log.Fatalf("Error running controller: %s", err.Error())
+	if !leaderElect {
+		if err = newAgent().Run(numWorker, stopCh); err != nil {
+			log.Fatalf("Error running controller: %s", err.Error())
+		}
+		return
 	}
+
+	leaseNamespace := os.Getenv("POD_NAMESPACE")
+	if leaseNamespace == "" {
+		log.Fatal("LEADER_ELECT is true but POD_NAMESPACE is not set: set POD_NAMESPACE from the Pod's metadata.namespace, or set LEADER_ELECT to false")
+	}
+	identity, identityError := util.LeaderElectionIdentity()
+	if identityError != nil {
+		log.Fatalf("Error getting the leader election identity: %v", identityError)
+	}
+	electionError := util.RunWithLeaderElection(ctx, kubeClient, util.LeaderElectionConfig{
+		LeaseName: leaseName,
+		Namespace: leaseNamespace,
+		Identity:  identity,
+		Run: func(leaderContext context.Context) {
+			// A standby creates no agent, so it queues no work. Adding the
+			// event handlers to the running informers replays every current
+			// object, so the new leader starts with all resources queued.
+			if err := newAgent().Run(numWorker, leaderContext.Done()); err != nil {
+				log.Fatalf("Error running controller: %s", err.Error())
+			}
+		},
+		OnLost: func() {
+			// Exit so that Kubernetes restarts the container as a standby. The
+			// work queue has been shut down and cannot be reused, and workers
+			// may still have requests in flight.
+			log.Fatal("Lost the leader lease, exiting")
+		},
+	})
+	if electionError != nil {
+		log.Fatalf("Error running leader election: %v", electionError)
+	}
+}
+
+// leaderElectionEnabled parses the LEADER_ELECT environment variable. It is
+// read from the environment instead of a flag so that it also applies when a
+// deployment overrides the image command, as the TLS install does.
+func leaderElectionEnabled(value string) (bool, error) {
+	if value == "" {
+		return false, nil
+	}
+	enabled, parseError := strconv.ParseBool(value)
+	if parseError != nil {
+		return false, fmt.Errorf("invalid LEADER_ELECT value %q: set it to \"true\" or \"false\"", value)
+	}
+	return enabled, nil
 }
 
 func init() {

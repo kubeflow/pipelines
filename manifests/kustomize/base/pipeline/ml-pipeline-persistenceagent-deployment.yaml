@@ -64,7 +64,20 @@ spec:
             done
       containers:
       - env:
+          - name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
           - name: NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+          # Only the replica holding the kfp-persistenceagent Lease, in the
+          # POD_NAMESPACE namespace, persists workflow and schedule state.
+          # Multi-user mode sets NAMESPACE to ''.
+          - name: LEADER_ELECT
+            value: "true"
+          - name: POD_NAMESPACE
             valueFrom:
               fieldRef:
                 fieldPath: metadata.namespace

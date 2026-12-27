@@ -113,7 +113,8 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
 		discardRejectedUpload(r)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace)))
+		status, publicErr := pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace))
+		s.writeErrorToResponse(w, status, publicErr)
 		return
 	}
 
@@ -252,7 +253,8 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
 		discardRejectedUpload(r)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, "", false))
+		status, publicErr := pipelineUploadAuthorizationError(err, "", false)
+		s.writeErrorToResponse(w, status, publicErr)
 		return
 	}
 
@@ -386,22 +388,22 @@ func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, resou
 }
 
 // Keep authentication and authorization infrastructure details in the server logs.
-// The upload endpoints retain their existing HTTP status while providing a safe
-// description of the permission or client configuration that needs attention.
-func pipelineUploadAuthorizationError(err error, namespace string, shared bool) error {
+// Distinguish a missing identity from a malformed package. Preserve the existing
+// response for authenticated callers who lack upload permission.
+func pipelineUploadAuthorizationError(err error, namespace string, shared bool) (int, error) {
 	if util.IsUserErrorCodeMatch(err, codes.Unauthenticated) {
-		return errors.New("Pipeline upload authentication failed. Authenticate the client and retry; ask your administrator to verify the authentication configuration if the problem persists")
+		return http.StatusUnauthorized, errors.New("Pipeline upload authentication failed. Authenticate the client and retry; ask your administrator to verify the authentication configuration if the problem persists")
 	}
 	if !util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
-		return errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
+		return http.StatusBadRequest, errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
 	}
 	if namespace == "" {
-		return errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
+		return http.StatusBadRequest, errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
 	}
 	if shared {
-		return fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
+		return http.StatusBadRequest, fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
 	}
-	return fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
+	return http.StatusBadRequest, fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
 }
 
 // writePipelineReadError exposes only known size-limit details, never arbitrary
