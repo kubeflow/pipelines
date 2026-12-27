@@ -299,3 +299,46 @@ func TestPipelineSourceValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestPipelineDownloadWithQuery(t *testing.T) {
+	defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+	viper.Set(common.MultiUserMode, false)
+	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
+	viper.Set(common.PipelineURLValidationEnabled, false)
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("download") != "source-marker" {
+			http.Error(w, "missing query", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, testIRPipeline)
+	}))
+	defer files.Close()
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	server := createPipelineServer(manager, files.Client())
+	source := files.URL + "/spec.yaml"
+	pkg := &apiv2.Url{PipelineUrl: source + "?download=source-marker"}
+	t.Run("pipeline and version", func(t *testing.T) {
+		parent, err := server.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
+			Pipeline: &apiv2.Pipeline{}, PipelineVersion: &apiv2.PipelineVersion{PackageUrl: pkg},
+		})
+		require.NoError(t, err)
+		require.Equal(t, "spec.yaml", parent.GetName())
+		stored, err := manager.GetDefaultPipelineVersion(parent.GetPipelineId())
+		require.NoError(t, err)
+		require.Equal(t, source, string(stored.PipelineSpecURI))
+	})
+	t.Run("version", func(t *testing.T) {
+		parent, err := manager.CreatePipeline(&model.Pipeline{Name: "existing"})
+		require.NoError(t, err)
+		version, err := server.CreatePipelineVersion(t.Context(), &apiv2.CreatePipelineVersionRequest{
+			PipelineId:      parent.UUID,
+			PipelineVersion: &apiv2.PipelineVersion{PipelineId: parent.UUID, Name: "v1", PackageUrl: pkg},
+		})
+		require.NoError(t, err)
+		stored, err := manager.GetPipelineVersion(version.GetPipelineVersionId())
+		require.NoError(t, err)
+		require.Equal(t, source, string(stored.PipelineSpecURI))
+	})
+}

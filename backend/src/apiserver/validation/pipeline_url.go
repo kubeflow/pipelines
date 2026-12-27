@@ -235,11 +235,14 @@ func isBlockedIP(ip net.IP) bool {
 	return false
 }
 
+const minimumHTTPTimeout = 1
+
 // SafePipelineHTTPClient creates an HTTP client with timeout and redirect validation.
 // When URL validation is enabled, its custom dialer also enforces IP validation at
 // connection time to prevent DNS rebinding (TOCTOU) attacks.
-const minimumHTTPTimeout = 1
-
+// Redirect validation follows the caller's context. The HTTP client timeout
+// does not cancel CheckRedirect itself, so an active DNS check may continue
+// until the caller cancels or the separate DNS timeout expires.
 func SafePipelineHTTPClient() *http.Client {
 	timeoutSeconds := common.GetIntConfigWithDefault(common.PipelineURLTimeout, 30)
 	if timeoutSeconds < minimumHTTPTimeout {

@@ -148,7 +148,11 @@ func (s *BasePipelineServer) createPipeline(ctx context.Context, pipeline *model
 // Creates a pipeline and a pipeline version in a single transaction.
 func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Context, pipeline *model.Pipeline, pipelineURLStr string, versionTags map[string]string) (*model.Pipeline, *model.PipelineVersion, error) {
 	// Resolve name and namespace
-	pipelineFileName := path.Base(pipelineURLStr)
+	source, err := parsePipelineURL(pipelineURLStr)
+	if err != nil {
+		return nil, nil, err
+	}
+	pipelineFileName := path.Base(source.Path)
 
 	pipeline.Name = buildPipelineName(pipeline.Name, pipeline.DisplayName, pipelineFileName)
 	if pipeline.DisplayName == "" {
@@ -156,7 +160,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 	}
 
 	pipeline.Namespace = s.resourceManager.ReplaceNamespace(pipeline.Namespace)
-	err := validation.ValidateNamespaceRequired(pipeline.Namespace)
+	err = validation.ValidateNamespaceRequired(pipeline.Namespace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,28 +178,14 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 	// Create a pipeline version with the same name and description
 	pipelineVersion := &model.PipelineVersion{
-		Name:            pipeline.Name,
-		DisplayName:     pipeline.DisplayName,
-		PipelineSpecURI: model.LargeText(pipelineURLStr),
-		Description:     pipeline.Description,
-		Status:          model.PipelineVersionCreating,
-		Tags:            versionTags,
+		Name:        pipeline.Name,
+		DisplayName: pipeline.DisplayName,
+		Description: pipeline.Description,
+		Status:      model.PipelineVersionCreating,
+		Tags:        versionTags,
 	}
 
-	// Download and parse pipeline spec
-	pipelineURL, err := url.ParseRequestURI(pipelineURLStr)
-	if err != nil {
-		return nil, nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
-	}
-
-	pipelineFile, err := s.downloadPipelineFile(ctx, pipelineURL, pipelineFileName)
-	if err != nil {
-		return nil, nil, err
-	}
-	pipelineVersion.PipelineSpec = model.LargeText(pipelineFile)
-
-	// Validate the pipeline version
-	if err := s.validatePipelineVersionBeforeCreating(pipelineVersion); err != nil {
+	if err := s.downloadPipelineSpec(ctx, source, pipelineVersion); err != nil {
 		return nil, nil, err
 	}
 
@@ -205,7 +195,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 // Both create routes fetch a user-supplied package. A failure to retrieve
 // the bytes is distinct from a complete but invalid package.
-func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL, filename string) ([]byte, error) {
+func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL) ([]byte, error) {
 	if err := validation.ValidatePipelineURLWithContext(ctx, source.String()); err != nil {
 		return nil, pipelineDownloadError(err)
 	}
@@ -220,7 +210,7 @@ func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *u
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK:
-		return ReadPipelineFileWithConfiguredLimits(filename, resp.Body)
+		return ReadPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body)
 	case resp.StatusCode == http.StatusServiceUnavailable:
 		return nil, util.NewUnavailableError("Pipeline source is unavailable. Retry later")
 	case resp.StatusCode == http.StatusGatewayTimeout:
@@ -538,27 +528,32 @@ func (s *PipelineServer) DeletePipeline(ctx context.Context, request *apiv2.Dele
 	return &emptypb.Empty{}, nil
 }
 
-// Validates a pipeline version before creating a record in the DB.
-// Requires Name and PipelineId to be non-empty and presence of PipelineSpec or a valid URI to the pipeline spec.
-func (s *BasePipelineServer) validatePipelineVersionBeforeCreating(p *model.PipelineVersion) error {
-	if p.Name == "" {
+func parsePipelineURL(raw string) (*url.URL, error) {
+	source, err := url.Parse(raw)
+	if err != nil || source.Hostname() == "" || source.Scheme == "" {
+		return nil, util.NewInvalidInputError("Specify a valid absolute URL for the pipeline spec")
+	}
+	return source, nil
+}
+
+// Download with the original URL, but keep user info, signed query parameters
+// and fragments out of errors, object store keys and persisted metadata.
+func (s *BasePipelineServer) downloadPipelineSpec(ctx context.Context, source *url.URL, version *model.PipelineVersion) error {
+	if version.Name == "" {
 		return util.NewInvalidInputError("name is required")
 	}
-
-	if p.PipelineSpec != "" {
-		return nil
+	data, err := s.downloadPipelineFile(ctx, source)
+	if err != nil {
+		return util.Wrap(err, "Failed to read the downloaded pipeline spec")
 	}
-	if p.PipelineSpecURI != "" {
-		if _, err := url.ParseRequestURI(string(p.PipelineSpecURI)); err == nil {
-			return nil
-		}
+	if len(data) == 0 {
+		// An empty spec would cause a fallback lookup by URI in the object store.
+		return util.NewInvalidInputError("Downloaded pipeline spec is empty. Specify a nonempty pipeline file")
 	}
-	if p.CodeSourceUrl != "" {
-		if _, err := url.ParseRequestURI(p.CodeSourceUrl); err == nil {
-			return nil
-		}
-	}
-	return util.NewInvalidInputError("Provide a pipeline spec or a valid source URL")
+	publicURL := url.URL{Scheme: source.Scheme, Host: source.Host, Path: source.Path, RawPath: source.RawPath}
+	version.PipelineSpecURI = model.LargeText(publicURL.String())
+	version.PipelineSpec = model.LargeText(data)
+	return nil
 }
 
 func NewPipelineServer(resourceManager *resource.ResourceManager, options *PipelineServerOptions) *PipelineServer {
@@ -623,28 +618,13 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 		return nil, util.Wrapf(err, "Failed to create a pipeline version due authorization error for pipeline id %v", pv.PipelineId)
 	}
 
-	// Read pipeline file
-	// nolint:staticcheck // [ST1003] Field name matches upstream legacy naming
-	pipelineUrl, err := url.ParseRequestURI(string(pv.PipelineSpecURI))
+	source, err := parsePipelineURL(string(pv.PipelineSpecURI))
 	if err != nil {
-		return nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
+		return nil, err
 	}
-
-	pipelineFileName := path.Base(pipelineUrl.String())
-	pipelineFile, err := s.downloadPipelineFile(ctx, pipelineUrl, pipelineFileName)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to create a pipeline version due error reading the pipeline spec")
+	if err := s.downloadPipelineSpec(ctx, source, pv); err != nil {
+		return nil, err
 	}
-	pv.PipelineSpec = model.LargeText(pipelineFile)
-	if pv.Name == "" {
-		pv.Name = pipelineFileName
-	}
-
-	// Validate the pipeline version
-	if err := s.validatePipelineVersionBeforeCreating(pv); err != nil {
-		return nil, util.Wrap(err, "Failed to create a pipeline version due to data validation error. Check the error stack")
-	}
-
 	return s.resourceManager.CreatePipelineVersion(pv)
 }
 
