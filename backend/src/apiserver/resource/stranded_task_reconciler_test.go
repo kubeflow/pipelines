@@ -21,6 +21,7 @@ import (
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -285,4 +286,169 @@ func TestReportWorkflowResource_SucceededTaskClearsRecoveredLifecycleWarning(t *
 	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), got.State)
 	assert.Nil(t, got.LifecycleMessage, "a recovered warning must not stay on a succeeded task")
 	assert.Nil(t, got.LifecycleCategory)
+}
+
+// The launcher stores FAILED before Argo decides on a retry. While the Retry group may still run
+// another attempt, the failed child is active work and its parent must stay RUNNING. Once the
+// group gives up, the failure is final.
+func TestAggregateDAGTaskStatuses_FailedChildInActiveRetryGroupKeepsParentRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		retryPhase v1alpha1.NodePhase
+		podPhase   v1alpha1.NodePhase
+		want       apiv2.PipelineTask_TaskState
+	}{
+		{"attempt pod still exiting", v1alpha1.NodeRunning, v1alpha1.NodeRunning, apiv2.PipelineTask_RUNNING},
+		{"retry backoff", v1alpha1.NodeRunning, v1alpha1.NodeFailed, apiv2.PipelineTask_RUNNING},
+		{"retries exhausted", v1alpha1.NodeFailed, v1alpha1.NodeFailed, apiv2.PipelineTask_FAILED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, manager, run := initWithOneTimeRunWithUUID(t)
+			defer store.Close()
+			root := createReconcilerTestTask(t, store, &model.Task{
+				RunUUID: run.UUID, Name: "root", ScopePath: "root",
+				Type:  model.TaskType(apiv2.PipelineTask_ROOT),
+				State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+			})
+			createReconcilerTestTask(t, store, &model.Task{
+				RunUUID: run.UUID, Name: "step", ScopePath: "root.step", ParentTaskUUID: &root.UUID,
+				Type:          model.TaskType(apiv2.PipelineTask_RUNTIME),
+				State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+				FinishedInSec: 5,
+				Pods:          reconcilerTestPods(t, &apiv2.PipelineTask_TaskPod{Name: "step-attempt-0", Type: apiv2.PipelineTask_EXECUTOR}),
+			})
+
+			workflow := reconcilerTestWorkflow(run, v1alpha1.WorkflowRunning, map[string]v1alpha1.NodeStatus{
+				"step-retry": {
+					ID: "step-retry", Name: "step-retry", DisplayName: "step",
+					Type: v1alpha1.NodeTypeRetry, Phase: tc.retryPhase,
+					Children: []string{"step-attempt-0"},
+				},
+				"step-attempt-0": {
+					ID: "step-attempt-0", Name: "step-attempt-0", DisplayName: "step(0)",
+					Type: v1alpha1.NodeTypePod, Phase: tc.podPhase, Message: "exit code 1",
+				},
+			})
+			evidence := scopeEvidence{nodes: workflow.ExecutionStatus().NodeStatuses()}
+			_, err := manager.aggregateDAGTaskStatuses(run.UUID, 0, false, evidence)
+			require.NoError(t, err)
+
+			got, err := manager.GetTask(root.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, model.TaskStatus(tc.want), got.State)
+		})
+	}
+}
+
+// A scope whose first child driver fails before creating a record has no recorded children. It
+// must still follow the engine's failed node, but never succeed from an empty child set.
+func TestAggregateDAGTaskStatuses_ChildlessScopeUsesEngineEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dagPhase v1alpha1.NodePhase
+		final    bool
+		want     apiv2.PipelineTask_TaskState
+	}{
+		{"engine reports the scope failed", v1alpha1.NodeFailed, false, apiv2.PipelineTask_FAILED},
+		{"no engine node at workflow end", "", true, apiv2.PipelineTask_RUNNING},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, manager, run := initWithOneTimeRunWithUUID(t)
+			defer store.Close()
+			dag := createReconcilerTestTask(t, store, &model.Task{
+				RunUUID: run.UUID, Name: "producer", ScopePath: "root.producer",
+				Type:  model.TaskType(apiv2.PipelineTask_DAG),
+				State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+				Pods: reconcilerTestPods(t, &apiv2.PipelineTask_TaskPod{
+					Name: "producer-driver-pod", Type: apiv2.PipelineTask_DRIVER,
+				}),
+			})
+
+			nodes := map[string]v1alpha1.NodeStatus{
+				"producer-driver-pod": {
+					ID: "producer-driver-pod", Name: "producer-driver-pod", DisplayName: "producer-driver",
+					Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeSucceeded, BoundaryID: "root-dag",
+				},
+			}
+			if tc.dagPhase != "" {
+				nodes["producer-dag"] = v1alpha1.NodeStatus{
+					ID: "producer-dag", Name: "producer-dag", DisplayName: "producer",
+					Type: v1alpha1.NodeTypeDAG, Phase: tc.dagPhase, BoundaryID: "root-dag",
+					Message: "child driver failed",
+				}
+			}
+			workflow := reconcilerTestWorkflow(run, v1alpha1.WorkflowRunning, nodes)
+			_, _, err := manager.reconcileStrandedTasks(context.Background(), run, workflow, tc.final, false)
+			require.NoError(t, err)
+
+			got, err := manager.GetTask(dag.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, model.TaskStatus(tc.want), got.State)
+		})
+	}
+}
+
+// racingTaskStore stores SUCCEEDED for one task just before a conditional write to it, as a
+// launcher report landing between the reconciler's read and its write would.
+type racingTaskStore struct {
+	storage.TaskStoreInterface
+	taskUUID string
+}
+
+func (s *racingTaskStore) UpdateTaskWithRetryFenceIfState(task *model.Task, gen int64, expected model.TaskStatus) (*model.Task, bool, error) {
+	if task.UUID == s.taskUUID {
+		if _, err := s.TaskStoreInterface.UpdateTask(&model.Task{
+			UUID: task.UUID, State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), FinishedInSec: 9,
+		}); err != nil {
+			return nil, false, err
+		}
+	}
+	return s.TaskStoreInterface.UpdateTaskWithRetryFenceIfState(task, gen, expected)
+}
+
+// When another writer wins the race for a nested scope, its ancestors are aggregated from the
+// stored state, not from the state the skipped write would have set.
+func TestAggregateDAGTaskStatuses_SkippedWriteDoesNotFailAncestors(t *testing.T) {
+	store, manager, run := initWithOneTimeRunWithUUID(t)
+	defer store.Close()
+	root := createReconcilerTestTask(t, store, &model.Task{
+		RunUUID: run.UUID, Name: "root", ScopePath: "root",
+		Type:  model.TaskType(apiv2.PipelineTask_ROOT),
+		State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+	})
+	dag := createReconcilerTestTask(t, store, &model.Task{
+		RunUUID: run.UUID, Name: "producer", ScopePath: "root.producer", ParentTaskUUID: &root.UUID,
+		Type:  model.TaskType(apiv2.PipelineTask_DAG),
+		State: model.TaskStatus(apiv2.PipelineTask_RUNNING),
+		Pods: reconcilerTestPods(t, &apiv2.PipelineTask_TaskPod{
+			Name: "producer-driver-pod", Type: apiv2.PipelineTask_DRIVER,
+		}),
+	})
+	createReconcilerTestTask(t, store, &model.Task{
+		RunUUID: run.UUID, Name: "child", ScopePath: "root.producer.child", ParentTaskUUID: &dag.UUID,
+		Type:          model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:         model.TaskStatus(apiv2.PipelineTask_SUCCEEDED),
+		FinishedInSec: 5,
+	})
+	manager.taskStore = &racingTaskStore{TaskStoreInterface: manager.taskStore, taskUUID: dag.UUID}
+
+	workflow := reconcilerTestWorkflow(run, v1alpha1.WorkflowRunning, map[string]v1alpha1.NodeStatus{
+		"producer-driver-pod": {
+			ID: "producer-driver-pod", Name: "producer-driver-pod", DisplayName: "producer-driver",
+			Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeSucceeded, BoundaryID: "root-dag",
+		},
+		"producer-dag": {
+			ID: "producer-dag", Name: "producer-dag", DisplayName: "producer",
+			Type: v1alpha1.NodeTypeDAG, Phase: v1alpha1.NodeFailed, BoundaryID: "root-dag",
+		},
+	})
+	_, _, err := manager.reconcileStrandedTasks(context.Background(), run, workflow, false, false)
+	require.NoError(t, err)
+
+	got, err := manager.GetTask(dag.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), got.State, "the winning write must be kept")
+	got, err = manager.GetTask(root.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), got.State, "the root must not fail from a rejected child state")
 }

@@ -188,6 +188,10 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 	if createdTask.GetState() == apiV2.PipelineTask_FAILED {
 		createdTask.State = apiV2.PipelineTask_RUNNING
 		createdTask.EndTime = nil
+		// The failure message belongs to the failed attempt. Custom properties are kept.
+		if createdTask.StatusMetadata != nil {
+			createdTask.StatusMetadata.Message = ""
+		}
 	}
 	updatedTask, updatePodsErr := kfpAPI.UpdateTask(ctx, &apiV2.UpdateTaskRequest{
 		TaskId: createdTask.GetTaskId(),

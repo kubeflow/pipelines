@@ -431,19 +431,23 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 	}
 
 	nowSec := r.time.Now().Unix()
+	// Scopes whose conditional write was skipped keep the state another writer stored; they are
+	// not decided again in this pass.
+	skipped := make(map[string]bool)
 	changed := true
 	anyTaskUpdated := false
 	for changed {
 		changed = false
 		for parentID, parent := range dagTasks {
-			children := childrenByParent[parentID]
-			if len(children) == 0 {
+			if skipped[parentID] {
 				continue
 			}
+			children := childrenByParent[parentID]
 
 			anyFailed := false
 			anyRunning := false
-			allSkipped := true
+			// A scope without recorded children is decided from engine evidence only.
+			allSkipped := len(children) > 0
 			var failedChildMsg string
 
 			for _, child := range children {
@@ -451,6 +455,12 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 				case apiv2beta1.PipelineTask_RUNNING, apiv2beta1.PipelineTask_RUNTIME_STATE_UNSPECIFIED:
 					anyRunning = true
 				case apiv2beta1.PipelineTask_FAILED:
+					if failedAttemptMayRetry(child, evidence.nodes) {
+						// The launcher stores FAILED before Argo decides on a retry; while the
+						// Retry group may still run another attempt, the child is active work.
+						anyRunning = true
+						continue
+					}
 					anyFailed = true
 					allSkipped = false
 					if failedChildMsg == "" {
@@ -505,7 +515,7 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 				continue
 			}
 
-			newState, message, decided := settleScope(parent, allSkipped, isFinalState, evidence)
+			newState, message, decided := settleScope(parent, allSkipped, len(children) > 0, isFinalState, evidence)
 			if !decided || parent.State == model.TaskStatus(newState) {
 				continue
 			}
@@ -534,7 +544,17 @@ func (r *ResourceManager) aggregateDAGTaskStatuses(runID string, reportedGenerat
 			if applied {
 				changed = true
 				anyTaskUpdated = true
+				continue
 			}
+			// Another writer changed the scope first. Use its stored state, so ancestors are not
+			// aggregated from the state this pass failed to write.
+			fresh, err := r.taskStore.GetTask(parentID)
+			if err != nil {
+				return false, fmt.Errorf("failed to reload DAG task %s after a skipped update: %w", parentID, err)
+			}
+			*parent = *fresh
+			skipped[parentID] = true
+			changed = true
 		}
 	}
 	return anyTaskUpdated, nil
@@ -560,7 +580,9 @@ func (r *ResourceManager) writeReconciledTask(task *model.Task, reportedGenerati
 // settleScope decides the final state of a structural task whose recorded children are all
 // terminal and none failed. The engine's own node for the scope, or the workflow phase for the
 // root, wins over the task records, which miss tasks whose driver failed before recording them.
-func settleScope(parent *model.Task, allSkipped bool, isFinalState bool, evidence scopeEvidence) (apiv2beta1.PipelineTask_TaskState, string, bool) {
+// Without recorded children, only engine evidence decides: success is never inferred from an
+// empty child set.
+func settleScope(parent *model.Task, allSkipped bool, hasRecords bool, isFinalState bool, evidence scopeEvidence) (apiv2beta1.PipelineTask_TaskState, string, bool) {
 	succeeded := apiv2beta1.PipelineTask_SUCCEEDED
 	if allSkipped {
 		succeeded = apiv2beta1.PipelineTask_SKIPPED
@@ -588,7 +610,7 @@ func settleScope(parent *model.Task, allSkipped bool, isFinalState bool, evidenc
 		}
 	case "":
 		// No engine evidence for this scope: fall back to the records once the workflow ended.
-		if isFinalState {
+		if isFinalState && hasRecords {
 			return succeeded, "", true
 		}
 	}
@@ -656,6 +678,34 @@ func retryGroupHasFinished(attempt util.NodeStatus, nodes map[string]util.NodeSt
 	return true
 }
 
+// failedAttemptMayRetry reports whether a FAILED task's newest executor attempt sits in a Retry
+// group that may still run another attempt: the group has not failed, or a newer attempt follows.
+// The attempt's own node may still be running, since the launcher reports before its pod exits.
+func failedAttemptMayRetry(task *model.Task, nodes map[string]util.NodeStatus) bool {
+	if isStructuralTaskType(task.Type) || len(nodes) == 0 {
+		return false
+	}
+	var executorPod string
+	for _, pod := range task.Pods {
+		podMap, ok := pod.(map[string]interface{})
+		if !ok || !podTypeMatches(podMap, apiv2beta1.PipelineTask_EXECUTOR) {
+			continue
+		}
+		if name, _ := podMap["name"].(string); name != "" {
+			executorPod = name
+		}
+	}
+	if executorPod == "" {
+		return false
+	}
+	for key, node := range nodes {
+		if key == executorPod || node.ID == executorPod {
+			return !retryGroupAllowsFailure(key, nodes)
+		}
+	}
+	return false
+}
+
 // metadataWithMessage returns a copy of metadata with its message set, keeping other keys.
 func metadataWithMessage(metadata model.JSONData, message string) model.JSONData {
 	merged := model.JSONData{}
@@ -716,18 +766,6 @@ func isStructuralTaskType(t model.TaskType) bool {
 		apiv2beta1.PipelineTask_LOOP,
 		apiv2beta1.PipelineTask_CONDITION,
 		apiv2beta1.PipelineTask_CONDITION_BRANCH:
-		return true
-	default:
-		return false
-	}
-}
-
-func isTerminalTaskState(state model.TaskStatus) bool {
-	switch apiv2beta1.PipelineTask_TaskState(state) {
-	case apiv2beta1.PipelineTask_SUCCEEDED,
-		apiv2beta1.PipelineTask_FAILED,
-		apiv2beta1.PipelineTask_SKIPPED,
-		apiv2beta1.PipelineTask_CACHED:
 		return true
 	default:
 		return false

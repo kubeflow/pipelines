@@ -406,6 +406,10 @@ func TestImportLauncher_AutomaticRetryRegistersRunningAttempt(t *testing.T) {
 	require.NotNil(t, importer)
 	// The first attempt failed; the row keeps its pod and FAILED state.
 	importer.State = apiv2.PipelineTask_FAILED
+	importer.StatusMetadata = &apiv2.PipelineTask_StatusMetadata{
+		Message:          "first attempt failed",
+		CustomProperties: map[string]*structpb.Value{"owner": structpb.NewStringValue("team")},
+	}
 	_, err = mockAPI.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
 		TaskId: importer.GetTaskId(), Task: importer, RunId: runID,
 	})
@@ -421,6 +425,8 @@ func TestImportLauncher_AutomaticRetryRegistersRunningAttempt(t *testing.T) {
 	require.Equal(t, "retry-pod", registration.GetPods()[0].GetName())
 	require.Equal(t, apiv2.PipelineTask_RUNNING, registration.GetState())
 	require.Nil(t, registration.GetEndTime())
+	require.Empty(t, registration.GetStatusMetadata().GetMessage())
+	require.Equal(t, "team", registration.GetStatusMetadata().GetCustomProperties()["owner"].GetStringValue())
 }
 
 func TestImportLauncher_UsesCanonicalTaskNameNotDisplayName(t *testing.T) {
