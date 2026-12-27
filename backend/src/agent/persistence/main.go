@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -182,25 +183,26 @@ func main() {
 		log.Fatalf("Error creating ML pipeline API Server client: %v", err)
 	}
 
-	// Each stuck pod condition is opt-in and has its own grace period. A negative
-	// grace period would make the first observed failure count as already
-	// expired and terminate workflows immediately.
+	// Each stuck pod condition is opt-in and has its own grace period. A grace
+	// period that is negative, or large enough to overflow time.Duration, would
+	// make the first observed failure count as already expired and terminate
+	// workflows immediately, so both are rejected at startup.
 	var stuckPodConditions []worker.StuckPodCondition
 	if imagePullFailureHandlingEnabled {
-		if imagePullFailureGracePeriodInSec < 0 {
-			log.Fatalf("Invalid --%s=%d: the grace period must not be negative",
-				imagePullFailureGracePeriodInSecFlagName, imagePullFailureGracePeriodInSec)
+		gracePeriod, err := gracePeriodFromSeconds(
+			imagePullFailureGracePeriodInSecFlagName, imagePullFailureGracePeriodInSec)
+		if err != nil {
+			log.Fatal(err)
 		}
-		stuckPodConditions = append(stuckPodConditions,
-			worker.ImagePullCondition(time.Duration(imagePullFailureGracePeriodInSec)*time.Second))
+		stuckPodConditions = append(stuckPodConditions, worker.ImagePullCondition(gracePeriod))
 	}
 	if unschedulableHandlingEnabled {
-		if unschedulableGracePeriodInSec < 0 {
-			log.Fatalf("Invalid --%s=%d: the grace period must not be negative",
-				unschedulableGracePeriodInSecFlagName, unschedulableGracePeriodInSec)
+		gracePeriod, err := gracePeriodFromSeconds(
+			unschedulableGracePeriodInSecFlagName, unschedulableGracePeriodInSec)
+		if err != nil {
+			log.Fatal(err)
 		}
-		stuckPodConditions = append(stuckPodConditions,
-			worker.UnschedulableCondition(time.Duration(unschedulableGracePeriodInSec)*time.Second))
+		stuckPodConditions = append(stuckPodConditions, worker.UnschedulableCondition(gracePeriod))
 	}
 
 	var stuckPodChecker worker.StuckPodChecker
@@ -362,4 +364,19 @@ func init() {
 			"Disabled by default because a pod may legitimately wait for resources such as a GPU or an autoscaled node.")
 	flag.Int64Var(&unschedulableGracePeriodInSec, unschedulableGracePeriodInSecFlagName, 3600,
 		"Grace period in seconds before terminating a workflow due to an unschedulable pod. Default: 3600 (1 hour).")
+}
+
+// maxGracePeriodInSec is the largest whole number of seconds that still fits in
+// a time.Duration, which counts nanoseconds in an int64.
+const maxGracePeriodInSec = int64(math.MaxInt64 / int64(time.Second))
+
+// gracePeriodFromSeconds converts a grace period flag value to a time.Duration.
+// It rejects values that are negative or would overflow when multiplied by
+// time.Second. Zero is valid and means terminate on the first observation.
+func gracePeriodFromSeconds(flagName string, seconds int64) (time.Duration, error) {
+	if seconds < 0 || seconds > maxGracePeriodInSec {
+		return 0, fmt.Errorf("invalid --%s=%d: the grace period must be between 0 and %d seconds",
+			flagName, seconds, maxGracePeriodInSec)
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
