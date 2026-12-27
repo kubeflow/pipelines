@@ -122,6 +122,12 @@
 
 ## Bug fixes and other changes
 
+* One `dsl.Collected` object can be passed to several tasks or arguments, or passed
+  to a task and returned from the pipeline, instead of failing with
+  `KeyError: 'for-loop-N'`. Reusing one object for consumers at different
+  `dsl.ParallelFor` nesting levels raises a `ValueError` asking for a separate
+  `dsl.Collected` per consumer.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
