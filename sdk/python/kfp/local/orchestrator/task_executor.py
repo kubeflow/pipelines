@@ -128,6 +128,16 @@ def execute_single_task(
             )
             return cached_outputs, status.Status.SUCCESS
 
+    runtime_inputs = {
+        name
+        for name, binding in task_spec.inputs.parameters.items()
+        if not binding.HasField('runtime_value')
+    }
+    forwarded_constants = (
+        runtime_inputs
+        & OrchestratorUtils.authored_parameters(task_spec.inputs, io_store)
+    )
+
     retry_policy = task_spec.retry_policy
     max_retries = (
         retry_policy.max_retry_count if retry_policy.max_retry_count > 0 else 0
@@ -165,11 +175,8 @@ def execute_single_task(
                     component_spec=component_spec,
                     executor_spec=executor_spec,
                     arguments=task_arguments,
-                    runtime_inputs={
-                        name
-                        for name, binding in task_spec.inputs.parameters.items()
-                        if not binding.HasField('runtime_value')
-                    },
+                    runtime_inputs=runtime_inputs,
+                    forwarded_constants=forwarded_constants,
                     pipeline_root=pipeline_root,
                     runner=runner,
                     raise_on_error=False,

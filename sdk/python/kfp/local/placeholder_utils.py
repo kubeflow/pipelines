@@ -41,6 +41,7 @@ def replace_placeholders(
     pipeline_root: str,
     unique_pipeline_id: str,
     runtime_inputs: AbstractSet[str] = frozenset(),
+    forwarded_constants: AbstractSet[str] = frozenset(),
 ) -> List[str]:
     """Iterates over each element in the command and replaces placeholders.
 
@@ -58,6 +59,7 @@ def replace_placeholders(
         pipeline_job_id=unique_pipeline_id,
         pipeline_task_id=unique_task_id,
         runtime_inputs=runtime_inputs,
+        forwarded_constants=forwarded_constants,
     )
     provided_inputs = get_provided_inputs(executor_input_dict)
     full_command = [
@@ -116,6 +118,7 @@ def resolve_self_references_in_executor_input(
     pipeline_job_id: str,
     pipeline_task_id: str,
     runtime_inputs: AbstractSet[str] = frozenset(),
+    forwarded_constants: AbstractSet[str] = frozenset(),
 ) -> Dict[str, Any]:
     """Resolve parameter placeholders that point to other parameter
     placeholders in the same ExecutorInput message.
@@ -146,29 +149,38 @@ def resolve_self_references_in_executor_input(
         pipeline_task_id,
     )
 
+    context_pattern = r'\{\{\$\.pipeline_\w+\}\}'
+    channel_pattern = (
+        r"\{\{\$\.inputs\.parameters\['(pipelinechannel--[^']+)'\]\}\}"
+    )
+
     def replace_collection_placeholder(match: re.Match) -> str:
-        name = match[1]
-        if name is None:
+        if match.lastindex is None:
             return context.get(match[0], match[0])
+        name = match[1]
         if name not in runtime_inputs or name not in parameters:
             return match[0]
         value = parameters[name]
         return value if isinstance(value, str) else json.dumps(value)
 
-    def resolve_collection(value: Any) -> Any:
+    def resolve_collection(value: Any, pattern: str) -> Any:
         if isinstance(value, list):
-            return [resolve_collection(item) for item in value]
+            return [resolve_collection(item, pattern) for item in value]
         if isinstance(value, dict):
             return {
-                key: resolve_collection(item) for key, item in value.items()
+                resolve_collection(key, pattern): resolve_collection(
+                    item, pattern
+                )
+                for key, item in value.items()
             }
         if isinstance(value, str):
-            return re.sub(
-                r"\{\{\$\.(?:pipeline_\w+|inputs\.parameters\['(pipelinechannel--[^']+)'\])\}\}",
-                replace_collection_placeholder,
-                value,
-            )
+            return re.sub(pattern, replace_collection_placeholder, value)
         return value
+
+    # Resolve forwarded constants before other arguments reference them.
+    # They use this task's ID but cannot reference channels in this scope.
+    for name in forwarded_constants & parameters.keys():
+        parameters[name] = resolve_collection(parameters[name], context_pattern)
 
     for name, value in parameters.items():
         if name in runtime_inputs:
@@ -184,7 +196,9 @@ def resolve_self_references_in_executor_input(
                 pipeline_task_id=pipeline_task_id,
             )
         elif isinstance(value, (list, dict)):
-            parameters[name] = resolve_collection(value)
+            parameters[name] = resolve_collection(
+                value, context_pattern + '|' + channel_pattern
+            )
     return executor_input_dict
 
 

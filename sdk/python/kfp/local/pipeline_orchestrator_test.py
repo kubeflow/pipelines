@@ -652,6 +652,63 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         # ParallelFor detection should route to enhanced orchestrator
         # and execute tasks in parallel
 
+    def test_authored_dictionary_key(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def inspect_keys(values: dict, raw: dict, job: str) -> list:
+            return [values, raw, job]
+
+        @dsl.pipeline
+        def example(raw: dict) -> list:
+            return inspect_keys(
+                values={dsl.PIPELINE_JOB_ID_PLACEHOLDER: 'item'},
+                raw=raw,
+                job=dsl.PIPELINE_JOB_ID_PLACEHOLDER,
+            ).output
+
+        data = {dsl.PIPELINE_JOB_ID_PLACEHOLDER: 'item'}
+        values, raw, job = example(raw=data).output
+        self.assertNotEqual(job, dsl.PIPELINE_JOB_ID_PLACEHOLDER)
+        self.assertEqual(values, {job: 'item'})
+        self.assertEqual(raw, data)
+
+    def test_forwarded_context(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def receive(value: str, raw: str, job: str, task: str) -> list:
+            return [value, raw, job, task]
+
+        @dsl.pipeline
+        def inner(label: str, user_text: str) -> list:
+            return receive(
+                value=label,
+                raw=user_text,
+                job=dsl.PIPELINE_JOB_ID_PLACEHOLDER,
+                task=dsl.PIPELINE_TASK_ID_PLACEHOLDER,
+            ).output
+
+        @dsl.pipeline
+        def outer(raw: str) -> list:
+            return inner(
+                label=dsl.PIPELINE_JOB_ID_PLACEHOLDER
+                + '/'
+                + dsl.PIPELINE_TASK_ID_PLACEHOLDER,
+                user_text=raw,
+            ).output
+
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        value, raw, job, task = outer(raw=token).output
+        self.assertEqual(value, f'{job}/{task}')
+        self.assertEqual(raw, token)
+
     def test_loop_record_field_in_list_and_string(self):
         local.init(
             local.SubprocessRunner(use_venv=False),

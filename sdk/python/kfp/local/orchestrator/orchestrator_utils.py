@@ -3,7 +3,7 @@ import json
 import logging
 import math
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 from kfp.local import io
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -382,6 +382,24 @@ class OrchestratorUtils:
                     )
                 )
         return copied_dag_arguments
+
+    @staticmethod
+    def authored_parameters(
+        inputs: pipeline_spec_pb2.TaskInputsSpec,
+        io_store: io.IOStore,
+    ) -> Set[str]:
+        """Track constants through renamed inputs until the consuming task
+        supplies its own job and task context."""
+        return {
+            name
+            for name, binding in inputs.parameters.items()
+            if binding.HasField('runtime_value')
+            or (
+                binding.HasField('component_input_parameter')
+                and binding.component_input_parameter
+                in io_store.authored_inputs
+            )
+        }
 
     @classmethod
     def make_task_arguments(

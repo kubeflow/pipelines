@@ -21,7 +21,7 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -585,6 +585,7 @@ def run_enhanced_dag(
     unique_pipeline_id: str,
     fail_stack: List[str],
     parent_io_store: 'io.IOStore' = None,
+    authored_inputs: AbstractSet[str] = frozenset(),
 ) -> Tuple[Outputs, status.Status]:
     """Enhanced DAG runner with support for dsl.Condition and dsl.ParallelFor.
 
@@ -600,7 +601,9 @@ def run_enhanced_dag(
 
     # prepare IOStore for DAG, chained to the enclosing scope (if any) so
     # nested references can walk up on miss
-    io_store = io.IOStore(parent=parent_io_store)
+    io_store = io.IOStore(
+        parent=parent_io_store, authored_inputs=authored_inputs
+    )
     for k, v in dag_arguments_with_defaults.items():
         io_store.put_parent_input(k, v)
 
@@ -868,6 +871,9 @@ def execute_task(
             unique_pipeline_id=unique_pipeline_id,
             fail_stack=fail_stack,
             parent_io_store=io_store,
+            authored_inputs=OrchestratorUtils.authored_parameters(
+                task_spec.inputs, io_store
+            ),
         )
 
     else:

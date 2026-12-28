@@ -14,7 +14,7 @@
 """Object for storing task outputs in-memory during local execution."""
 
 import collections
-from typing import Any, Dict, Optional
+from typing import AbstractSet, Any, Dict, Optional
 
 
 class IOStore:
@@ -31,7 +31,12 @@ class IOStore:
     mutates its parent's state.
     """
 
-    def __init__(self, parent: Optional['IOStore'] = None):
+    def __init__(
+        self,
+        parent: Optional['IOStore'] = None,
+        authored_inputs: AbstractSet[str] = frozenset(),
+    ):
+        self.authored_inputs = authored_inputs
         self._task_output_data: Dict[str, Dict[str, Any]] = (
             collections.defaultdict(dict)
         )

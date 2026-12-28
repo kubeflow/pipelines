@@ -152,6 +152,7 @@ def run_single_task_implementation(
     block_input_artifact: bool,
     unique_pipeline_id: str,
     runtime_inputs: AbstractSet[str] = frozenset(),
+    forwarded_constants: AbstractSet[str] = frozenset(),
 ) -> Tuple[Outputs, status.Status]:
 
     task_resource_name = executor_input_utils.get_local_task_resource_name(
@@ -184,6 +185,7 @@ def run_single_task_implementation(
         full_command=full_command,
         executor_input_dict=executor_input_dict,
         runtime_inputs=runtime_inputs,
+        forwarded_constants=forwarded_constants,
         pipeline_resource_name=pipeline_resource_name,
         task_resource_name=task_resource_name,
         pipeline_root=pipeline_root,
