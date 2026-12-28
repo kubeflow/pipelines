@@ -137,6 +137,12 @@
   dictionary outputs as artifacts. Tasks cached by an older SDK run once
   to populate the new cache. Existing files remain available for rollback.
 
+* By default, `Compiler.compile` and `kfp dsl compile` now reject overrides
+  that do not match a list or dictionary input, including JSON-encoded
+  strings, numbers and booleans. Pass a list or dictionary directly.
+  For example, use `{"items": ["a"]}` instead of `{"items": "[\"a\"]"}`.
+  Handling of `None` is unchanged.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
