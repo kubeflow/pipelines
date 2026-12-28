@@ -156,7 +156,7 @@ require (
 	github.com/go-openapi/runtime/server-middleware v0.34.1 // indirect
 	github.com/go-openapi/spec v1.0.4 // indirect
 	github.com/go-openapi/swag v0.30.1 // indirect
-	github.com/go-openapi/swag/cmdutils v0.30.1 // indirect
+	github.com/go-openapi/swag/cmdutils v0.31.0 // indirect
 	github.com/go-openapi/swag/fileutils v0.30.1 // indirect
 	github.com/go-openapi/swag/loading v0.30.1 // indirect
 	github.com/go-openapi/swag/mangling v0.30.1 // indirect

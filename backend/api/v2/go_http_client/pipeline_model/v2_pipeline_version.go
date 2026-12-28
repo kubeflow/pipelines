@@ -46,9 +46,10 @@ type V2PipelineVersion struct {
 	// This is ignored in CreatePipelineAndVersion API.
 	Name string `json:"name,omitempty"`
 
-	// Input. Required. The URL to the source of the pipeline version.
-	// This is required when creating the pipeine version through
-	// CreatePipelineVersion or CreatePipelineAndVersion API.
+	// The source URL is required for CreatePipelineVersion and
+	// CreatePipelineAndVersion. The server uses the query string to download
+	// the package. The stored URL omits user information, query and fragment,
+	// so it may no longer be usable for downloads.
 	PackageURL *V2URL `json:"package_url,omitempty"`
 
 	// Required input field. Unique ID of the parent pipeline.

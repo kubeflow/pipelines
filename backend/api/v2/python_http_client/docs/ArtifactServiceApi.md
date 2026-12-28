@@ -438,7 +438,7 @@ artifact_ids = ['artifact_ids_example'] # list[str] | Optional, filter artifact 
 type = 'UNSPECIFIED' # str | Optional. Only list artifact tasks that have artifacts of this type.   - UNSPECIFIED: For validation  - COMPONENT_DEFAULT_INPUT: This is used for inputs that are provided via default parameters in the component input definitions  - TASK_OUTPUT_INPUT: This is used for inputs that are provided via upstream tasks. In the sdk this appears as: TaskInputsSpec.kind.task_output_parameter & TaskInputsSpec.kind.task_output_artifact  - COMPONENT_INPUT: Used for inputs that are passed from parent tasks.  - RUNTIME_VALUE_INPUT: Hardcoded values passed as arguments to the task.  - COLLECTED_INPUTS: Used for dsl.Collected Usage of this type indicates that all Artifacts within the IOArtifact.artifacts are inputs collected from sub tasks with ITERATOR_OUTPUT outputs.  - ITERATOR_INPUT: In a for loop task, introduced via ParallelFor, this type is used to indicate whether this resolved input belongs to a parameterIterator or artifactIterator. In such a case the \"artifacts\" field for IOArtifact.artifacts is the list of resolved items for this parallelFor.  - ITERATOR_INPUT_RAW: Hardcoded iterator parameters. Raw Iterator inputs have no producer  - ITERATOR_OUTPUT: When an output is produced by a Runtime Iteration Task This value is use to differentiate between standard inputs  - OUTPUT: All other output types fall under this type.  - ONE_OF_OUTPUT: An output of a Conditions branch. (optional) (default to 'UNSPECIFIED')
 page_token = 'page_token_example' # str |  (optional)
 page_size = 56 # int |  (optional)
-sort_by = 'sort_by_example' # str |  (optional)
+sort_by = 'sort_by_example' # str | Sort by a scalar field. Sorting by the JSON-valued producer field is not supported. (optional)
 filter = 'filter_example' # str |  (optional)
 
     try:
@@ -459,7 +459,7 @@ Name | Type | Description  | Notes
  **type** | **str**| Optional. Only list artifact tasks that have artifacts of this type.   - UNSPECIFIED: For validation  - COMPONENT_DEFAULT_INPUT: This is used for inputs that are provided via default parameters in the component input definitions  - TASK_OUTPUT_INPUT: This is used for inputs that are provided via upstream tasks. In the sdk this appears as: TaskInputsSpec.kind.task_output_parameter &amp; TaskInputsSpec.kind.task_output_artifact  - COMPONENT_INPUT: Used for inputs that are passed from parent tasks.  - RUNTIME_VALUE_INPUT: Hardcoded values passed as arguments to the task.  - COLLECTED_INPUTS: Used for dsl.Collected Usage of this type indicates that all Artifacts within the IOArtifact.artifacts are inputs collected from sub tasks with ITERATOR_OUTPUT outputs.  - ITERATOR_INPUT: In a for loop task, introduced via ParallelFor, this type is used to indicate whether this resolved input belongs to a parameterIterator or artifactIterator. In such a case the \&quot;artifacts\&quot; field for IOArtifact.artifacts is the list of resolved items for this parallelFor.  - ITERATOR_INPUT_RAW: Hardcoded iterator parameters. Raw Iterator inputs have no producer  - ITERATOR_OUTPUT: When an output is produced by a Runtime Iteration Task This value is use to differentiate between standard inputs  - OUTPUT: All other output types fall under this type.  - ONE_OF_OUTPUT: An output of a Conditions branch. | [optional] [default to &#39;UNSPECIFIED&#39;]
  **page_token** | **str**|  | [optional] 
  **page_size** | **int**|  | [optional] 
- **sort_by** | **str**|  | [optional] 
+ **sort_by** | **str**| Sort by a scalar field. Sorting by the JSON-valued producer field is not supported. | [optional] 
  **filter** | **str**|  | [optional] 
 
 ### Return type
@@ -525,7 +525,7 @@ with kfp.server_api.ApiClient(configuration) as api_client:
     namespace = 'namespace_example' # str | Optional input. Namespace for the artifacts. (optional)
 page_token = 'page_token_example' # str | A page token to request the results page. (optional)
 page_size = 56 # int | The number of artifacts to be listed per page. If there are more artifacts than this number, the response message will contain a valid value in the nextPageToken field. (optional)
-sort_by = 'sort_by_example' # str | Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default. (optional)
+sort_by = 'sort_by_example' # str | Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default. Sorting by JSON-valued fields such as metadata is not supported. (optional)
 filter = 'filter_example' # str | A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/v2/filter.proto)). (optional)
 
     try:
@@ -543,7 +543,7 @@ Name | Type | Description  | Notes
  **namespace** | **str**| Optional input. Namespace for the artifacts. | [optional] 
  **page_token** | **str**| A page token to request the results page. | [optional] 
  **page_size** | **int**| The number of artifacts to be listed per page. If there are more artifacts than this number, the response message will contain a valid value in the nextPageToken field. | [optional] 
- **sort_by** | **str**| Sorting order in form of \&quot;field_name\&quot;, \&quot;field_name asc\&quot; or \&quot;field_name desc\&quot;. Ascending by default. | [optional] 
+ **sort_by** | **str**| Sorting order in form of \&quot;field_name\&quot;, \&quot;field_name asc\&quot; or \&quot;field_name desc\&quot;. Ascending by default. Sorting by JSON-valued fields such as metadata is not supported. | [optional] 
  **filter** | **str**| A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/v2/filter.proto)). | [optional] 
 
 ### Return type

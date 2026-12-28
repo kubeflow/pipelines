@@ -296,6 +296,7 @@
           },
           {
             "name": "order_by",
+            "description": "Sort by a scalar task field. Sorting by JSON-valued fields (inputs,\noutputs, pods, state_history, status_metadata and type_attributes)\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"
