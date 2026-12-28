@@ -22,6 +22,7 @@ from typing import List, Optional
 from absl.testing import parameterized
 from google.protobuf import json_format
 
+from kfp import dsl
 from kfp.dsl import constants as dsl_constants
 from kfp.local import config, placeholder_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -409,6 +410,69 @@ class TestResolveStructPlaceholders(parameterized.TestCase):
 
 
 class TestResolveSelfReferencesInExecutorInput(unittest.TestCase):
+    def test_collection_context_without_channels(self) -> None:
+        parameters = {
+            'values': [
+                dsl.PIPELINE_JOB_ID_PLACEHOLDER,
+                {
+                    'path': dsl.PIPELINE_ROOT_PLACEHOLDER + '/output',
+                    'names': [
+                        dsl.PIPELINE_JOB_NAME_PLACEHOLDER,
+                        dsl.PIPELINE_TASK_NAME_PLACEHOLDER,
+                    ],
+                    'task': dsl.PIPELINE_TASK_ID_PLACEHOLDER,
+                },
+            ],
+        }
+        executor, task_id = placeholder_utils.replace_placeholders(
+            full_command=['{{$}}', dsl.PIPELINE_TASK_ID_PLACEHOLDER],
+            executor_input_dict={
+                'inputs': {'parameterValues': parameters},
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        self.assertEqual(
+            json.loads(executor)['inputs']['parameterValues']['values'],
+            [
+                '123',
+                {
+                    'path': '/tmp/root/output',
+                    'names': ['pipeline', 'task'],
+                    'task': task_id,
+                },
+            ],
+        )
+
+    def test_collection_context_preserves_runtime_data(self) -> None:
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        channel = 'pipelinechannel--value'
+        reference = "{{$.inputs.parameters['pipelinechannel--value']}}"
+        parameters = {
+            channel: token,
+            'raw': [token, reference],
+            'authored': {'label': token + '/' + reference},
+        }
+        (executor,) = placeholder_utils.replace_placeholders(
+            full_command=['{{$}}'],
+            executor_input_dict={
+                'inputs': {'parameterValues': parameters},
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            runtime_inputs={channel, 'raw'},
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        values = json.loads(executor)['inputs']['parameterValues']
+        self.assertEqual(values['authored'], {'label': '123/' + token})
+        self.assertEqual(values['raw'], [token, reference])
+        self.assertEqual(values[channel], token)
+
     def test_simple(self):
         executor_input_dict = {
             'inputs': {

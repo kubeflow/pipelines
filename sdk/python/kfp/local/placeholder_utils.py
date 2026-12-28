@@ -92,6 +92,22 @@ def replace_placeholders(
     return resolved_command
 
 
+def _pipeline_context_placeholders(
+    pipeline_resource_name: str,
+    task_resource_name: str,
+    pipeline_root: str,
+    pipeline_job_id: str,
+    pipeline_task_id: str,
+) -> Dict[str, str]:
+    return {
+        dsl.PIPELINE_JOB_NAME_PLACEHOLDER: pipeline_resource_name,
+        dsl.PIPELINE_JOB_ID_PLACEHOLDER: pipeline_job_id,
+        dsl.PIPELINE_TASK_NAME_PLACEHOLDER: task_resource_name,
+        dsl.PIPELINE_TASK_ID_PLACEHOLDER: pipeline_task_id,
+        dsl.PIPELINE_ROOT_PLACEHOLDER: pipeline_root,
+    }
+
+
 def resolve_self_references_in_executor_input(
     executor_input_dict: Dict[str, Any],
     pipeline_resource_name: str,
@@ -122,8 +138,18 @@ def resolve_self_references_in_executor_input(
 
     # Inputs bound to parent parameters, task outputs or static lists are
     # already data. Only authored constants and defaults need expansion.
-    def replace_channel(match: re.Match) -> str:
+    context = _pipeline_context_placeholders(
+        pipeline_resource_name,
+        task_resource_name,
+        pipeline_root,
+        pipeline_job_id,
+        pipeline_task_id,
+    )
+
+    def replace_collection_placeholder(match: re.Match) -> str:
         name = match[1]
+        if name is None:
+            return context.get(match[0], match[0])
         if name not in runtime_inputs or name not in parameters:
             return match[0]
         value = parameters[name]
@@ -138,8 +164,8 @@ def resolve_self_references_in_executor_input(
             }
         if isinstance(value, str):
             return re.sub(
-                r"\{\{\$\.inputs\.parameters\['(pipelinechannel--[^']+)'\]\}\}",
-                replace_channel,
+                r"\{\{\$\.(?:pipeline_\w+|inputs\.parameters\['(pipelinechannel--[^']+)'\])\}\}",
+                replace_collection_placeholder,
                 value,
             )
         return value
@@ -157,7 +183,7 @@ def resolve_self_references_in_executor_input(
                 pipeline_job_id=pipeline_job_id,
                 pipeline_task_id=pipeline_task_id,
             )
-        elif runtime_inputs and isinstance(value, (list, dict)):
+        elif isinstance(value, (list, dict)):
             parameters[name] = resolve_collection(value)
     return executor_input_dict
 
@@ -485,11 +511,13 @@ def resolve_individual_placeholder(
         r'{{$.outputMetadataUri}}': executor_input_dict['outputs'][
             'outputFile'
         ],
-        dsl.PIPELINE_JOB_NAME_PLACEHOLDER: pipeline_resource_name,
-        dsl.PIPELINE_JOB_ID_PLACEHOLDER: pipeline_job_id,
-        dsl.PIPELINE_TASK_NAME_PLACEHOLDER: task_resource_name,
-        dsl.PIPELINE_TASK_ID_PLACEHOLDER: pipeline_task_id,
-        dsl.PIPELINE_ROOT_PLACEHOLDER: pipeline_root,
+        **_pipeline_context_placeholders(
+            pipeline_resource_name,
+            task_resource_name,
+            pipeline_root,
+            pipeline_job_id,
+            pipeline_task_id,
+        ),
     }
     for placeholder, value in PLACEHOLDERS.items():
         element = element.replace(placeholder, value)
