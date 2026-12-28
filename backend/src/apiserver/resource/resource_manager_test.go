@@ -3694,6 +3694,49 @@ func TestRetryRun_FailedDeletePodsCompressed(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to delete pod")
 }
 
+type retryRunReadCounter struct {
+	storage.RunStoreInterface
+	reads, fullReads int
+}
+
+func (s *retryRunReadCounter) GetRun(id string, hydrate bool) (*model.Run, error) {
+	s.reads++
+	if hydrate {
+		s.fullReads++
+	}
+	return s.RunStoreInterface.GetRun(id, hydrate)
+}
+
+func (s *retryRunReadCounter) GetRunWithoutTasks(ctx context.Context, id string) (*model.Run, error) {
+	s.reads++
+	return s.RunStoreInterface.GetRunWithoutTasks(ctx, id)
+}
+
+func TestRetryRunReusesRunWithoutHydratingArtifacts(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	counter := &retryRunReadCounter{RunStoreInterface: manager.runStore}
+	manager.runStore = counter
+	require.NoError(t, manager.RetryRun(context.Background(), run.UUID))
+	assert.Zero(t, counter.fullReads)
+	assert.Equal(t, 1, counter.reads)
+}
+
+func TestRetryRunChecksOffloadBeforeDecompression(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunOffloaded(t)
+	defer store.Close()
+	saved, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(saved.WorkflowRuntimeManifest), &wf))
+	wf.Status.CompressedNodes = "invalid-base64"
+	data, err := json.Marshal(wf)
+	require.NoError(t, err)
+	saved.WorkflowRuntimeManifest = model.LargeText(data)
+	require.NoError(t, manager.runStore.UpdateRun(saved))
+	require.ErrorContains(t, manager.RetryRun(context.Background(), run.UUID), "Cannot retry workflow with offloaded node status")
+}
+
 func TestRetryRun_FailedOffloadNodeStatus(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeFailedRunOffloaded(t)
 	defer store.Close()

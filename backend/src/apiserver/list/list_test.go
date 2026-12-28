@@ -1225,13 +1225,12 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 				}
 				require.NotNil(t, value, "%s.GetFieldValue(%q) returns nil, so sorting by %q cannot build a page token", modelName, modelField, apiField)
 
-				// Only scalar values can be a sort cursor, so JSON values stop here.
-				switch reflect.Indirect(reflect.ValueOf(value)).Kind() {
-				case reflect.Map, reflect.Slice:
+				opts, err := NewOptions(listable, 1, apiField, nil)
+				switch value.(type) {
+				case model.JSONData, model.JSONSlice:
+					require.ErrorContains(t, err, "cannot sort by JSON")
 					return
 				}
-
-				opts, err := NewOptions(listable, 1, apiField, nil)
 				require.NoError(t, err)
 				pageToken, err := opts.NextPageToken(listable)
 				require.NoError(t, err)
@@ -1324,5 +1323,130 @@ func TestNextPageToken_TagFilters(t *testing.T) {
 		got, err = NewOptionsFromToken(s, 10)
 		require.NoError(t, err)
 		assert.Empty(t, got.TagFilters)
+	}
+}
+
+func TestPageTokenFilterValues(t *testing.T) {
+	tags := map[string]string{}
+	for i := range model.MaxTagsPerEntity + 1 {
+		tags[fmt.Sprintf("key%d", i)] = "value"
+	}
+	encoded, err := json.Marshal(tags)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		criteria string
+		valid    bool
+	}{
+		{"qualified column", `"Filter":{"NEQ":{"pipelines.Name":["a","b"]}}`, true},
+		{"unqualified column", `"Filter":{"EQ":{"Name":["a"]}}`, true},
+		{"multiple qualifiers", `"Filter":{"NEQ":{"extra.pipelines.Name":["a"]}}`, true},
+		{"empty qualifier", `"Filter":{"EQ":{".Name":["a"]}}`, false},
+		{"empty column", `"Filter":{"EQ":{"pipelines.":["a"]}}`, false},
+		{"many values", `"Filter":{"NEQ":{"pipelines.Name":[` + strings.Repeat("0,", 6000) + `0]}}`, true},
+		{"array key", `"KeyFieldValue":[` + strings.Repeat("0,", 5000) + `0]`, false},
+		{"object cursor", `"KeyFieldValue":{"nested":true}`, false},
+		{"tag key", `"TagFilters":{"env":"test"}`, true},
+		{"long tag key", fmt.Sprintf(`"TagFilters":{%q:"test"}`, strings.Repeat("x", model.MaxTagKeyLength+1)), true},
+		{"many tags", `"TagFilters":` + string(encoded), true},
+		{"empty list", `"Filter":{"IN":{"Name":[null]}}`, true},
+		{"missing list", `"Filter":{"IN":{"Name":["a"]}}`, false},
+		{"object comparison", `"Filter":{"NEQ":{"Name":[{}]}}`, false},
+		{"mixed nested list", `"Filter":{"IN":{"ID":[[1,{}]]}}`, false},
+		{"nested value", `"Filter":{"IN":{"pipelines.Name":[[["x"]]]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"KeyFieldName":"ID","SortByFieldName":"Name",` + tc.criteria + `}`
+			_, err := NewOptionsFromToken(base64.StdEncoding.EncodeToString([]byte(raw)), 10)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestRejectJSONSortBeforePagination(t *testing.T) {
+	for _, tc := range []struct {
+		row        Listable
+		api, field string
+	}{
+		{&model.Artifact{}, "metadata", "Metadata"},
+		{&model.ArtifactTask{}, "producer", "Producer"},
+		{&model.Task{}, "inputs", "InputParameters"},
+		{&model.Task{}, "pods", "pods"},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			_, err := NewOptions(tc.row, 1, tc.api+" desc", nil)
+			require.ErrorContains(t, err, "cannot sort by JSON")
+			// Older servers could issue a token even if the lookahead value was NULL.
+			old := &token{
+				KeyFieldName: "UUID", KeyFieldValue: "next",
+				SortByFieldName: tc.field, SortBySQLColumn: tc.field,
+				SortByFieldIsNull: true, OrderingVersion: storedValueOrderingVersion,
+			}
+			raw, err := old.marshal()
+			require.NoError(t, err)
+			opts, err := NewOptionsFromToken(raw, 1)
+			require.NoError(t, err)
+			require.ErrorContains(t, opts.ValidateOrdering(tc.row), "cannot sort by JSON")
+		})
+	}
+}
+
+func TestRejectStructuredCursorForScalarSort(t *testing.T) {
+	for _, value := range []any{[]any{"value"}, map[string]any{"key": "value"}} {
+		opts, err := NewOptions(&model.Artifact{}, 1, "", nil)
+		require.NoError(t, err)
+		opts.SortByFieldValue = value
+		require.Error(t, opts.ValidateOrdering(&model.Artifact{}))
+	}
+}
+
+func TestCombinedAliasTokenRestartBoundary(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for _, second := range []string{"a", "b"} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "id", Value: &api.Predicate_StringValue{StringValue: "a"}},
+			{Operation: api.Predicate_NOT_EQUALS, Key: "artifact_id", Value: &api.Predicate_StringValue{StringValue: second}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		// Previous readers return restart-required for any envelope outside kfp1 and kfp2.
+		require.Equal(t, second != "a", strings.HasPrefix(encoded, "kfp3:"))
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
+		again, err := next.NextPageToken(row)
+		require.NoError(t, err)
+		require.Equal(t, second != "a", strings.HasPrefix(again, "kfp3:"))
+	}
+}
+
+func TestIntegerCriteriaRoundTrip(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for n, protected := range map[int64]bool{
+		10: false, 9007199254740993: true, 9007199254740994: false,
+		-9007199254740994: false, 1 << 60: true, math.MaxInt64: true, math.MinInt64: true,
+	} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "created_at", Value: &api.Predicate_IntValue{IntValue: 5}},
+			{Operation: api.Predicate_IN, Key: "last_update", Value: &api.Predicate_LongValues_{LongValues: &api.Predicate_LongValues{Values: []int64{n}}}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		require.Equal(t, protected, strings.HasPrefix(encoded, "kfp3:"), "value %d", n)
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
 	}
 }

@@ -50,6 +50,14 @@
   an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
   contain `None`.
 
+* `Client.run_pipeline` and `create_recurring_run` now apply `enable_caching`
+  to runs and recurring runs created from an uploaded pipeline (`pipeline_id` /
+  `version_id`), by sending it as `runtime_config.enable_caching`. This
+  requires a backend with run-level caching overrides (#15567); older backends
+  reject the field and the SDK raises a `RuntimeError` instead of running with
+  the compiled caching settings. `cache_key` still applies only to package
+  submissions.
+
 ## Breaking changes
 
 * Python components that use a pip index now validate `pip_trusted_hosts`
@@ -121,6 +129,13 @@
 ## Deprecations
 
 ## Bug fixes and other changes
+
+* With local caching enabled, a malformed cache entry now causes the task to
+  run again and replace the entry on success. Previously, reading the entry
+  could stop the pipeline or return incomplete artifact outputs.
+  The SDK uses versioned cache files so that older versions cannot misread
+  dictionary outputs as artifacts. Tasks cached by an older SDK run once
+  to populate the new cache. Existing files remain available for rollback.
 
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
