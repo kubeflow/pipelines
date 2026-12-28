@@ -238,6 +238,41 @@ describe('OutputArtifactLoader', () => {
       ).rejects.toThrowError('Data dimensions 0 do not match the number of labels passed 2');
     });
 
+    const matrixMetadata = {
+      source: 'gs://path',
+      labels: ['a', 'b'],
+      schema: [
+        { name: 'x', type: 'STRING' },
+        { name: 'y', type: 'STRING' },
+        { name: 'count', type: 'INTEGER' },
+      ],
+    };
+
+    it.each([
+      ['duplicate pairs', 'a,a,1\na,a,2\na,b,3\nb,a,4', 'Duplicate label pair (a, a)'],
+      ['a duplicate after zero', 'a,a,0\na, a,2\na,b,3\nb,a,4', 'Duplicate label pair (a, a)'],
+      ['an unknown x label', 'a,a,1\na,b,2\nb,a,3\nz,b,4', 'Unknown label "z"'],
+      ['an unknown y label', 'a,a,1\na,z,2\nb,a,3\nb,b,4', 'Unknown label "z"'],
+      ['a missing pair', 'a,a,1\na,b,2\nb,a,3', 'Data dimensions 3 do not match'],
+    ])('rejects %s', async (_, csv, error) => {
+      fileToRead = csv;
+      await expect(
+        OutputArtifactLoader.buildConfusionMatrixConfig(matrixMetadata, getSourceContent),
+      ).rejects.toThrowError(error);
+    });
+
+    it('orders shuffled pairs by the metadata labels', async () => {
+      fileToRead = 'b,a,3\na,b,0\nb,b,4\na,a,1';
+      const result = await OutputArtifactLoader.buildConfusionMatrixConfig(
+        matrixMetadata,
+        getSourceContent,
+      );
+      expect(result.data).toEqual([
+        [1, 0],
+        [3, 4],
+      ]);
+    });
+
     const basicMetadata = {
       labels: ['field1', 'field2'],
       schema: [

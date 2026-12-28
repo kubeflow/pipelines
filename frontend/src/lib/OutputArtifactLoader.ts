@@ -191,11 +191,6 @@ export class OutputArtifactLoader {
     const content = await getSourceContent(metadata.source, metadata.storage);
     const csvRows = csvParseRows(content.trim());
     const labels = metadata.labels;
-    const labelIndex: { [label: string]: number } = {};
-    let index = 0;
-    labels.forEach((l) => {
-      labelIndex[l] = index++;
-    });
 
     if (labels.length ** 2 !== csvRows.length) {
       throw new Error(
@@ -203,10 +198,20 @@ export class OutputArtifactLoader {
       );
     }
 
+    const labelIndex = new Map(labels.map((label, index) => [label, index]));
     const data = Array.from(Array(labels.length), () => new Array(labels.length));
     csvRows.forEach(([labelX, labelY, count]) => {
-      const i = labelIndex[labelX.trim()];
-      const j = labelIndex[labelY.trim()];
+      const i = labelIndex.get(labelX.trim());
+      const j = labelIndex.get(labelY?.trim());
+      if (i === undefined || j === undefined) {
+        const label = i === undefined ? labelX : labelY;
+        throw new Error(`Unknown label "${label}". Use a label from metadata.labels.`);
+      }
+      if (data[i][j] !== undefined) {
+        throw new Error(
+          `Duplicate label pair (${labels[i]}, ${labels[j]}). Provide each pair exactly once.`,
+        );
+      }
       // Note: data[i][j] means data(i, j) i on x-axis, j on y-axis
       data[i][j] = Number.parseInt(count, 10);
     });
