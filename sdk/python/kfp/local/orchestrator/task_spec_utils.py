@@ -13,7 +13,6 @@
 # limitations under the License.
 """Task-spec adaptation helpers for local DAG orchestration."""
 
-import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from kfp.local import io
@@ -62,144 +61,24 @@ def get_artifact_iterator_items(
     return items, artifact_item_input, parallelism_limit
 
 
-def evaluate_parameter_expression(loop_item: Any, expression: str) -> Any:
-    """Evaluate a parameter expression selector against a loop item."""
-    try:
-        if expression.startswith('parseJson('):
-            if '["' in expression and '"]' in expression:
-                start_idx = expression.find('["') + 2
-                end_idx = expression.find('"]')
-                field_name = expression[start_idx:end_idx]
-
-                if isinstance(loop_item, dict):
-                    if field_name in loop_item:
-                        return loop_item[field_name]
-                    raise KeyError(
-                        f'Field "{field_name}" not found in loop item: {loop_item}'
-                    )
-                if isinstance(loop_item, str):
-                    import json
-
-                    parsed_item = json.loads(loop_item)
-                    if field_name in parsed_item:
-                        return parsed_item[field_name]
-                    raise KeyError(
-                        f'Field "{field_name}" not found in parsed loop item: {parsed_item}'
-                    )
-                logging.warning(
-                    f'Cannot parse JSON from loop item type: {type(loop_item)}'
-                )
-                return loop_item
-
-            if isinstance(loop_item, str):
-                import json
-
-                return json.loads(loop_item)
-            return loop_item
-
-        if '[' in expression and ']' in expression:
-            start_idx = expression.find('["') + 2
-            end_idx = expression.find('"]')
-            if start_idx > 1 and end_idx > start_idx:
-                field_name = expression[start_idx:end_idx]
-                if isinstance(loop_item, dict):
-                    if field_name in loop_item:
-                        return loop_item[field_name]
-                    raise KeyError(
-                        f'Field "{field_name}" not found in loop item: {loop_item}'
-                    )
-
-        return loop_item
-    except Exception as exc:
-        logging.warning(
-            f'Failed to evaluate parameter expression "{expression}": {exc}'
-        )
-        return loop_item
-
-
 def create_parameter_loop_iteration_task_spec(
     original_task_spec: pipeline_spec_pb2.PipelineTaskSpec,
-    loop_item: Any,
-    loop_task_name: str,
+    iteration_key: str,
 ) -> pipeline_spec_pb2.PipelineTaskSpec:
-    """Create a modified task spec for one parameter-iterator iteration."""
-    from kfp.compiler import pipeline_spec_builder
-    from kfp.local import executor_output_utils
-
+    """Bind the item through IOStore so runtime data stays runtime data."""
     iteration_task_spec = pipeline_spec_pb2.PipelineTaskSpec()
     iteration_task_spec.CopyFrom(original_task_spec)
-
-    loop_item_param_name: Optional[str] = None
-    if original_task_spec.WhichOneof('iterator') == 'parameter_iterator':
-        loop_item_param_name = original_task_spec.parameter_iterator.item_input
-
-    if loop_item_param_name:
-        new_input = iteration_task_spec.inputs.parameters[loop_item_param_name]
-        new_constant = pipeline_spec_builder.to_protobuf_value(loop_item)
-        new_input.runtime_value.constant.CopyFrom(new_constant)
-
+    item_input = original_task_spec.parameter_iterator.item_input
     iteration_task_spec.ClearField('parameter_iterator')
-    iteration_task_spec.ClearField('artifact_iterator')
 
-    for input_spec in iteration_task_spec.inputs.parameters.values():
-        if input_spec.HasField('runtime_value'):
-            runtime_value = input_spec.runtime_value
-            if runtime_value.WhichOneof('value') == 'constant':
-                constant_value = executor_output_utils.pb2_value_to_python(
-                    runtime_value.constant
-                )
-                if (
-                    isinstance(constant_value, str)
-                    and 'pipelinechannel--' in constant_value
-                    and f'{loop_task_name}-loop-item' in constant_value
-                ):
-                    new_constant = pipeline_spec_builder.to_protobuf_value(
-                        loop_item
-                    )
-                    runtime_value.constant.CopyFrom(new_constant)
-
-        elif input_spec.HasField('task_output_parameter'):
-            input_spec.ClearField('task_output_parameter')
-            new_constant = pipeline_spec_builder.to_protobuf_value(loop_item)
-            input_spec.runtime_value.constant.CopyFrom(new_constant)
-
-        elif input_spec.HasField('component_input_parameter'):
-            param_name = input_spec.component_input_parameter
-            has_expression_selector = bool(
-                input_spec.parameter_expression_selector
-            )
-
-            if (
-                param_name.endswith('-loop-item')
-                or f'{loop_task_name}-loop-item' in param_name
-            ):
-                if has_expression_selector:
-                    expression = input_spec.parameter_expression_selector
-                    extracted_value = evaluate_parameter_expression(
-                        loop_item, expression
-                    )
-                    input_spec.ClearField('component_input_parameter')
-                    input_spec.ClearField('parameter_expression_selector')
-                    if extracted_value is None:
-                        raise ValueError('Extracted value is None')
-                    new_constant = pipeline_spec_builder.to_protobuf_value(
-                        extracted_value
-                    )
-                    input_spec.runtime_value.constant.CopyFrom(new_constant)
-                else:
-                    input_spec.ClearField('component_input_parameter')
-                    if loop_item is None:
-                        raise ValueError('Loop item is None')
-                    new_constant = pipeline_spec_builder.to_protobuf_value(
-                        loop_item
-                    )
-                    input_spec.runtime_value.constant.CopyFrom(new_constant)
-            elif loop_item_param_name and param_name == loop_item_param_name:
-                input_spec.ClearField('component_input_parameter')
-                new_constant = pipeline_spec_builder.to_protobuf_value(
-                    loop_item
-                )
-                input_spec.runtime_value.constant.CopyFrom(new_constant)
+    # Only the iterator's declared input changes. Other parameters can
+    # refer to unrelated task outputs or to items from enclosing loops.
+    parameters = iteration_task_spec.inputs.parameters
+    if item_input:
+        parameters[item_input].component_input_parameter = iteration_key
+        for binding in parameters.values():
+            if binding.component_input_parameter == item_input:
+                binding.component_input_parameter = iteration_key
 
     return iteration_task_spec
 
@@ -243,14 +122,12 @@ def build_nested_dag_arguments(
     task_arguments = OrchestratorUtils.make_task_arguments(
         task_spec.inputs, io_store
     )
-    if not task_spec.inputs.parameters:
-        task_arguments = OrchestratorUtils.join_user_inputs_and_defaults(
-            dag_arguments=task_arguments,
-            dag_inputs_spec=component_spec.input_definitions,
-        )
-
-    for input_name in component_spec.input_definitions.parameters:
-        if input_name not in task_arguments:
+    # Leave defaults to the child DAG so it can distinguish an omitted
+    # argument from an explicit value containing the same placeholder text.
+    for input_name, spec in component_spec.input_definitions.parameters.items():
+        if input_name not in task_arguments and not spec.HasField(
+            'default_value'
+        ):
             try:
                 parent_value = io_store.get_parent_input(input_name)
                 task_arguments[input_name] = parent_value

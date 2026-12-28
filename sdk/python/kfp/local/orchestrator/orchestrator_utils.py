@@ -3,9 +3,9 @@ import json
 import logging
 import math
 import re
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional
 
-from kfp.local import io
+from kfp.local import io, placeholder_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 Outputs = Dict[str, Any]
@@ -354,52 +354,56 @@ class OrchestratorUtils:
             artifacts.append(artifact)
         return artifacts
 
+    @staticmethod
+    def forwarded_constants(
+        inputs: pipeline_spec_pb2.TaskInputsSpec,
+        io_store: io.IOStore,
+    ) -> io.AuthoredInputs:
+        """Carry the original channel bindings through parameter renames."""
+        return {
+            name: io_store.authored_inputs[binding.component_input_parameter]
+            for name, binding in inputs.parameters.items()
+            if binding.HasField('component_input_parameter')
+            and binding.component_input_parameter in io_store.authored_inputs
+        }
+
     @classmethod
-    def join_user_inputs_and_defaults(
+    def make_dag_io_store(
         cls,
         dag_arguments: Dict[str, Any],
         dag_inputs_spec: pipeline_spec_pb2.ComponentInputsSpec,
-    ) -> Dict[str, Any]:
-        """Collects user-provided arguments and default arguments (when no
-        user- provided argument) into a dictionary. Returns the dictionary.
-
-        Args:
-            dag_arguments: The user-provided arguments to the DAG.
-            dag_inputs_spec: The ComponentInputSpec for the DAG.
-
-        Returns:
-            The complete DAG inputs, with defaults included where the user-provided argument is missing.
-        """
+        parent: Optional[io.IOStore],
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec],
+    ) -> io.IOStore:
+        """Bind DAG inputs and remember where each authored value came from."""
         from kfp.local import executor_output_utils
 
-        copied_dag_arguments = copy.deepcopy(dag_arguments)
+        store = io.IOStore(parent=parent)
+        for name, value in copy.deepcopy(dag_arguments).items():
+            store.put_parent_input(name, value)
 
-        for input_name, input_spec in dag_inputs_spec.parameters.items():
-            if input_name not in copied_dag_arguments:
-                copied_dag_arguments[input_name] = (
-                    executor_output_utils.pb2_value_to_python(
-                        input_spec.default_value
-                    )
-                )
-        return copied_dag_arguments
-
-    @staticmethod
-    def authored_parameters(
-        inputs: pipeline_spec_pb2.TaskInputsSpec,
-        io_store: io.IOStore,
-    ) -> Set[str]:
-        """Track constants through renamed inputs until the consuming task
-        supplies its own job and task context."""
-        return {
-            name
-            for name, binding in inputs.parameters.items()
-            if binding.HasField('runtime_value')
-            or (
-                binding.HasField('component_input_parameter')
-                and binding.component_input_parameter
-                in io_store.authored_inputs
+        if task_inputs is not None and parent is not None:
+            store.authored_inputs.update(
+                cls.forwarded_constants(task_inputs, parent)
             )
-        }
+            for name, binding in task_inputs.parameters.items():
+                if binding.HasField('runtime_value'):
+                    store.authored_inputs[name] = (
+                        placeholder_utils.channel_bindings(
+                            dag_arguments[name], dag_arguments
+                        )
+                    )
+
+        for name, spec in dag_inputs_spec.parameters.items():
+            if name not in dag_arguments:
+                store.put_parent_input(
+                    name,
+                    executor_output_utils.pb2_value_to_python(
+                        spec.default_value
+                    ),
+                )
+                store.authored_inputs[name] = {}
+        return store
 
     @classmethod
     def make_task_arguments(

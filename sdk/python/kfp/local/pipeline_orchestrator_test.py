@@ -709,6 +709,144 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(value, f'{job}/{task}')
         self.assertEqual(raw, token)
 
+    def test_omitted_context_default(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def receive(value: str, job: str) -> list:
+            return [value, job]
+
+        @dsl.pipeline
+        def inner(label: str = dsl.PIPELINE_JOB_ID_PLACEHOLDER) -> list:
+            return receive(
+                value=label, job=dsl.PIPELINE_JOB_ID_PLACEHOLDER
+            ).output
+
+        @dsl.pipeline
+        def outer() -> list:
+            return inner().output
+
+        for pipeline in [inner, outer]:
+            with self.subTest(pipeline=pipeline.name):
+                value, job = pipeline().output
+                self.assertNotEqual(job, dsl.PIPELINE_JOB_ID_PLACEHOLDER)
+                self.assertEqual(value, job)
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        self.assertEqual(inner(label=token).output[0], token)
+
+    def test_runtime_loop_item(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline
+        def example(items: List[str]) -> List[str]:
+            with dsl.ParallelFor(items) as item:
+                task = echo(value=item)
+            return dsl.Collected(task.output)
+
+        @dsl.pipeline
+        def literal() -> List[str]:
+            with dsl.ParallelFor([dsl.PIPELINE_JOB_ID_PLACEHOLDER]) as item:
+                task = echo(value=item)
+            return dsl.Collected(task.output)
+
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        items = [token, 'plain']
+        self.assertEqual(example(items=items).output, items)
+        self.assertNotEqual(literal().output, [token])
+
+    def test_runtime_loop_item_with_task_output(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.component(install_kfp_package=False)
+        def pair(item: str, tag: str) -> str:
+            return item + '|' + tag
+
+        @dsl.pipeline
+        def example(items: List[str], raw: str) -> List[str]:
+            tag = echo(value=raw)
+            with dsl.ParallelFor(items) as item:
+                task = pair(item=item, tag=tag.output)
+            return dsl.Collected(task.output)
+
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        result = example(items=['x', 'y'], raw=token)
+        self.assertEqual(result.output, [f'x|{token}', f'y|{token}'])
+
+    def test_cached_placeholder_sources(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            enable_caching=True,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline
+        def runtime(raw: str) -> str:
+            return echo(value=raw).output
+
+        @dsl.pipeline
+        def direct() -> str:
+            return echo(value=dsl.PIPELINE_JOB_NAME_PLACEHOLDER).output
+
+        @dsl.pipeline
+        def forwarded() -> str:
+            return runtime(raw=dsl.PIPELINE_JOB_ID_PLACEHOLDER).output
+
+        name = dsl.PIPELINE_JOB_NAME_PLACEHOLDER
+        self.assertNotEqual(direct().output, name)
+        self.assertEqual(runtime(raw=name).output, name)
+        job_id = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        self.assertEqual(runtime(raw=job_id).output, job_id)
+        self.assertNotEqual(forwarded().output, job_id)
+
+    def test_forwarded_loop_field(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            enable_caching=True,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def consume(values: list, job: str) -> str:
+            assert values[1] == job
+            return values[0]
+
+        @dsl.pipeline
+        def inner(values: list) -> str:
+            return consume(
+                values=values, job=dsl.PIPELINE_JOB_ID_PLACEHOLDER
+            ).output
+
+        @dsl.pipeline
+        def outer(records: List[dict]) -> List[str]:
+            with dsl.ParallelFor(records, parallelism=1) as record:
+                task = inner(values=[record.v, dsl.PIPELINE_JOB_ID_PLACEHOLDER])
+            return dsl.Collected(task.output)
+
+        fields = ['plain', dsl.PIPELINE_JOB_ID_PLACEHOLDER]
+        result = outer(records=[{'v': field} for field in fields])
+        self.assertEqual(result.output, fields)
+
     def test_loop_record_field_in_list_and_string(self):
         local.init(
             local.SubprocessRunner(use_venv=False),

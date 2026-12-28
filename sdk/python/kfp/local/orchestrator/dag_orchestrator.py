@@ -13,7 +13,7 @@
 # limitations under the License.
 """Code for locally executing a DAG within a pipeline."""
 
-from typing import AbstractSet, Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -34,7 +34,7 @@ def run_dag(
     unique_pipeline_id: str,
     fail_stack: List[str],
     parent_io_store: 'io.IOStore' = None,
-    authored_inputs: AbstractSet[str] = frozenset(),
+    task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
 ) -> Tuple[Outputs, status.Status]:
     """Runs a DAGSpec.
 
@@ -45,7 +45,7 @@ def run_dag(
         components: The ComponentSpecs corresponding to the DAG.
         dag_arguments: The arguments to the DAG's outer ComponentSpec.
         parent_io_store: The enclosing DAG storage, if any.
-        authored_inputs: Names bound to constants in an enclosing DAG.
+        task_inputs: Bindings for this DAG in its enclosing task, if any.
         pipeline_root: The local pipeline root.
         runner: The user-specified local runner.
         unique_pipeline_id: A unique identifier for the pipeline for placeholder resolution.
@@ -59,20 +59,12 @@ def run_dag(
     from . import task_executor
     from .orchestrator_utils import OrchestratorUtils
 
-    dag_arguments_with_defaults = (
-        OrchestratorUtils.join_user_inputs_and_defaults(
-            dag_arguments=dag_arguments,
-            dag_inputs_spec=dag_component_spec.input_definitions,
-        )
+    io_store = OrchestratorUtils.make_dag_io_store(
+        dag_arguments=dag_arguments,
+        dag_inputs_spec=dag_component_spec.input_definitions,
+        parent=parent_io_store,
+        task_inputs=task_inputs,
     )
-
-    # prepare IOStore for DAG, chained to the enclosing scope (if any) so
-    # nested references can walk up on miss
-    io_store = io.IOStore(
-        parent=parent_io_store, authored_inputs=authored_inputs
-    )
-    for k, v in dag_arguments_with_defaults.items():
-        io_store.put_parent_input(k, v)
 
     # execute tasks in order
     dag_spec = dag_component_spec.dag
@@ -99,9 +91,7 @@ def run_dag(
                 unique_pipeline_id=unique_pipeline_id,
                 fail_stack=fail_stack,
                 parent_io_store=io_store,
-                authored_inputs=OrchestratorUtils.authored_parameters(
-                    task_spec.inputs, io_store
-                ),
+                task_inputs=task_spec.inputs,
             )
         else:
             outputs, task_status = task_executor.execute_single_task(

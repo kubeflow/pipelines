@@ -14,7 +14,11 @@
 """Object for storing task outputs in-memory during local execution."""
 
 import collections
-from typing import AbstractSet, Any, Dict, Optional
+from typing import Any, Dict, Optional
+
+# Each authored input retains the channel values from its defining DAG.
+# An empty mapping means only the consuming task's context is needed.
+AuthoredInputs = Dict[str, Dict[str, Any]]
 
 
 class IOStore:
@@ -34,9 +38,8 @@ class IOStore:
     def __init__(
         self,
         parent: Optional['IOStore'] = None,
-        authored_inputs: AbstractSet[str] = frozenset(),
     ):
-        self.authored_inputs = authored_inputs
+        self.authored_inputs: AuthoredInputs = {}
         self._task_output_data: Dict[str, Dict[str, Any]] = (
             collections.defaultdict(dict)
         )
