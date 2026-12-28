@@ -21,10 +21,11 @@ import (
 	"compress/gzip"
 	"errors"
 	"fmt"
-	"github.com/golang/glog"
-	"google.golang.org/grpc/codes"
 	"io"
 	"strings"
+
+	"github.com/golang/glog"
+	"google.golang.org/grpc/codes"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
