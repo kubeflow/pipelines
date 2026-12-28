@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -94,7 +95,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	file, header, err := r.FormFile(FormFileKey)
 	if err != nil {
 		glog.Errorf("Failed to read pipeline from file: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to read pipeline from file"))
+		s.writePipelineReadError(w, err, "Failed to read pipeline from file")
 		return
 	}
 	defer file.Close()
@@ -229,7 +230,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	file, header, err := r.FormFile(FormFileKey)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Error parsing pipeline spec filename: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
 		return
 	}
 	defer file.Close()
@@ -399,6 +400,12 @@ func (s *PipelineUploadServer) writePipelineReadError(w http.ResponseWriter, err
 	var limitErr *common.SizeLimitError
 	if errors.As(err, &limitErr) {
 		s.writeErrorToResponse(w, http.StatusRequestEntityTooLarge, limitErr)
+		return
+	}
+	// FormFile can fail while spooling or reopening the file on the server.
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) || util.IsUserErrorCodeMatch(err, codes.Internal) || util.IsUserErrorCodeMatch(err, codes.DeadlineExceeded) {
+		s.writeErrorToResponse(w, http.StatusInternalServerError, fmt.Errorf("failed to read the uploaded pipeline. Retry later"))
 		return
 	}
 	s.writeErrorToResponse(w, http.StatusBadRequest, errors.New(fallback))

@@ -179,9 +179,10 @@ type PipelineVersion struct {
 	Description string `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
 	// Output. Creation time of the pipeline version.
 	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// Input. Required. The URL to the source of the pipeline version.
-	// This is required when creating the pipeine version through
-	// CreatePipelineVersion or CreatePipelineAndVersion API.
+	// The source URL is required for CreatePipelineVersion and
+	// CreatePipelineAndVersion. The server uses the query string to download
+	// the package. The stored URL omits user information, query and fragment,
+	// so it may no longer be usable for downloads.
 	PackageUrl *Url `protobuf:"bytes,6,opt,name=package_url,json=packageUrl,proto3" json:"package_url,omitempty"`
 	// Input. Optional. The URL to the code source of the pipeline version.
 	// The code is usually the Python definition of the pipeline and potentially

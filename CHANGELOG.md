@@ -4,6 +4,13 @@ Changelog
 
 ### Upgrade notes
 
+- **Pagination during upgrades** An older server may have kept only one
+  predicate when an artifact list request used different filters for `id`
+  and `artifact_id`. Resending both filters with that page token can now
+  return "page token does not match". Older tokens can also contain rounded
+  integers outside the int64 range. In either case, clear `page_token` and
+  restart the list request with all original filters.
+
 - **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
   as a decimal integer from 1 through 65535. In `config.yaml`, use `5432` or
   quote leading zeros (`"05432"` means 5432 and `"08080"` means 8080). YAML

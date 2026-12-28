@@ -3767,6 +3767,35 @@ func TestRetryRunReusesRunWithoutHydratingArtifacts(t *testing.T) {
 	assert.Equal(t, 1, counter.reads)
 }
 
+type failingRetryTaskStore struct {
+	storage.TaskStoreInterface
+	err error
+}
+
+func (s failingRetryTaskStore) GetRetryTaskIDs(context.Context, string) ([]string, error) {
+	return nil, s.err
+}
+
+func TestRetryRunTaskLookupFailureLeavesRunAndPodsUnchanged(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	before, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	lookupErr := errors.New("retry task lookup failed")
+	manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: lookupErr}
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+
+	err = manager.RetryRun(t.Context(), run.UUID)
+	require.ErrorIs(t, err, lookupErr)
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, before.State, after.State)
+	assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
+	assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
+	assert.Zero(t, pods.deletes)
+}
+
 func TestRetryRunChecksOffloadBeforeDecompression(t *testing.T) {
 	store, manager, run := initWithOneTimeFailedRunOffloaded(t)
 	defer store.Close()
