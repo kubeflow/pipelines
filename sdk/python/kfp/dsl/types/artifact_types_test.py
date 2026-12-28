@@ -59,6 +59,16 @@ class ArtifactsTest(unittest.TestCase):
                     [{'row': [8, 2]}, {'row': [1, 9]}],
                 )
 
+    def test_duplicate_categories_preserve_confusion_matrix(self):
+        metrics = dsl.ClassificationMetrics()
+        metrics.log_confusion_matrix(['cat', 'dog'], [[8, 2], [1, 9]])
+        original = json.dumps(metrics.metadata, sort_keys=True)
+
+        with self.assertRaisesRegex(ValueError, 'unique'):
+            metrics.log_confusion_matrix(['cat', 'cat'], [[7, 3], [2, 8]])
+
+        self.assertEqual(json.dumps(metrics.metadata, sort_keys=True), original)
+
     def test_complex_metrics_bulk_loading(self):
         metrics = dsl.ClassificationMetrics()
         metrics.log_roc_curve(

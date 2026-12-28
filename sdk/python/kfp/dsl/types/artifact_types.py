@@ -392,8 +392,12 @@ class ClassificationMetrics(Artifact):
           matrix: Complete confusion matrix.
 
         Raises:
-          ValueError: If the length of ``categories`` does not match number of rows or columns of ``matrix``.
+          ValueError: If category names are not unique or the matrix
+            dimensions do not match the number of categories.
         """
+        if len(set(categories)) != len(categories):
+            raise ValueError('Confusion matrix categories must be unique.')
+
         if len(matrix) != len(categories) or any(
             len(row) != len(categories) for row in matrix
         ):
