@@ -2414,6 +2414,51 @@ func TestDeletePipelineVersion_FileError(t *testing.T) {
 	assert.Nil(t, version)
 }
 
+func TestDeletePipelineWithAbandonedFirstVersion(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+
+	// Reproduce a previous writer that stopped between the two status updates.
+	store := clients.PipelineStore()
+	parent, version, err := store.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"}, &model.PipelineVersion{Name: "first"})
+	require.NoError(t, err)
+	require.NoError(t, store.UpdatePipelineStatus(parent.UUID, model.PipelineReady))
+	_, err = store.GetPipelineVersionWithStatus(version.UUID, model.PipelineVersionCreating)
+	require.NoError(t, err)
+	require.NoError(t, manager.DeletePipeline(parent.UUID, false))
+	_, err = manager.GetPipeline(parent.UUID)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "got %v", err)
+}
+
+func TestCreatePipelineAndVersionPublishesTogether(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+	// A separate READY update could fail after the parent became visible.
+	_, err := clients.DB().Exec(`
+CREATE TRIGGER reject_version_publication BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'interrupted first version publication');
+END`)
+	require.NoError(t, err)
+	parent, version, err := manager.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"},
+		&model.PipelineVersion{Name: "first", PipelineSpec: model.LargeText(v2SpecHelloWorld)})
+	require.NoError(t, err)
+	_, err = manager.GetPipeline(parent.UUID)
+	require.NoError(t, err)
+	stored, err := manager.GetPipelineVersion(version.UUID)
+	require.NoError(t, err)
+	require.Equal(t, parent.UUID, stored.PipelineId)
+	require.Equal(t, model.PipelineVersionReady, stored.Status)
+	err = manager.DeletePipeline(parent.UUID, false)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "got %v", err)
+	require.ErrorContains(t, err, version.UUID)
+}
+
 // Tests DeletePipeline
 func TestDeletePipeline(t *testing.T) {
 	initEnvVars()
