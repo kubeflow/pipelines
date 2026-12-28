@@ -19,7 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
@@ -31,6 +33,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/util/json"
 )
 
@@ -2310,6 +2314,152 @@ func TestDeleteExpiredArchivedRuns_DeletesArchivedRunsAndDependentTables(t *test
 	assert.Equal(t, 0, metricCount)
 }
 
+// Retention can reach KFP runtime runs on a server reconfigured for Argo
+// Workflows. Those still holding something are kept.
+func TestDeleteExpiredArchivedRuns_KeepsWhatTheKFPRuntimeStillHolds(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	archived := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: 100, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	_, err = runStore.CreateRun(archived("argo-run"))
+	require.NoError(t, err)
+	for _, uuid := range []string{"settled", "has-attempt", "has-workspace"} {
+		_, err = runStore.CreateRuntimeRun(archived(uuid), "")
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+
+	deleted, err := runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted, "the Argo run and the settled run of the runtime")
+
+	remaining := func(table, column string) []string {
+		rows, err := db.Query("SELECT " + column + " FROM " + table + " ORDER BY " + column)
+		require.NoError(t, err)
+		defer rows.Close()
+		var found []string
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			found = append(found, value)
+		}
+		return found
+	}
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining("run_details", "UUID"), "a run was deleted while the runtime still held something for it")
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining("runtime_runs", "RunUUID"), "the settled run's runtime record goes with it, and no other")
+
+	// Once the runtime has released them, they go like the others.
+	_, err = db.Exec("DELETE FROM runtime_tasks")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = NULL")
+	require.NoError(t, err)
+	deleted, err = runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+	assert.Empty(t, remaining("runtime_runs", "RunUUID"))
+}
+
+// A database that never ran the KFP runtime has no tables for it, until another
+// server enables the runtime.
+func TestDeleteExpiredArchivedRuns_WithoutRuntimeTables(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	for _, table := range []string{"runtime_runs", "runtime_tasks"} {
+		_, err := db.Exec("DROP TABLE " + table)
+		require.NoError(t, err)
+	}
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	_, err = expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	require.NoError(t, err)
+	orm, err := gorm.Open(sqlite.New(sqlite.Config{Conn: db}), &gorm.Config{})
+	require.NoError(t, err)
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect).WithRuntimeTablesIn(NewRuntimeStore(orm))
+	archived := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: 100, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	_, err = runStore.CreateRun(archived("argo-run"))
+	require.NoError(t, err)
+	deleted, err := runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), deleted)
+
+	require.NoError(t, orm.AutoMigrate(model.RuntimeModels()...))
+	_, err = runStore.CreateRuntimeRun(archived("has-workspace"), "")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+	deleted, err = runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Zero(t, deleted, "a run was deleted while the runtime still held its workspace")
+}
+
+// Kept runs must not fill the batch and block later ones.
+func TestDeleteExpiredArchivedRuns_RunsTheKFPRuntimeHoldsDoNotFillTheBatch(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	archived := func(uuid string, finishedAt int64) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: finishedAt, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	// The two oldest are held, one by a workspace and one by an attempt.
+	_, err = runStore.CreateRuntimeRun(archived("has-workspace", 10), "")
+	require.NoError(t, err)
+	_, err = runStore.CreateRuntimeRun(archived("has-attempt", 20), "")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = runStore.CreateRun(archived("argo-run-1", 100))
+	require.NoError(t, err)
+	_, err = runStore.CreateRun(archived("argo-run-2", 110))
+	require.NoError(t, err)
+
+	for _, pass := range []string{"first", "second"} {
+		deleted, err := runStore.DeleteExpiredArchivedRuns(200, 1)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), deleted, "the %s pass must reach a run behind those that are kept", pass)
+	}
+	deleted, err := runStore.DeleteExpiredArchivedRuns(200, 1)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+
+	rows, err := db.Query("SELECT UUID FROM run_details ORDER BY UUID")
+	require.NoError(t, err)
+	defer rows.Close()
+	var remaining []string
+	for rows.Next() {
+		var uuid string
+		require.NoError(t, rows.Scan(&uuid))
+		remaining = append(remaining, uuid)
+	}
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining)
+}
+
 func TestDeleteExpiredArchivedRuns_NoCandidates(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()
@@ -3144,4 +3294,126 @@ func checkRunLogScope(t *testing.T, db *sql.DB, d dialect.DBDialect) {
 	}
 	_, _, err = store.GetRunLogScope(t.Context(), "missing")
 	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+}
+
+// Deleting an experiment and submitting a run lock the same row, so a run is
+// never left without its experiment.
+func TestCreateRuntimeRun_IsSerializedWithTheDeletionOfItsExperiment(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	// SQLite has one writer at a time, and in-memory databases need one
+	// connection.
+	db.SetMaxOpenConns(1)
+	experiments, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	_, err = experiments.CreateExperiment(&model.Experiment{Name: "exp1"})
+	require.NoError(t, err)
+	runs := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	pending := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateAvailable,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, State: model.RuntimeStatePending},
+		}
+	}
+	unlessUnfinished := func(tx *sql.Tx) error {
+		unfinished, err := runs.UnfinishedRuntimeRunsOfExperiment(tx, defaultFakeExpId)
+		if err != nil {
+			return err
+		}
+		if len(unfinished) > 0 {
+			return fmt.Errorf("unfinished runs: %v", unfinished)
+		}
+		return nil
+	}
+
+	// The deletion has found no unfinished run but has not committed.
+	paused, resume := make(chan struct{}), make(chan struct{})
+	// Also on failure: an open transaction keeps the only connection.
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- experiments.DeleteExperimentUnless(defaultFakeExpId, func(tx *sql.Tx) error {
+			if err := unlessUnfinished(tx); err != nil {
+				return err
+			}
+			close(paused)
+			<-resume
+			return nil
+		})
+	}()
+	<-paused
+	submitted := make(chan error, 1)
+	go func() {
+		_, err := runs.CreateRuntimeRun(pending("submitted-meanwhile"), "")
+		submitted <- err
+	}()
+	select {
+	case err := <-submitted:
+		t.Fatalf("a run was submitted while its experiment was being deleted: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	require.NoError(t, <-deleted)
+
+	err = <-submitted
+	require.Error(t, err, "a run was accepted for an experiment that was deleted while it was submitted")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), err)
+	assert.Contains(t, err.Error(), defaultFakeExpId)
+	for _, table := range []string{"run_details", "runtime_runs"} {
+		var left int
+		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM "+table).Scan(&left))
+		assert.Zero(t, left, "a refused submission left a row in %s", table)
+	}
+}
+
+// The other order: the deletion sees the submitted run and deletes nothing.
+func TestDeleteExperimentUnless_SeesTheUnfinishedRuntimeRunsOfThatExperiment(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	experiments, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	_, err = experiments.CreateExperiment(&model.Experiment{Name: "exp1"})
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO experiments (UUID, Name, Namespace, StorageState, Description, CreatedAtInSec, LastRunCreatedAtInSec) VALUES ('other-experiment', 'exp2', '', 'AVAILABLE', '', 1, 0)")
+	require.NoError(t, err)
+	runs := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	run := func(uuid, experiment string, state model.RuntimeState) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: experiment, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateAvailable,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, State: state},
+		}
+	}
+	for _, created := range []*model.Run{
+		run("pending", defaultFakeExpId, model.RuntimeStatePending),
+		run("running", defaultFakeExpId, model.RuntimeStateRunning),
+		run("stopping", defaultFakeExpId, model.RuntimeStateCancelling),
+		run("done", defaultFakeExpId, model.RuntimeStateSucceeded),
+		run("elsewhere", "other-experiment", model.RuntimeStateRunning),
+	} {
+		_, err = runs.CreateRuntimeRun(created, "")
+		require.NoError(t, err)
+	}
+	// A run that Argo Workflows executes is not the runtime's to wait for.
+	_, err = runs.CreateRun(run("argo-run", defaultFakeExpId, model.RuntimeStateRunning))
+	require.NoError(t, err)
+
+	var seen []string
+	err = experiments.DeleteExperimentUnless(defaultFakeExpId, func(tx *sql.Tx) error {
+		var err error
+		if seen, err = runs.UnfinishedRuntimeRunsOfExperiment(tx, defaultFakeExpId); err != nil {
+			return err
+		}
+		return errors.New("refused")
+	})
+	require.EqualError(t, err, "refused", "the reason for a refusal is returned as it is")
+	assert.ElementsMatch(t, []string{"pending", "running", "stopping"}, seen)
+	_, err = experiments.GetExperiment(defaultFakeExpId)
+	require.NoError(t, err, "a refused deletion deletes nothing")
+
+	require.NoError(t, experiments.DeleteExperimentUnless("other-experiment", func(*sql.Tx) error { return nil }))
+	_, err = experiments.GetExperiment("other-experiment")
+	require.Error(t, err)
 }
