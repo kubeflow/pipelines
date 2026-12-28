@@ -799,12 +799,7 @@ func (s *RunServer) FindCachedTask(ctx context.Context, request *apiv2.FindCache
 		if s.resourceManager.IsEmptyNamespace(effectiveNamespace) {
 			experiment, experimentErr := s.resourceManager.GetExperiment(run.ExperimentId)
 			if experimentErr != nil {
-				return nil, util.NewInvalidInputError(
-					"bound run %s has an empty namespace and the parent experiment %s could not be fetched: %s",
-					boundRunID,
-					run.ExperimentId,
-					experimentErr.Error(),
-				)
+				return nil, parentLookupError("experiment", experimentErr)
 			}
 			effectiveNamespace = experiment.Namespace
 		}
@@ -892,7 +887,7 @@ func (s *BaseRunServer) canAccessRunWithHydration(ctx context.Context, runID str
 		if s.resourceManager.IsEmptyNamespace(run.Namespace) {
 			experiment, err := s.resourceManager.GetExperiment(run.ExperimentId)
 			if err != nil {
-				return nil, util.NewInvalidInputError("run %v has an empty namespace and the parent experiment %v could not be fetched: %s", runID, run.ExperimentId, err.Error())
+				return nil, parentLookupError("experiment", err)
 			}
 			resourceAttributes.Namespace = experiment.Namespace
 		} else {

@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -153,6 +154,9 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 		return nil, nil, err
 	}
 	pipelineFileName := path.Base(source.Path)
+	if pipelineFileName == "." || pipelineFileName == "/" {
+		pipelineFileName = source.Hostname()
+	}
 
 	pipeline.Name = buildPipelineName(pipeline.Name, pipeline.DisplayName, pipelineFileName)
 	if pipeline.DisplayName == "" {
@@ -191,6 +195,68 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 	// Create both pipeline and pipeline version is a single transaction
 	return s.resourceManager.CreatePipelineAndPipelineVersion(pipeline, pipelineVersion)
+}
+
+// Some download endpoints put the filename in a query parameter. Use this
+// only as a format hint, never as the pipeline name or stored URI.
+func queryNamesPipelineSpec(source *url.URL) bool {
+	switch path.Ext(source.Path) {
+	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
+		return false
+	}
+	for key, values := range source.Query() {
+		// A bare query such as ?spec.yaml parses as a key with an empty value.
+		if (isYamlFile(key) || isJSONFile(key)) && slices.Contains(values, "") {
+			return true
+		}
+		for _, value := range values {
+			if isYamlFile(value) || isJSONFile(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Both create routes fetch a user-supplied package. A failure to retrieve
+// the bytes is distinct from a complete but invalid package.
+func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL) ([]byte, error) {
+	if err := validation.ValidatePipelineURLWithContext(ctx, source.String()); err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.String(), nil)
+	if err != nil {
+		return nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return readPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body, queryNamesPipelineSpec(source))
+	case resp.StatusCode == http.StatusServiceUnavailable:
+		return nil, util.NewUnavailableError("Pipeline source is unavailable. Retry later")
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return nil, util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source timed out. Retry later")
+	case resp.StatusCode >= 500:
+		return nil, util.NewPublicStatusError(codes.Internal, "Pipeline source returned a server error. Retry later")
+	default:
+		return nil, util.NewInvalidInputError("Pipeline download returned HTTP %d. Check the source URL and access permissions", resp.StatusCode)
+	}
+}
+
+func pipelineDownloadError(err error) error {
+	// net/http wraps redirect checks in a URL error that can contain the full URL.
+	var validationErr *util.UserError
+	if errors.As(err, &validationErr) {
+		if validationErr.ExternalStatusCode() == codes.InvalidArgument {
+			return util.NewInvalidInputError("Pipeline URL validation failed. Check the source URL")
+		}
+		return validationErr
+	}
+	return pipelineIOError(err)
 }
 
 // Creates a pipeline, but does not create a pipeline version.
@@ -403,14 +469,9 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 		return "", nil, nil
 	}
 
-	decoded, err := url.QueryUnescape(filterSpec)
+	f, err := parseAPIFilter(filterSpec)
 	if err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to decode filter spec: %v", err)
-	}
-
-	f := &apiv2.Filter{}
-	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+		return filterSpec, nil, err
 	}
 
 	var remainingPredicates []*apiv2.Predicate
@@ -495,57 +556,13 @@ func parsePipelineURL(raw string) (*url.URL, error) {
 	return source, nil
 }
 
-// Some download endpoints put the filename in a query parameter. Use this
-// only as a format hint, never as the pipeline name or stored URI.
-func queryNamesPipelineSpec(source *url.URL) bool {
-	switch path.Ext(source.Path) {
-	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
-		return false
-	}
-	for key, values := range source.Query() {
-		// A bare query such as ?spec.yaml parses as a key with an empty value.
-		if (isYamlFile(key) || isJSONFile(key)) && slices.Contains(values, "") {
-			return true
-		}
-		for _, value := range values {
-			if isYamlFile(value) || isJSONFile(value) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // Download with the original URL, but keep user info, signed query parameters
 // and fragments out of errors, object store keys and persisted metadata.
 func (s *BasePipelineServer) downloadPipelineSpec(ctx context.Context, source *url.URL, version *model.PipelineVersion) error {
 	if version.Name == "" {
 		return util.NewInvalidInputError("name is required")
 	}
-	if err := validation.ValidatePipelineURL(source.String()); err != nil {
-		return util.NewInvalidInputError("Pipeline URL validation failed. Check the scheme, host and port")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.String(), nil)
-	if err != nil {
-		return util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
-	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		// net/http wraps the full URL in its errors, including on redirects.
-		var userErr *util.UserError
-		if errors.As(err, &userErr) {
-			return util.NewInvalidInputError("Pipeline URL redirect failed validation. Check the target URL")
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return util.NewInternalServerError(errors.New("HTTP request failed"), "Failed to download the pipeline spec. Check the source URL and retry")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return util.NewInvalidInputError("Pipeline download returned HTTP %d. Check the source URL and access permissions", resp.StatusCode)
-	}
-	data, err := readPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body, queryNamesPipelineSpec(source))
+	data, err := s.downloadPipelineFile(ctx, source)
 	if err != nil {
 		return util.Wrap(err, "Failed to read the downloaded pipeline spec")
 	}

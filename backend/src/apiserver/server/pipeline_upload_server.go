@@ -23,10 +23,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/golang/glog"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -231,9 +233,9 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 
 	parent, err := s.resourceManager.GetPipeline(pipelineID)
 	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Error reading namespace: %v", err)
 		discardRejectedUpload(r)
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		publicErr := parentLookupError("pipeline", err)
+		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
 		return
 	}
 
@@ -415,6 +417,12 @@ func (s *PipelineUploadServer) writePipelineReadError(w http.ResponseWriter, err
 	var limitErr *common.SizeLimitError
 	if errors.As(err, &limitErr) {
 		s.writeErrorToResponse(w, http.StatusRequestEntityTooLarge, limitErr)
+		return
+	}
+	// FormFile can fail while spooling or reopening the file on the server.
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) || util.IsUserErrorCodeMatch(err, codes.Internal) || util.IsUserErrorCodeMatch(err, codes.DeadlineExceeded) {
+		s.writeErrorToResponse(w, http.StatusInternalServerError, fmt.Errorf("failed to read the uploaded pipeline. Retry later"))
 		return
 	}
 	s.writeErrorToResponse(w, http.StatusBadRequest, errors.New(fallback))
