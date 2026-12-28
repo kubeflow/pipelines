@@ -71,23 +71,28 @@ class ActionlintCompatibilityTest(unittest.TestCase):
                 any(re.search(p, diagnostic) for p in self.patterns)
             )
 
-    def test_queue_exception_is_shared_only_with_image_recovery(self) -> None:
+    def test_queue_exception_is_scoped_to_queued_writers(self) -> None:
         self.assertNotIn('ignore', self.config)
-        recovery_path = '.github/workflows/ci-image-recovery.yml'
+        queue_jobs = {
+            '.github/workflows/ci-image-recovery.yml': 'recover',
+            '.github/workflows/merge-queue-admission.yml': 'reconcile',
+            '.github/workflows/merge-queue-recovery.yml': 'queue_recovery',
+        }
         queue_pattern = (
             r'^unexpected key "queue" for "concurrency" section\. expected '
             r'one of "cancel-in-progress", "group"$'
         )
         self.assertIn(queue_pattern, self.patterns)
-        self.assertEqual(
-            self.config['paths'][recovery_path]['ignore'], [queue_pattern]
-        )
-        recovery = yaml.safe_load((ROOT / recovery_path).read_text())
-        self.assertEqual(
-            recovery['jobs']['recover']['concurrency']['queue'], 'max'
-        )
+        for path, job in queue_jobs.items():
+            self.assertEqual(
+                self.config['paths'][path]['ignore'], [queue_pattern]
+            )
+            workflow = yaml.safe_load((ROOT / path).read_text())
+            self.assertEqual(
+                workflow['jobs'][job]['concurrency']['queue'], 'max'
+            )
         for path, settings in self.config['paths'].items():
-            if path not in (WORKFLOW, recovery_path):
+            if path != WORKFLOW and path not in queue_jobs:
                 self.assertFalse(set(self.patterns) & set(settings['ignore']))
 
     def test_cache_mode_exception_only_matches_release_workflow_syntax(self):

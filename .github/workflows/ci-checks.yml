@@ -260,6 +260,14 @@ jobs:
          (startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/master/') ||
           startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/') ||
           startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/release-2.18/'))))))
+    # Collapse repeated completions before they enter the shared writer queue.
+    # Keep scheduled sweeps and PR lifecycle events independent.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'workflow_run' &&
+            format('queue-notify-{0}-{1}-{2}', github.event.workflow_run.event, github.event.workflow_run.head_repository.id, github.event.workflow_run.head_sha) ||
+            format('queue-notify-run-{0}', github.run_id) }}
+      cancel-in-progress: false
     uses: ./.github/workflows/merge-queue-admission.yml
     permissions:
       contents: write
