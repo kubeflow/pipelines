@@ -104,6 +104,9 @@ function DagCanvasView({
   // External synchronization: persist preferences after committed state changes.
   useEffect(() => saveGraphExpansion(graphId, expansion), [graphId, expansion]);
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [measurements, setMeasurements] = useState<
+    Record<string, NonNullable<PipelineNode['measured']>>
+  >({});
   const selectionLayers = selectedElement?.layers ?? layers;
   const selectedId = selectedElement
     ? layerNodeId(selectionLayers, selectedElement.element.id)
@@ -173,6 +176,7 @@ function DagCanvasView({
         const selectedNode = {
           ...node,
           position: positions[positionKey(node)] ?? node.position,
+          ...(measurements[node.id] ? { measured: measurements[node.id] } : {}),
           selected: node.id === selectedId,
           draggable: canDrag,
           selectable: true,
@@ -188,23 +192,28 @@ function DagCanvasView({
         }
         return selectedNode;
       }),
-    [grouped, positions, selectedId, toggleGroup, canDrag],
+    [grouped, positions, measurements, selectedId, toggleGroup, canDrag],
   );
   const edges = grouped.edges;
 
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const onNodesChange = useCallback<OnNodesChange<PipelineNode>>(
     (changes) => {
-      // Only accept position updates; selection belongs to the details panel and
-      // this read-only graph does not support deleting or resizing pipeline nodes.
+      // Keep drag positions separate from internal measurements; selection is
+      // controlled by the details panel, and deletion/resizing are unsupported.
       const updates: Record<string, { x: number; y: number }> = {};
+      const measured: Record<string, NonNullable<PipelineNode['measured']>> = {};
       for (const change of changes) {
         const node = 'id' in change ? nodeById.get(change.id) : undefined;
         if (change.type === 'position' && change.position && node?.draggable) {
           updates[positionKey(node)] = change.position;
+        } else if (change.type === 'dimensions' && node && change.dimensions) {
+          measured[node.id] = change.dimensions;
         }
       }
       if (Object.keys(updates).length) setPositions((previous) => ({ ...previous, ...updates }));
+      if (Object.keys(measured).length)
+        setMeasurements((previous) => ({ ...previous, ...measured }));
     },
     [nodeById],
   );

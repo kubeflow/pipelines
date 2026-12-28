@@ -27,9 +27,16 @@ vi.mock('@xyflow/react', async (importOriginal) => ({
           data-testid={node.id}
           data-draggable={String(node.draggable)}
           data-selected={String(node.selected ?? false)}
+          data-measured-width={node.measured?.width}
+          data-measured-height={node.measured?.height}
           onMouseMove={() =>
             onNodesChange?.([
               { type: 'position', id: node.id, position: { x: 45, y: 90 }, dragging: true },
+            ])
+          }
+          onContextMenu={() =>
+            onNodesChange?.([
+              { type: 'dimensions', id: node.id, dimensions: { width: 123, height: 45 } },
             ])
           }
           onClick={(event) =>
@@ -50,6 +57,26 @@ vi.mock('@xyflow/react', async (importOriginal) => ({
     </div>
   ),
 }));
+
+it('retains React Flow node measurements without changing the pipeline position', () => {
+  const resolve = (layers: string[]) => convertSubDagToFlowElements(nestedArtifactSpec, layers);
+  render(
+    <DagCanvas
+      layers={['root']}
+      elements={resolve(['root'])}
+      getSubDagElements={resolve}
+      onElementClick={vi.fn()}
+    />,
+  );
+  const node = screen.getByTestId('task.deploy');
+  const position = node.textContent;
+
+  fireEvent.contextMenu(node);
+
+  expect(node).toHaveAttribute('data-measured-width', '123');
+  expect(node).toHaveAttribute('data-measured-height', '45');
+  expect(node.textContent).toBe(position);
+});
 
 it('updates leaves and groups during dragging without changing child-relative positions', () => {
   const resolve = (layers: string[]) => convertSubDagToFlowElements(nestedArtifactSpec, layers);
