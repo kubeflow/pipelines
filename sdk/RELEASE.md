@@ -130,6 +130,11 @@
 
 ## Bug fixes and other changes
 
+* `kfp dsl compile --pipeline-parameters` now requires a JSON object.
+  Top-level `null`, arrays, strings, numbers and booleans now cause a usage
+  error (exit code 2). To keep the pipeline defaults, omit the flag or pass
+  `{}`. Named overrides such as `{"count": 0}` still work.
+
 * `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
   for `None`, lists, dicts, other unsupported types and strings with a trailing
   newline. Previously `None` compiled and the accelerator setting was silently
