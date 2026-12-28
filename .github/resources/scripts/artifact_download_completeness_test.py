@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 from artifact_workflow_test_support import evaluate, render
@@ -119,6 +120,8 @@ class CompositeAction:
                     destination = REPOSITORY_ROOT / destination
                 destination.mkdir(parents=True, exist_ok=True)
                 outcome = attempt(destination, download_inputs)
+                if isinstance(outcome, tuple):
+                    outcome, outputs = outcome
                 if outcome == 'success':
                     outputs['download-path'] = os.path.abspath(destination)
             else:
@@ -437,6 +440,48 @@ server.listen(0, '127.0.0.1', () => {
         )
         self.assertEqual(result, 'success', runner.log)
         self.assertEqual(runner.downloads, ['primary', 'retry'])
+
+    def test_quota_reset_beyond_retry_delay_releases_runner(self):
+        tools = Path(self.directory.name)
+        for name, command in (
+            ('date', 'echo 1900000000'),
+            ('sleep', 'echo "slept $1"'),
+        ):
+            tool = tools / name
+            tool.write_text(f'#!/bin/sh\n{command}\n')
+            tool.chmod(0o700)
+        for reset, deferred in [
+            ('1900000928', True),
+            ('1900000020', True),
+            ('1900000019', False),
+            ('', False),
+            ('invalid', False),
+        ]:
+            with self.subTest(reset=reset):
+                runner = CompositeAction(
+                    self.path,
+                    [
+                        lambda *_: ('failure', {'artifact-retry-at': reset}),
+                        download(files=self.complete),
+                    ],
+                    self.required,
+                )
+                runner.inputs['retry-delay-seconds'] = '20'
+                with patch.dict(
+                    os.environ, PATH=f'{tools}:{os.environ["PATH"]}'
+                ):
+                    result = runner.run()
+                if deferred:
+                    self.assertEqual(result, 'failure', runner.log)
+                    self.assertEqual(runner.downloads, ['primary'])
+                    self.assertNotIn('slept', runner.log)
+                    self.assertIn('API rate limit exceeded', runner.log)
+                    self.assertIn(reset, runner.log)
+                    self.assertNotIn('incomplete after', runner.log)
+                else:
+                    self.assertEqual(result, 'success', runner.log)
+                    self.assertEqual(runner.downloads, ['primary', 'retry'])
+                    self.assertIn('slept 20', runner.log)
 
     def test_failed_retry_with_complete_residue_cannot_pass(self):
         runner, result = self.run_action(
