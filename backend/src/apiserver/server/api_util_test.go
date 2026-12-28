@@ -41,7 +41,7 @@ func TestInlineManifestLegacyYAMLReader(t *testing.T) {
 	spec, err := YamlStringToPipelineSpecStruct(loadYaml(t, "test/pipeline_with_volume.yaml"))
 	require.NoError(t, err)
 	info := spec.Fields["pipeline_spec"].GetStructValue().Fields["pipelineInfo"].GetStructValue()
-	descriptions := []string{"雪\u00a0☃", "literal\\u0085"}
+	descriptions := []string{"a\ufffdb", "a\ufffeb", "a\uffffb", "雪\u00a0☃", "literal\\u0085"}
 	for r := rune(0x7f); r <= 0x9f; r++ {
 		descriptions = append(descriptions, "a"+string(r)+"b")
 	}
@@ -55,7 +55,9 @@ func TestInlineManifestLegacyYAMLReader(t *testing.T) {
 			// Earlier servers read each stored document through YAML, even for JSON.
 			pipeline, _, _ := strings.Cut(string(got), "\n---\n")
 			data, err := yaml.YAMLToJSON([]byte(pipeline))
-			require.NoError(t, err)
+			if !assert.NoError(t, err, "description %q", description) {
+				continue
+			}
 			var legacy structpb.Struct
 			require.NoError(t, protojson.Unmarshal(data, &legacy))
 			assert.Equal(t, description, legacy.Fields["pipelineInfo"].GetStructValue().Fields["description"].GetStringValue())

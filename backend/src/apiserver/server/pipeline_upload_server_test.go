@@ -33,7 +33,6 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
@@ -281,21 +280,7 @@ func TestUploadPipeline(t *testing.T) {
 }
 
 func TestUploadPipelineV2_NameValidation(t *testing.T) {
-	v2Template, _ := template.New([]byte(v2SpecHelloWorld), template.TemplateOptions{CacheDisabled: true})
-	v2spec := string(v2Template.Bytes())
-
-	v2Template, _ = template.New([]byte(v2SpecHelloWorldDash), template.TemplateOptions{CacheDisabled: true})
-	v2specDash := string(v2Template.Bytes())
-
-	v2Template, _ = template.New([]byte(v2SpecHelloWorldCapitalized), template.TemplateOptions{CacheDisabled: true})
-	invalidV2specCapitalized := string(v2Template.Bytes())
-
-	v2Template, _ = template.New([]byte(v2SpecHelloWorldDot), template.TemplateOptions{CacheDisabled: true})
-	invalidV2specDot := string(v2Template.Bytes())
-
-	v2Template, _ = template.New([]byte(v2SpecHelloWorldLong), template.TemplateOptions{CacheDisabled: true})
-	invalidV2specLong := string(v2Template.Bytes())
-
+	// Send the original YAML so invalid names reach the upload handler.
 	tt := []struct {
 		name    string
 		spec    []byte
@@ -304,31 +289,31 @@ func TestUploadPipelineV2_NameValidation(t *testing.T) {
 	}{
 		{
 			name:    "valid - original",
-			spec:    []byte(v2spec),
+			spec:    []byte(v2SpecHelloWorld),
 			wantErr: false,
 			errMsg:  "",
 		},
 		{
 			name:    "valid - dash",
-			spec:    []byte(v2specDash),
+			spec:    []byte(v2SpecHelloWorldDash),
 			wantErr: false,
 			errMsg:  "",
 		},
 		{
 			name:    "invalid - capitalized",
-			spec:    []byte(invalidV2specCapitalized),
+			spec:    []byte(v2SpecHelloWorldCapitalized),
 			wantErr: true,
 			errMsg:  "pipeline's name must contain only lowercase",
 		},
 		{
 			name:    "invalid - dot",
-			spec:    []byte(invalidV2specDot),
+			spec:    []byte(v2SpecHelloWorldDot),
 			wantErr: true,
 			errMsg:  "pipeline's name must contain only lowercase",
 		},
 		{
 			name:    "invalid - too long",
-			spec:    []byte(invalidV2specLong),
+			spec:    []byte(v2SpecHelloWorldLong),
 			wantErr: true,
 			errMsg:  "pipeline's name must contain no more than 128 characters",
 		},
@@ -704,11 +689,8 @@ func TestUploadPipelineVersion_InvalidName(t *testing.T) {
 	server = updateClientManager(clientManager, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
 
 	// Upload a version with a v2 spec that has an invalid pipeline name (uppercase)
-	v2Template, _ := template.New([]byte(v2SpecHelloWorldCapitalized), template.TemplateOptions{CacheDisabled: true})
-	invalidSpec := string(v2Template.Bytes())
-
 	bytesBuffer2, writer2 := setupWriter("")
-	setWriterWithBuffer("uploadfile", "hello.yaml", invalidSpec, writer2)
+	setWriterWithBuffer("uploadfile", "hello.yaml", v2SpecHelloWorldCapitalized, writer2)
 	endpoint := fmt.Sprintf("/apis/v2/pipelines/upload_version?pipelineid=%s",
 		DefaultFakeUUID)
 	resp := uploadPipeline(endpoint,
@@ -1071,7 +1053,7 @@ deploymentSpec:
       container:
         image: python:3.11
 pipelineInfo:
-  name: more than  128 characters more than  128 characters more than  128 characters more than  128 characters more than  128 characters
+  name: ` + strings.Repeat("a", 129) + `
 root:
   dag:
     tasks:

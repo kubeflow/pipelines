@@ -255,12 +255,21 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 		if value["platforms"] == nil {
 			continue
 		}
+		if platforms, ok := value["platforms"].(map[string]interface{}); ok {
+			if _, hasKubernetes := platforms["kubernetes"]; !hasKubernetes {
+				continue
+			}
+		}
 		// Preserve YAML mappings with non-string keys in platform documents.
 		valueBytes, err := goyaml.Marshal(&value)
 		if err != nil {
 			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("unable to marshal this yaml document: %s", err.Error()))
 		}
-		if platform := parseKubernetesPlatformSpec(valueBytes); platform != nil {
+		platform, ok := parseKubernetesPlatformSpec(valueBytes)
+		if !ok {
+			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, "invalid platform spec")
+		}
+		if platform != nil {
 			if v2Spec.platformSpec != nil {
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, "multiple platform specs provided")
 			}
@@ -279,23 +288,42 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 // The inline writer emits compact JSON with an optional platform document.
 // Keep the normal YAML reader for other formats and document orders.
 func readJSONPipeline(data []byte) (*pipelinespec.PipelineSpec, []byte) {
+	data = bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")
 	if len(data) == 0 || data[0] != '{' {
 		return nil, nil
 	}
-	pipeline, rest, ok := bytes.Cut(data, []byte("\n---\n"))
-	if !ok {
-		pipeline, rest, _ = bytes.Cut(data, []byte("\r\n---\r\n"))
+	// A literal newline cannot occur within a JSON string. Only consume
+	// a document marker followed by whitespace or the end of the line.
+	pipeline, tail, found := bytes.Cut(data, []byte("\n---"))
+	if !found {
+		return pipelineSpecFromJSON(data), nil
+	}
+	line, rest, _ := bytes.Cut(tail, []byte("\n"))
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if len(line) > 0 {
+		if line[0] != ' ' && line[0] != '\t' {
+			return nil, nil
+		}
+		line = bytes.TrimLeft(line, " \t")
+		if len(line) > 0 && line[0] != '#' {
+			return nil, nil
+		}
 	}
 	return pipelineSpecFromJSON(pipeline), rest
 }
+
+// OverrideV2PipelineName also writes qualified references into stored specs.
+const pipelineNamePart = `[a-z0-9]([-a-z0-9]*[a-z0-9])?`
+
+// Match the full name while retaining trailing dashes accepted by common.ValidatePipelineName.
+var pipelineNamePattern = regexp.MustCompile(`^((namespace/` + pipelineNamePart + `/)?pipeline/)?(` + pipelineNamePart + `\.)*[a-z0-9][-a-z0-9]*$`)
 
 func validatePipelineSpec(spec *pipelinespec.PipelineSpec) error {
 	if spec.GetSchemaVersion() != SCHEMA_VERSION_2_1_0 {
 		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("KFP only supports schema version 2.1.0, but the pipeline spec has version %s", spec.GetSchemaVersion()))
 	}
-	match, _ := regexp.MatchString("[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*", spec.GetPipelineInfo().GetName())
-	if !match {
-		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: name should consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character")
+	if !pipelineNamePattern.MatchString(spec.GetPipelineInfo().GetName()) {
+		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: pipeline's name must contain only lowercase alphanumeric characters, '-' or '.', and must start with an alphanumeric character")
 	}
 	if err := compiler.ValidateStaticLists(spec); err != nil {
 		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("invalid v2 pipeline spec: %s", err.Error()))
@@ -335,16 +363,16 @@ func (t *V2Spec) Bytes() []byte {
 
 // EscapeYAMLControls keeps compact JSON readable by older servers that
 // parse stored manifests as YAML. YAML folds U+0085 into a space and
-// rejects the other DEL and C1 characters even inside quoted strings.
+// rejects DEL, the remaining C1 characters, U+FFFE and U+FFFF.
 func EscapeYAMLControls(data []byte) []byte {
-	// In UTF-8 all C1 characters start with 0xc2.
-	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 {
+	// In UTF-8 C1 starts with 0xc2 and U+FFFE/U+FFFF start with 0xef.
+	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 && bytes.IndexByte(data, 0xef) < 0 {
 		return data
 	}
 	var out []byte
 	start := 0
 	for i, r := range string(data) {
-		if r < 0x7f || r > 0x9f {
+		if (r < 0x7f || r > 0x9f) && r != 0xfffe && r != 0xffff {
 			continue
 		}
 		out = append(out, data[start:i]...)
@@ -503,19 +531,19 @@ func (t *V2Spec) IsCacheDisabled() bool {
 }
 
 func IsPlatformSpecWithKubernetesConfig(template []byte) bool {
-	return parseKubernetesPlatformSpec(template) != nil
+	config, _ := parseKubernetesPlatformSpec(template)
+	return config != nil
 }
 
-func parseKubernetesPlatformSpec(data []byte) *pipelinespec.PlatformSpec {
+func parseKubernetesPlatformSpec(data []byte) (*pipelinespec.PlatformSpec, bool) {
 	if !json.Valid(data) {
 		var err error
 		data, err = yaml.YAMLToJSON(data)
 		if err != nil {
-			return nil
+			return nil, false
 		}
 	}
-	config, _ := kubernetesPlatformSpecFromJSON(data)
-	return config
+	return kubernetesPlatformSpecFromJSON(data)
 }
 
 // A valid platform document without Kubernetes configuration is ignored.

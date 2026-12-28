@@ -106,6 +106,48 @@ func TestNewTemplateJSONPipelineWithYAMLPlatform(t *testing.T) {
 	require.ErrorContains(t, err, "multiple platform specs")
 }
 
+func TestJSONPipelineBoundaries(t *testing.T) {
+	const pipeline = `{"pipelineInfo":{"name":"inline","description":"a` + "\u0085" + `b"},"schemaVersion":"2.1.0","root":{"dag":{}}}`
+	for _, prefix := range []string{"", "\ufeff", " \n"} {
+		for _, sep := range []string{"\n---  \n", "\r\n---\t\r\n", "\n--- # platform\n", "\n---\n"} {
+			tmpl, err := NewV2SpecTemplate([]byte(prefix+pipeline+sep+"platforms: {kubernetes: {}}"), TemplateOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, tmpl.PlatformSpec())
+			assert.Equal(t, "a\u0085b", tmpl.PipelineSpec().GetPipelineInfo().GetDescription())
+		}
+	}
+}
+
+func TestInvalidPlatformDocument(t *testing.T) {
+	for _, pipeline := range []string{
+		`{"pipelineInfo":{"name":"valid"},"schemaVersion":"2.1.0","root":{"dag":{}}}`,
+		"pipelineInfo: {name: valid}\nschemaVersion: 2.1.0\nroot: {dag: {}}",
+	} {
+		_, err := New([]byte(pipeline+"\n---\nplatforms: {other: {custom: true}}"), TemplateOptions{})
+		assert.NoError(t, err)
+		for _, platform := range []string{`{"platforms":{"kubernetes":"bad"}}`, "platforms: {kubernetes: {unknownField: true}}", "platforms: []"} {
+			_, err := New([]byte(pipeline+"\n---\n"+platform), TemplateOptions{})
+			assert.ErrorContains(t, err, "invalid platform spec")
+		}
+	}
+}
+
+func TestPipelineNameValidation(t *testing.T) {
+	for _, raw := range []string{
+		`{"pipelineInfo":{"name":"NAME"},"schemaVersion":"2.1.0","root":{"dag":{}}}`,
+		"pipelineInfo: {name: 'NAME'}\nschemaVersion: 2.1.0\nroot: {dag: {}}",
+	} {
+		for _, name := range []string{"a", "foo-bar.v2", "hello-world-", "pipeline/foo", "namespace/my-ns/pipeline/foo.v2"} {
+			_, err := New([]byte(strings.Replace(raw, "NAME", name, 1)), TemplateOptions{})
+			assert.NoError(t, err, name)
+		}
+		for _, name := range []string{"My Pipeline!", "ok name!", "-bad", "bad.", "a..b", "pipeline/-bad", "namespace/ns/pipeline/x!"} {
+			_, err := New([]byte(strings.Replace(raw, "NAME", name, 1)), TemplateOptions{})
+			assert.ErrorContains(t, err, "invalid v2 pipeline spec", name)
+		}
+	}
+}
+
 func TestNewTemplateDocumentOrder(t *testing.T) {
 	docs := strings.Split(loadYaml(t, "testdata/pipeline_with_volume.yaml"), "\n---\n")
 	pipeline, platform := docs[0], docs[1]
