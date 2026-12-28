@@ -15,6 +15,7 @@
 
 import enum
 import os
+import posixpath
 import warnings
 from typing import Dict, List, Optional, Type
 
@@ -615,4 +616,6 @@ def get_uri(suffix: str = 'Output') -> str:
         # this way the .path property can worry about handling fewer input types
         return ''
     remote_task_root = convert_local_path_to_remote_path(CONTAINER_TASK_ROOT)
+    if remote_task_root.startswith(('gs://', 's3://', 'minio://')):
+        return posixpath.join(remote_task_root, suffix)
     return os.path.join(remote_task_root, suffix)

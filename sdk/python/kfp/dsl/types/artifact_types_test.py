@@ -169,6 +169,24 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
         actual = artifact_types.convert_local_path_to_remote_path(local_path)
         self.assertEqual(actual, expected)
 
+    def test_object_store_uris_use_posix_separators_on_windows(self):
+        def fake_nt_join(base, *paths):
+            return '\\'.join([base, *paths])
+
+        fake_os_path = unittest.mock.Mock(wraps=artifact_types.os.path)
+        fake_os_path.join = fake_nt_join
+        with unittest.mock.patch.object(artifact_types.os, 'path', fake_os_path):
+            for local_root, expected_uri in [
+                ('/gcs/my_bucket/run', 'gs://my_bucket/run/model/data'),
+                ('/s3/my_bucket/run', 's3://my_bucket/run/model/data'),
+                ('/minio/my_bucket/run', 'minio://my_bucket/run/model/data'),
+            ]:
+                with set_temporary_task_root(local_root):
+                    self.assertEqual(expected_uri, dsl.get_uri('model/data'))
+
+            with set_temporary_task_root(r'C:\kfp\run'):
+                self.assertEqual(r'C:\kfp\run\Output', dsl.get_uri())
+
 
 if __name__ == '__main__':
     unittest.main()
