@@ -1535,6 +1535,35 @@ func TestWorkflow_CanRetry(t *testing.T) {
 	assert.Contains(t, err.Error(), "Cannot retry workflow with offloaded node status")
 }
 
+// The payloads of failed pods do not survive a retry. Copying them should
+// not make the retry cost proportional to the discarded outputs.
+func BenchmarkRetryDiscardedPodOutputs(b *testing.B) {
+	w := NewWorkflow(&workflowapi.Workflow{
+		ObjectMeta: metav1.ObjectMeta{Name: "wf", Labels: map[string]string{}},
+		Status: workflowapi.WorkflowStatus{
+			Phase: workflowapi.WorkflowFailed,
+			Nodes: workflowapi.Nodes{},
+		},
+	})
+	value := workflowapi.AnyString("value")
+	for i := range 1000 {
+		id := fmt.Sprintf("wf-%d", i)
+		output := &workflowapi.Outputs{Parameters: make([]workflowapi.Parameter, 32)}
+		for j := range output.Parameters {
+			output.Parameters[j].Value = &value
+		}
+		w.Status.Nodes[id] = workflowapi.NodeStatus{ID: id, Name: id, Type: workflowapi.NodeTypePod, Phase: workflowapi.NodeFailed, Outputs: output}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, pods, err := w.GenerateRetryExecution()
+		if err != nil || len(pods) != len(w.Status.Nodes) {
+			b.Fatalf("unexpected result: %d pods, %v", len(pods), err)
+		}
+	}
+}
+
 func TestWorkflow_GenerateRetryExecution_FailedWorkflow(t *testing.T) {
 	workflow := NewWorkflow(&workflowapi.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1658,11 +1687,21 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 			Phase: workflowapi.WorkflowFailed,
 			Nodes: map[string]workflowapi.NodeStatus{
 				"dag-node": {
-					ID:       "dag-node",
-					Name:     "my-wf.dag",
-					Phase:    workflowapi.NodeFailed,
-					Type:     workflowapi.NodeTypeDAG,
-					Children: []string{"child-node"},
+					ID:            "dag-node",
+					Name:          "my-wf.dag",
+					Phase:         workflowapi.NodeFailed,
+					Type:          workflowapi.NodeTypeDAG,
+					Children:      []string{"child-node", "done"},
+					OutboundNodes: []string{"child-node", "done"},
+				},
+				"done": {
+					ID:    "done",
+					Name:  "my-wf.dag.done",
+					Phase: workflowapi.NodeSucceeded,
+					Type:  workflowapi.NodeTypePod,
+					Outputs: &workflowapi.Outputs{Parameters: []workflowapi.Parameter{
+						{Name: "result", Value: workflowapi.AnyStringPtr("kept")},
+					}},
 				},
 				"child-node": {
 					ID:           "child-node",
@@ -1675,7 +1714,9 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 		},
 	})
 
+	original := workflow.DeepCopy()
 	retryExec, podsToDelete, err := workflow.GenerateRetryExecution()
+	assert.Equal(t, original, workflow.Workflow)
 	assert.Nil(t, err)
 	assert.NotNil(t, retryExec)
 
@@ -1685,9 +1726,12 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 	assert.True(t, exists)
 	assert.Equal(t, workflowapi.NodeRunning, dagNode.Phase)
 	assert.Equal(t, "", dagNode.Message)
+	assert.Equal(t, []string{"done"}, dagNode.Children)
+	assert.Equal(t, []string{"done"}, dagNode.OutboundNodes)
+	assert.Equal(t, original.Status.Nodes["done"], retryWorkflow.Status.Nodes["done"])
 
 	// Pod node should be deleted
-	assert.Contains(t, podsToDelete, "my-wf-step1-node")
+	assert.Equal(t, []string{"my-wf-step1-node"}, podsToDelete)
 }
 
 func TestWorkflow_GenerateRetryExecution_RunningNode(t *testing.T) {
