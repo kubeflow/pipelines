@@ -568,7 +568,7 @@
                 },
                 "package_url": {
                   "$ref": "#/definitions/v2Url",
-                  "description": "Input. Required. The URL to the source of the pipeline version.\nThis is required when creating the pipeine version through\nCreatePipelineVersion or CreatePipelineAndVersion API."
+                  "description": "The source URL is required for CreatePipelineVersion and\nCreatePipelineAndVersion. The server uses the query string to download\nthe package. The stored URL omits user information, query and fragment,\nso it may no longer be usable for downloads."
                 },
                 "code_source_url": {
                   "type": "string",
@@ -771,7 +771,7 @@
         },
         "package_url": {
           "$ref": "#/definitions/v2Url",
-          "description": "Input. Required. The URL to the source of the pipeline version.\nThis is required when creating the pipeine version through\nCreatePipelineVersion or CreatePipelineAndVersion API."
+          "description": "The source URL is required for CreatePipelineVersion and\nCreatePipelineAndVersion. The server uses the query string to download\nthe package. The stored URL omits user information, query and fragment,\nso it may no longer be usable for downloads."
         },
         "code_source_url": {
           "type": "string",
