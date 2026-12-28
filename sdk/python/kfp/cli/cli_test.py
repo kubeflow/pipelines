@@ -416,7 +416,7 @@ def my_component():
     pass
 
 @dsl.pipeline(name="tiny-pipeline")
-def my_pipeline(count: int = 5):
+def my_pipeline(count: int = 5) -> None:
     my_component_task = my_component()
 """
         temp_pipeline = tempfile.NamedTemporaryFile(
@@ -430,7 +430,7 @@ def my_pipeline(count: int = 5):
         with open(output_file, 'r') as f:
             return yaml.safe_load(f)
 
-    def pipeline_parameter_args(self, output_file):
+    def pipeline_parameter_args(self, output_file: str) -> list[str]:
         with self.create_pipeline_file() as pipeline_file:
             pipeline_path = pipeline_file.name
         return [
@@ -441,7 +441,7 @@ def my_pipeline(count: int = 5):
             '--pipeline-parameters',
         ]
 
-    def test_compile_accepts_object_pipeline_parameters(self):
+    def test_compile_accepts_object_pipeline_parameters(self) -> None:
         output_file = os.path.join(self.temp_dir.name, 'pipeline.yaml')
         args = self.pipeline_parameter_args(output_file)
         for value, expected in (('{}', 5), ('{"count": 0}', 0)):
@@ -452,7 +452,7 @@ def my_pipeline(count: int = 5):
                 params = spec['root']['inputDefinitions']['parameters']
                 self.assertEqual(params['count']['defaultValue'], expected)
 
-    def test_compile_rejects_non_object_pipeline_parameters(self):
+    def test_compile_rejects_non_object_pipeline_parameters(self) -> None:
         output_file = os.path.join(self.temp_dir.name, 'pipeline.yaml')
         args = self.pipeline_parameter_args(output_file)
         for value in ('[]', '[1]', '0', 'false', 'null', '"text"'):
