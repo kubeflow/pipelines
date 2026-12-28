@@ -224,7 +224,7 @@ def _validate_condition(condition: object) -> None:
         )
     if not isinstance(condition, pipeline_channel.ConditionOperation):
         raise TypeError(
-            f'Expected a condition expression, but got {type(condition).__name__}. Compare an output parameter of an upstream task, or a pipeline parameter, to a value, for example: task.output == True.'
+            f"Expected a condition expression, but got {type(condition).__name__}. Compare an output parameter of an upstream task, or a pipeline parameter, to a value, for example: task.output == 'value'."
         )
 
 

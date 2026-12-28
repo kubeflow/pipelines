@@ -250,4 +250,19 @@ class TestConditionValidation(unittest.TestCase):
             with dsl.Elif(flag == False):
                 self.noop()
 
-        self.assertIsNotNone(my_pipeline.pipeline_spec)
+        spec = my_pipeline.pipeline_spec
+        dags = [spec.root.dag] + [c.dag for c in spec.components.values()]
+        conditions = [
+            task.trigger_policy.condition
+            for dag in dags
+            for task in dag.tasks.values()
+            if task.trigger_policy.condition
+        ]
+        flag = "inputs.parameter_values['pipelinechannel--flag']"
+        self.assertCountEqual(
+            conditions,
+            [
+                f'{flag} == true',
+                f'!({flag} == true) && {flag} == false',
+            ],
+        )
