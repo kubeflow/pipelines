@@ -104,12 +104,19 @@ def collect_pipeline_or_component_func(
 
 def parse_parameters(parameters: Optional[str]) -> Dict:
     try:
-        return json.loads(parameters) if parameters is not None else {}
+        parsed = json.loads(parameters) if parameters is not None else {}
     except json.JSONDecodeError as e:
         logging.error(
             f'Failed to parse --pipeline-parameters argument: {parameters}'
         )
         raise e
+
+    if not isinstance(parsed, dict):
+        raise click.BadParameter(
+            'Expected a JSON object mapping parameter names to values.',
+            param_hint='--pipeline-parameters',
+        )
+    return parsed
 
 
 @click.command(name='compile')
