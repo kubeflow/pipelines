@@ -1748,10 +1748,19 @@ func (s *ArtifactStore) GetArtifact(id string) (*model.Artifact, error) {
 // while keeping database-side comparison semantics intact across all dialects.
 const maxIDsPerQuery = 500
 
+func ownershipBatchSize(d dialect.DBDialect) int {
+	// MySQL and MariaDB open a table instance per UNION ALL branch.
+	// Limit concurrent table handles without changing UUID comparisons.
+	if d.Name() == "mysql" {
+		return 100
+	}
+	return maxIDsPerQuery
+}
+
 // GetArtifactsByIDs returns ownership summaries (UUID, namespace and name) keyed by requested ID.
 // Each request is compared directly with the UUID column. A request index
 // preserves its exact spelling independently of database collation rules.
-// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+// Requests with many distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -1778,10 +1787,11 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 	}
 
 	artifactColumn := dialect.QualifiedColumn(q, artifactTableName)
-	selectCols := []string{q("req") + "." + q("req_id"), artifactColumn("UUID"), artifactColumn("Namespace"), artifactColumn("Name")}
+	batchSize := ownershipBatchSize(s.dbDialect)
+	selectCols := []string{artifactColumn("UUID"), artifactColumn("Namespace"), artifactColumn("Name")}
 
-	for i := 0; i < len(dedupedIDs); i += maxIDsPerQuery {
-		end := i + maxIDsPerQuery
+	for i := 0; i < len(dedupedIDs); i += batchSize {
+		end := i + batchSize
 		if end > len(dedupedIDs) {
 			end = len(dedupedIDs)
 		}
@@ -1791,13 +1801,13 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 		// collation semantics, including MariaDB PAD SPACE collations.
 		queryBuilder := qb.Select().
 			Column("0 AS " + q("req_id")).
-			Columns(selectCols[1:]...).
+			Columns(selectCols...).
 			From(q(artifactTableName)).
 			Where(sq.Eq{q("UUID"): chunk[0]})
 		for index, id := range chunk[1:] {
 			part, args, buildErr := qb.Select().
 				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
-				Columns(selectCols[1:]...).
+				Columns(selectCols...).
 				From(q(artifactTableName)).
 				Where(sq.Eq{q("UUID"): id}).
 				PlaceholderFormat(sq.Question).ToSql()

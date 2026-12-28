@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/golang/glog"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -889,6 +891,10 @@ func (s *BaseRunServer) authorizedRun(ctx context.Context, runID string, resourc
 		if s.resourceManager.IsEmptyNamespace(run.Namespace) {
 			experiment, err := s.resourceManager.GetExperiment(run.ExperimentId)
 			if err != nil {
+				if util.IsUserErrorCodeMatch(err, codes.NotFound) || util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
+					glog.Warningf("Cannot resolve parent experiment %q for run %q: %v", run.ExperimentId, runID, err)
+					return nil, util.NewPublicStatusError(codes.InvalidArgument, "Cannot find the parent experiment for this run. Check the run ID")
+				}
 				return nil, parentLookupError("experiment", err)
 			}
 			resourceAttributes.Namespace = experiment.Namespace

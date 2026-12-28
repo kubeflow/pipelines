@@ -1196,7 +1196,7 @@ func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID strin
 // GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
 // Each request is compared directly with the UUID column. A request index
 // preserves its exact spelling independently of database collation rules.
-// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+// Requests with many distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -1223,10 +1223,11 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 	}
 
 	taskColumn := dialect.QualifiedColumn(q, tableName)
-	selectCols := []string{q("req") + "." + q("req_id"), taskColumn("UUID"), taskColumn("Namespace"), taskColumn("RunUUID"), taskColumn("Name")}
+	batchSize := ownershipBatchSize(s.dbDialect)
+	selectCols := []string{taskColumn("UUID"), taskColumn("Namespace"), taskColumn("RunUUID"), taskColumn("Name")}
 
-	for i := 0; i < len(dedupedTaskIDs); i += maxIDsPerQuery {
-		end := i + maxIDsPerQuery
+	for i := 0; i < len(dedupedTaskIDs); i += batchSize {
+		end := i + batchSize
 		if end > len(dedupedTaskIDs) {
 			end = len(dedupedTaskIDs)
 		}
@@ -1236,13 +1237,13 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		// collation semantics, including MariaDB PAD SPACE collations.
 		queryBuilder := qb.Select().
 			Column("0 AS " + q("req_id")).
-			Columns(selectCols[1:]...).
+			Columns(selectCols...).
 			From(q(tableName)).
 			Where(sq.Eq{q("UUID"): chunk[0]})
 		for index, id := range chunk[1:] {
 			part, args, buildErr := qb.Select().
 				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
-				Columns(selectCols[1:]...).
+				Columns(selectCols...).
 				From(q(tableName)).
 				Where(sq.Eq{q("UUID"): id}).
 				PlaceholderFormat(sq.Question).ToSql()

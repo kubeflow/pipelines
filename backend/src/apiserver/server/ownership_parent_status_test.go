@@ -81,6 +81,10 @@ func TestOwnershipBoundCacheParentStatus(t *testing.T) {
 			_, err = createRunServer(m).FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{Namespace: run.Namespace, CacheFingerprint: "cache-fp"})
 			st := status.Convert(util.ToGRPCError(err))
 			require.Equal(t, tc.want, st.Code())
+			if tc.want == codes.InvalidArgument {
+				require.Contains(t, st.Message(), "run ID")
+			}
+			require.NotContains(t, st.Message(), run.ExperimentId)
 			require.NotContains(t, st.Proto().String(), cause.Error())
 			require.Equal(t, 1, runs.getRunCalls)
 			require.Empty(t, runs.hydrateTaskHistory)

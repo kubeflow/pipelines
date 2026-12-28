@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/require"
@@ -70,5 +71,16 @@ func TestOwnershipSummariesPreservePointLookupSemantics(t *testing.T) {
 			require.Equal(t, twant, tm)
 			require.Equal(t, awant, am)
 		})
+	}
+}
+
+func TestOwnershipBatchSize(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx", "sqlite"} {
+		size := ownershipBatchSize(dialect.NewDBDialect(driver))
+		if driver == "mysql" {
+			require.LessOrEqual(t, size, 100)
+		} else {
+			require.Equal(t, 500, size)
+		}
 	}
 }
