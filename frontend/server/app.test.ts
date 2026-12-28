@@ -18,6 +18,7 @@ import requests from 'supertest';
 
 import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
+import { getPodInfoHandlers } from './handlers/pod-info.js';
 import { TEST_ONLY as K8S_TEST_EXPORT } from './k8s-helper.js';
 import { once } from 'node:events';
 import { createServer, get, IncomingHttpHeaders, Server } from 'http';
@@ -752,6 +753,57 @@ describe('UIServer apis', () => {
         .get('/k8s/pod/events?podname=test-pod&podnamespace=test-ns')
         .expect('Content-Type', /^text\/plain\b/)
         .expect(403, 'Access denied to namespace');
+    });
+  });
+
+  describe('getPodInfoHandlers authorization namespace consistency', () => {
+    it('passes the exact same once-decoded namespace to authorizeFn and getPod', async () => {
+      const authorizedNamespaces: Array<string | undefined> = [];
+      const { podInfoHandler } = getPodInfoHandlers(async (req) => {
+        authorizedNamespaces.push(req.namespace);
+        return undefined;
+      });
+      const testApp = express();
+      testApp.get('/k8s/pod', podInfoHandler);
+
+      const readPodSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod');
+      readPodSpy.mockImplementation(() => Promise.resolve({ kind: 'Pod' } as any));
+
+      await requests(testApp)
+        .get('/k8s/pod?podname=test%252Dpod&podnamespace=test%252Dns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"Pod"}');
+
+      expect(authorizedNamespaces).toEqual(['test%2Dns']);
+      expect(readPodSpy).toHaveBeenCalledWith({
+        name: 'test%2Dpod',
+        namespace: authorizedNamespaces[0],
+      });
+    });
+
+    it('passes the exact same once-decoded namespace to authorizeFn and listPodEvents', async () => {
+      const authorizedNamespaces: Array<string | undefined> = [];
+      const { podEventsHandler } = getPodInfoHandlers(async (req) => {
+        authorizedNamespaces.push(req.namespace);
+        return undefined;
+      });
+      const testApp = express();
+      testApp.get('/k8s/pod/events', podEventsHandler);
+
+      const listEventSpy = vi.spyOn(K8S_TEST_EXPORT.k8sV1Client, 'listNamespacedEvent');
+      listEventSpy.mockImplementation(() => Promise.resolve({ kind: 'EventList' } as any));
+
+      await requests(testApp)
+        .get('/k8s/pod/events?podname=test%252Dpod&podnamespace=test%252Dns')
+        .expect('Content-Type', /^application\/json\b/)
+        .expect(200, '{"kind":"EventList"}');
+
+      expect(authorizedNamespaces).toEqual(['test%2Dns']);
+      expect(listEventSpy).toHaveBeenCalledWith({
+        namespace: authorizedNamespaces[0],
+        fieldSelector:
+          'involvedObject.namespace=test%2Dns,involvedObject.name=test%2Dpod,involvedObject.kind=Pod',
+      });
     });
   });
 
