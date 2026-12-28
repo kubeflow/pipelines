@@ -19,13 +19,22 @@ import logging
 import os
 import tempfile
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from kfp import dsl
 from kfp.dsl import executor
 
 _ARTIFACT_MARKER = '__kfp_artifact__'
 _ARTIFACT_LIST_MARKER = '__kfp_artifact_list__'
+
+
+def _environment_value(value: Any) -> Optional[str]:
+    """Match Docker's environment formatting, including a bare key for None."""
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value.decode('utf-8')
+    return str(value)
 
 
 class LocalCache:
@@ -72,7 +81,7 @@ class LocalCache:
         image: str,
         full_command: List[str],
         arguments: Dict[str, Any],
-        env_vars: Optional[Dict[str, str]] = None,
+        env_vars: Optional[Mapping[str, Any]] = None,
         custom_cache_key: Optional[str] = None,
     ) -> str:
         """Compute the cache key for a task invocation.
@@ -104,9 +113,11 @@ class LocalCache:
             ).encode('utf-8')
         )
         h.update(b'\0')
-        h.update(
-            json.dumps(dict(env_vars or {}), sort_keys=True).encode('utf-8')
-        )
+        environment = {
+            name: _environment_value(value)
+            for name, value in (env_vars or {}).items()
+        }
+        h.update(json.dumps(environment, sort_keys=True).encode('utf-8'))
         return h.hexdigest()
 
     # ----- read/write -----

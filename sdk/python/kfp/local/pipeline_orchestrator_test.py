@@ -103,6 +103,29 @@ class TestLoadedPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(results, ['a', 'b', 'b'])
         self.assertEqual(run.call_count, 2)
 
+    def test_cache_normalizes_docker_environment(self) -> None:
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            return_value=({'Output': 'ok'}, status.Status.SUCCESS),
+        ) as run:
+            for mode, expected_runs in [
+                (b'a', 1),
+                ('a', 1),
+                (Path('/data'), 2),
+                ('/data', 2),
+                (None, 3),
+                ('None', 4),
+                ('', 5),
+            ]:
+                with self.subTest(mode=mode):
+                    local.init(
+                        local.DockerRunner(environment={'MODE': mode}),
+                        enable_caching=True,
+                        cache_root='cache',
+                    )
+                    self.assertEqual(self.loaded(text='ok').output, 'ok')
+                    self.assertEqual(run.call_count, expected_runs)
+
 
 class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
     def assert_output_dir_contents(
