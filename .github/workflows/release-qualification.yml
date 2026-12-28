@@ -112,6 +112,10 @@ jobs:
         run: |
           python -m kfpr.ci_images_runner lane --source source \
             --name "$IMAGE_NAME" --platform "$IMAGE_PLATFORM" --output evidence --scanner osv-json
+      - name: Prepare first-party image updates for review
+        continue-on-error: true
+        run: python -m kfpr.image_remediation evidence
+
       - name: Preserve lane evidence, including failures
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

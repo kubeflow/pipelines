@@ -11,6 +11,12 @@ are the source of truth:
 - [Frontend development guide](https://github.com/kubeflow/pipelines/blob/master/frontend/README.md)
 - [SDK contribution guidelines](https://github.com/kubeflow/pipelines/blob/master/sdk/CONTRIBUTING.md)
 
+## Explore the architecture
+
+[Pipeline Anatomy](anatomy.md) shows where the services run, traces a task
+through a cache hit or miss, and explains how the persistence agent reports
+workflow status.
+
 ## Sign off your commits
 
 Kubeflow uses the Developer Certificate of Origin

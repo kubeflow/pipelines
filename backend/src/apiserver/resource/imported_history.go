@@ -15,6 +15,7 @@
 package resource
 
 import (
+	"context"
 	"errors"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -30,7 +31,7 @@ func importedRunMutationError(run *model.Run) error {
 }
 
 func (r *ResourceManager) checkRunAllowsRuntimeWrites(runID string) error {
-	run, err := r.runStore.GetRun(runID, false)
+	run, err := r.runStore.GetRunWithoutTasks(context.Background(), runID)
 	if err != nil {
 		return util.Wrapf(err, "Failed to check whether run %s accepts runtime changes", runID)
 	}

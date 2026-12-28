@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -99,6 +98,9 @@ type TaskStoreInterface interface {
 	// applied is false, with no error, when the guard does not hold.
 	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
 
+	// GetRetryTaskIDs selects attempts that have not completed successfully.
+	GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error)
+
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
 	ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error
@@ -109,7 +111,7 @@ type TaskStoreInterface interface {
 	// GetChildTasksByParentIDs fetches child task summaries for a batch of parent task IDs.
 	GetChildTasksByParentIDs(parentTaskIDs []string) (map[string][]*model.Task, error)
 
-	// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
+	// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
 	GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error)
 
 	// GetTaskCountsForRuns fetches task counts keyed by run ID.
@@ -1194,11 +1196,10 @@ func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID strin
 	return nil
 }
 
-// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
-// It joins the requested IDs to the stored UUIDs in SQL using the column's
-// own comparison semantics, returning the matching request spelling alongside
-// each row to preserve database collation and trailing whitespace behavior.
-// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
+// Each request is compared directly with the UUID column. A request index
+// preserves its exact spelling independently of database collation rules.
+// Requests with many distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -1224,28 +1225,36 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		return tasksByID, nil
 	}
 
-	selectCols := append([]string{q("req") + "." + q("req_id")}, s.taskProjection(tableName)...)
+	taskColumn := dialect.QualifiedColumn(q, tableName)
+	batchSize := ownershipBatchSize(s.dbDialect)
+	selectCols := []string{taskColumn("UUID"), taskColumn("Namespace"), taskColumn("RunUUID"), taskColumn("Name")}
 
-	for i := 0; i < len(dedupedTaskIDs); i += maxIDsPerQuery {
-		end := i + maxIDsPerQuery
+	for i := 0; i < len(dedupedTaskIDs); i += batchSize {
+		end := i + batchSize
 		if end > len(dedupedTaskIDs) {
 			end = len(dedupedTaskIDs)
 		}
 		chunk := dedupedTaskIDs[i:end]
 
-		args := make([]interface{}, len(chunk))
-		for j, id := range chunk {
-			args[j] = id
-		}
-
-		unionClause := "(SELECT ? AS " + q("req_id") + strings.Repeat(" UNION ALL SELECT ?", len(chunk)-1) + ") " + q("req")
-		joinClause := unionClause + " ON " + q(tableName) + "." + q("UUID") + " = " + q("req") + "." + q("req_id")
-
-		queryBuilder := qb.
-			Select(selectCols...).
+		// Direct column comparisons retain each database's point-lookup
+		// collation semantics, including MariaDB PAD SPACE collations.
+		queryBuilder := qb.Select().
+			Column("0 AS " + q("req_id")).
+			Columns(selectCols...).
 			From(q(tableName)).
-			Join(joinClause, args...).
-			OrderBy(q(tableName)+"."+q("RunUUID")+" ASC", q(tableName)+"."+q("CreatedAtInSec")+" ASC", q(tableName)+"."+q("UUID")+" ASC")
+			Where(sq.Eq{q("UUID"): chunk[0]})
+		for index, id := range chunk[1:] {
+			part, args, buildErr := qb.Select().
+				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
+				Columns(selectCols...).
+				From(q(tableName)).
+				Where(sq.Eq{q("UUID"): id}).
+				PlaceholderFormat(sq.Question).ToSql()
+			if buildErr != nil {
+				return nil, util.NewInternalServerError(buildErr, "Failed to build ownership lookup")
+			}
+			queryBuilder = queryBuilder.Suffix("UNION ALL "+part, args...)
+		}
 
 		var rowsSQL string
 		var rowsArgs []interface{}
@@ -1265,17 +1274,15 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		}
 
 		for rows.Next() {
-			var reqID string
-			scanner := &reqIDRowScanner{
-				reqID: &reqID,
-				inner: rows,
-			}
-			task, err := scanTaskRowWithProvenance(scanner)
-			if err != nil {
+			var requestIndex int
+			var name sql.NullString
+			task := &model.Task{}
+			if err := rows.Scan(&requestIndex, &task.UUID, &task.Namespace, &task.RunUUID, &name); err != nil {
 				rows.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
 			}
-			tasksByID[reqID] = task
+			task.Name = name.String
+			tasksByID[chunk[requestIndex]] = task
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -1627,6 +1634,37 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 
 	glog.Infof("Successfully updated task %s with row-level locking", new.UUID)
 	return s.GetTask(new.UUID)
+}
+
+// GetRetryTaskIDs avoids loading task payloads and artifacts for successful
+// siblings. ResetTasksForRetry checks state again while holding the row locks.
+func (s *TaskStore) GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().
+		Select(q("UUID")).From(q(tableName)).
+		Where(sq.Eq{q("RunUUID"): runUUID}).
+		Where(sq.NotEq{q("State"): []apiv2.PipelineTask_TaskState{
+			apiv2.PipelineTask_SUCCEEDED, apiv2.PipelineTask_CACHED, apiv2.PipelineTask_SKIPPED,
+		}}).ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error {

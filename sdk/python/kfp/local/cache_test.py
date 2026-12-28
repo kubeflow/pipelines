@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for kfp.local.cache."""
 
+import json
 import os
 import tempfile
 import threading
@@ -159,6 +160,77 @@ class LocalCachePutGetTest(unittest.TestCase):
 
     def test_miss_returns_none(self):
         self.assertIsNone(self.cache.get('unknown'))
+
+    def test_malformed_entry_is_a_miss(self) -> None:
+        self.cache.put('k', {'out': dsl.Dataset(uri='gs://bucket/data')})
+        entry_path = self.cache._entry_path('k')
+        with open(entry_path) as f:
+            artifact = json.load(f)['out']
+        artifact_list = {'__kfp_artifact_list__': True}
+        for entry in (
+            [],
+            None,
+            {'out': artifact_list},
+            {'out': {'__kfp_artifact_list__': 'bad', 'artifacts': []}},
+            {'out': {'__kfp_artifact_list__': 1, 'artifacts': []}},
+            {'out': {**artifact_list, 'artifacts': {}}},
+            {'out': {**artifact_list, 'artifacts': [artifact, None]}},
+            {'out': {**artifact_list, 'artifacts': [{}]}},
+            {'out': {'__kfp_artifact__': True}},
+            {'out': {'__kfp_artifact__': 'escaped_dict', 'value': []}},
+            {'out': {**artifact, 'uri': 42}},
+            {'out': {**artifact, 'schema_title': []}},
+            {'out': {**artifact, 'metadata': 'invalid'}},
+        ):
+            with self.subTest(entry=entry):
+                with open(entry_path, 'w') as f:
+                    json.dump(entry, f)
+                self.assertIsNone(self.cache.get('k'))
+
+    def test_roundtrip_artifact_list_and_dict_parameter(self) -> None:
+        dataset = dsl.Dataset(uri='gs://bucket/data')
+        params = {'artifacts': [None], 'metadata': 'text'}
+        self.cache.put('k', {'datasets': [dataset], 'params': params})
+        outputs = self.cache.get('k')
+        self.assertEqual(outputs['params'], params)
+        self.assertIsInstance(outputs['datasets'][0], dsl.Dataset)
+        self.assertEqual(outputs['datasets'][0].uri, dataset.uri)
+
+    def test_undecodable_entry_is_a_miss(self) -> None:
+        with open(self.cache._entry_path('k'), 'wb') as f:
+            f.write(b'\xff')
+        self.assertIsNone(self.cache.get('k'))
+
+    def test_roundtrip_artifact_with_null_metadata(self) -> None:
+        dataset = dsl.Dataset(uri='gs://bucket/data')
+        dataset.metadata = None
+        self.cache.put('k', {'out': dataset})
+        restored = self.cache.get('k')['out']
+        self.assertIsInstance(restored, dsl.Dataset)
+        self.assertEqual(restored.metadata, {})
+
+    def test_roundtrip_parameter_with_reserved_keys(self) -> None:
+        for param in (
+            {'__kfp_artifact__': True, 'uri': 'user data'},
+            {'__kfp_artifact_list__': True, 'artifacts': []},
+            {'__kfp_artifact_list__': 'bad', 'artifacts': []},
+            {'__kfp_artifact__': 'escaped_dict', 'value': {'key': 1}},
+        ):
+            with self.subTest(param=param):
+                self.cache.put('k', {'out': param})
+                self.assertEqual(self.cache.get('k'), {'out': param})
+
+    def test_escaped_dict_is_isolated_from_legacy_readers(self) -> None:
+        legacy_path = os.path.join(self.tmpdir, 'k.json')
+        legacy = {'out': {'__kfp_artifact__': True, 'uri': 'missing'}}
+        with open(legacy_path, 'w') as f:
+            json.dump(legacy, f)
+
+        self.cache.put('k', legacy)
+        self.assertEqual(self.cache.get('k'), legacy)
+        # An older reader would mistake the wrapper for an empty artifact.
+        with open(legacy_path) as f:
+            self.assertEqual(json.load(f), legacy)
 
     def test_roundtrip_parameters(self):
         outputs = {'out_str': 'hello', 'out_int': 42, 'out_list': [1, 2, 3]}
