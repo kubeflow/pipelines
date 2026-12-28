@@ -1094,12 +1094,34 @@ func createPVCTask(
 				err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
 			}
 		} else {
-			_, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
+			createdTask, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
 				Task:  taskToCreate,
 				RunId: taskToCreate.GetRunId(),
 			})
 			if createErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to create task: %w", createErr))
+			} else if createdTask != nil {
+				// On retry, CreateTask returns the existing row unchanged: reset with no pods, or
+				// left by an earlier driver pod. Establish the current driver attempt in RUNNING
+				// state first before finalizing to FAILED; fencing rejects the terminal update
+				// otherwise, so a registration that keeps failing is returned instead.
+				attemptPods, register := driverAttemptPods(createdTask, taskToCreate.GetPods())
+				if register {
+					regTask, regErr := registerDriverAttempt(ctx, clientManager.KFPAPIClient(), createdTask, attemptPods)
+					if regErr != nil {
+						err = errors.Join(err, regErr)
+						return
+					}
+					createdTask = regTask
+				}
+				taskToCreate.Pods = attemptPods
+				if _, updateErr := clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
+					TaskId: createdTask.GetTaskId(),
+					Task:   taskToCreate,
+					RunId:  taskToCreate.GetRunId(),
+				}); updateErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
+				}
 			}
 		}
 		// Do not need to propagate statuses, this will be handled in the defer for Container().
@@ -1237,6 +1259,8 @@ func createPVCTask(
 		overwritePipelineTask(taskToCreate, task)
 		return nil
 	}
+	// Keep an earlier driver pod of a retried row, so a late write from it stays an older attempt.
+	attemptPods, _ = driverAttemptPods(task, attemptPods)
 	updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
 		ctx,
 		clientManager.KFPAPIClient(),
@@ -1385,12 +1409,34 @@ func deletePVCTask(
 				err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
 			}
 		} else {
-			_, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
+			createdTask, createErr := clientManager.KFPAPIClient().CreateTask(ctx, &apiV2.CreateTaskRequest{
 				Task:  taskToCreate,
 				RunId: taskToCreate.GetRunId(),
 			})
 			if createErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to create task: %w", createErr))
+			} else if createdTask != nil {
+				// On retry, CreateTask returns the existing row unchanged: reset with no pods, or
+				// left by an earlier driver pod. Establish the current driver attempt in RUNNING
+				// state first before finalizing to FAILED; fencing rejects the terminal update
+				// otherwise, so a registration that keeps failing is returned instead.
+				attemptPods, register := driverAttemptPods(createdTask, taskToCreate.GetPods())
+				if register {
+					regTask, regErr := registerDriverAttempt(ctx, clientManager.KFPAPIClient(), createdTask, attemptPods)
+					if regErr != nil {
+						err = errors.Join(err, regErr)
+						return
+					}
+					createdTask = regTask
+				}
+				taskToCreate.Pods = attemptPods
+				if _, updateErr := clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
+					TaskId: createdTask.GetTaskId(),
+					Task:   taskToCreate,
+					RunId:  taskToCreate.GetRunId(),
+				}); updateErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to update task: %w", updateErr))
+				}
 			}
 		}
 		// Do not need to propagate statuses, this will be handled in the defer for Container().
@@ -1429,6 +1475,8 @@ func deletePVCTask(
 		overwritePipelineTask(taskToCreate, task)
 		return nil
 	}
+	// Keep an earlier driver pod of a retried row, so a late write from it stays an older attempt.
+	attemptPods, _ = driverAttemptPods(task, attemptPods)
 	updatedTask, updateErr := updateTaskAttemptLocalFieldsAfterCreate(
 		ctx,
 		clientManager.KFPAPIClient(),

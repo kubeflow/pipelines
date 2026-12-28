@@ -3005,3 +3005,47 @@ func TestLauncherV2_Execute_FailsAttemptWhenExecutorPodWriteFails(t *testing.T) 
 	assert.Equal(t, apiv2.PipelineTask_FAILED, recorder.endStates[0],
 		"OnTaskEnd must observe FAILED even though finalization itself succeeded")
 }
+
+// After an automatic retry, the launcher finds the row the failed attempt left. It must register
+// its executor pod as RUNNING and drop the failed attempt's message before user code runs, so
+// its successful completion is accepted as a newer attempt.
+func TestLauncherV2_Execute_AutomaticRetryRegistersRunningAttempt(t *testing.T) {
+	launcher := newLauncherForPluginLifecycleTest(t, &recordingPluginDispatcher{}, nil)
+	apiClient := launcher.clientManager.KFPAPIClient()
+
+	failedAttempt := &apiv2.PipelineTask{
+		TaskId: "plugin-task",
+		RunId:  "plugin-run",
+		State:  apiv2.PipelineTask_FAILED,
+		Pods:   []*apiv2.PipelineTask_TaskPod{{Name: "attempt-0", Uid: "attempt-0-uid", Type: apiv2.PipelineTask_EXECUTOR}},
+		StatusMetadata: &apiv2.PipelineTask_StatusMetadata{
+			Message:          "attempt 0 failed",
+			CustomProperties: map[string]*structpb.Value{"owner": structpb.NewStringValue("team")},
+		},
+	}
+	_, err := apiClient.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
+		TaskId: "plugin-task", RunId: "plugin-run", Task: failedAttempt,
+	})
+	require.NoError(t, err)
+	launcher.options.Task = proto.Clone(failedAttempt).(*apiv2.PipelineTask)
+
+	var storedWhenUserCodeRan *apiv2.PipelineTask
+	mockCmd, ok := launcher.cmdExecutor.(*MockCommandExecutor)
+	require.True(t, ok)
+	mockCmd.RunFunc = func(ctx context.Context, _ string, _ []string, _ io.Reader, _, _ io.Writer) error {
+		storedWhenUserCodeRan, err = apiClient.GetTask(ctx, &apiv2.GetTaskRequest{TaskId: "plugin-task", RunId: "plugin-run"})
+		require.NoError(t, err)
+		return nil
+	}
+
+	require.NoError(t, launcher.Execute(context.Background()))
+
+	require.NotNil(t, storedWhenUserCodeRan)
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, storedWhenUserCodeRan.GetState())
+	assert.Empty(t, storedWhenUserCodeRan.GetStatusMetadata().GetMessage())
+	assert.Equal(t, "team", storedWhenUserCodeRan.GetStatusMetadata().GetCustomProperties()["owner"].GetStringValue())
+	require.Len(t, storedWhenUserCodeRan.GetPods(), 2)
+	assert.Equal(t, "plugin-pod", storedWhenUserCodeRan.GetPods()[1].GetName())
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, launcher.options.Task.GetState())
+	assert.Empty(t, launcher.options.Task.GetStatusMetadata().GetMessage(), "the final update must not carry the failed attempt's message")
+}

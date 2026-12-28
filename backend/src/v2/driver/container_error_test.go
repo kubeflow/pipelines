@@ -16,19 +16,25 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	clientmanager "github.com/kubeflow/pipelines/backend/src/v2/client_manager"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type failingNonParentGetTaskAPI struct {
@@ -277,5 +283,116 @@ func TestContainer_K8sOpUsesRunScopedGetTaskRefresh(t *testing.T) {
 	}
 	if task.GetState() != apiv2.PipelineTask_SUCCEEDED {
 		t.Fatalf("expected succeeded task state, got %v", task.GetState())
+	}
+}
+
+// failingRegistrationAPI fails RUNNING registrations of a driver attempt a number of times and
+// records the states of every task update.
+type failingRegistrationAPI struct {
+	kfpapi.API
+	failRegistrations int
+	updatedStates     []apiv2.PipelineTask_TaskState
+}
+
+func (f *failingRegistrationAPI) UpdateTask(ctx context.Context, req *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	f.updatedStates = append(f.updatedStates, req.GetTask().GetState())
+	if req.GetTask().GetState() == apiv2.PipelineTask_RUNNING && len(req.GetTask().GetPods()) > 0 && f.failRegistrations > 0 {
+		f.failRegistrations--
+		return nil, errors.New("apiserver unavailable")
+	}
+	return f.API.UpdateTask(ctx, req)
+}
+
+// CreateTask and GetTask return copies, as a real API client does, so the driver's in-memory edits
+// never reach the stored row without an update.
+func (f *failingRegistrationAPI) CreateTask(ctx context.Context, req *apiv2.CreateTaskRequest) (*apiv2.PipelineTask, error) {
+	task, err := f.API.CreateTask(ctx, proto.Clone(req).(*apiv2.CreateTaskRequest))
+	if err != nil {
+		return nil, err
+	}
+	return proto.Clone(task).(*apiv2.PipelineTask), nil
+}
+
+func (f *failingRegistrationAPI) GetTask(ctx context.Context, req *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {
+	task, err := f.API.GetTask(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return proto.Clone(task).(*apiv2.PipelineTask), nil
+}
+
+// A create-PVC driver that fails on a row reset for retry must register its attempt before it
+// writes FAILED, since fencing rejects the terminal update otherwise. A transient registration
+// failure is retried; one that keeps failing is returned, and no terminal update is sent.
+func TestContainer_CreatePVCFailureOnRetryRowRegistersAttempt(t *testing.T) {
+	previousBackoff := driverRegistrationBackoff
+	driverRegistrationBackoff = time.Millisecond
+	defer func() { driverRegistrationBackoff = previousBackoff }()
+
+	for _, tc := range []struct {
+		name              string
+		failRegistrations int
+		wantState         apiv2.PipelineTask_TaskState
+		wantErr           string
+	}{
+		{"transient registration failure is retried", 1, apiv2.PipelineTask_FAILED, "at most one of pvc_name and pvc_name_suffix"},
+		{"registration keeps failing", 10, apiv2.PipelineTask_RUNNING, "failed to register driver attempt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCtx := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/nested_k8s_pvc_outputs.yaml")
+			_, nestedTask := testCtx.RunDagDriver("nested", testCtx.RootTask)
+			require.NoError(t, testCtx.Push("createpvc"))
+			defer func() {
+				_, ok := testCtx.Pop()
+				require.True(t, ok)
+			}()
+
+			// Setting both pvc_name and pvc_name_suffix makes createPVCTask fail before it creates
+			// the task itself.
+			componentSpec := testCtx.GetLast().GetComponentSpec()
+			componentSpec.GetInputDefinitions().GetParameters()["pvc_name_suffix"] = &pipelinespec.ComponentInputsSpec_ParameterSpec{
+				ParameterType: pipelinespec.ParameterType_STRING,
+			}
+			taskSpec := proto.Clone(testCtx.GetLast().GetTaskSpec()).(*pipelinespec.PipelineTaskSpec)
+			for name, value := range map[string]string{"pvc_name": "data", "pvc_name_suffix": "-data"} {
+				taskSpec.GetInputs().GetParameters()[name] = &pipelinespec.TaskInputsSpec_InputParameterSpec{
+					Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
+						RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
+							Value: &pipelinespec.ValueOrRuntimeParameter_Constant{Constant: structpb.NewStringValue(value)},
+						},
+					},
+				}
+			}
+			kubernetesExecutorConfig, err := util.LoadKubernetesExecutorConfig(testCtx.GetLast().GetComponentSpec(), testCtx.PlatformSpec)
+			require.NoError(t, err)
+			opts := testCtx.setupContainerOptions(nestedTask, taskSpec, kubernetesExecutorConfig)
+
+			resetRow, err := testCtx.MockAPI.CreateTask(context.Background(), &apiv2.CreateTaskRequest{
+				Task: &apiv2.PipelineTask{
+					RunId:        opts.Run.GetRunId(),
+					ParentTaskId: util.StringPointer(opts.ParentTask.GetTaskId()),
+					ScopePath:    opts.ScopePath.DotNotation(),
+					Name:         opts.TaskName,
+					Type:         apiv2.PipelineTask_RUNTIME,
+					State:        apiv2.PipelineTask_RUNNING,
+				},
+				RunId: opts.Run.GetRunId(),
+			})
+			require.NoError(t, err)
+
+			api := &failingRegistrationAPI{API: testCtx.MockAPI, failRegistrations: tc.failRegistrations}
+			testCtx.ClientManager = clientmanager.NewFakeClientManager(testCtx.ClientManager.K8sClient(), api)
+
+			_, err = Container(context.Background(), opts, testCtx.ClientManager)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+
+			got, err := testCtx.MockAPI.GetTask(context.Background(), &apiv2.GetTaskRequest{TaskId: resetRow.GetTaskId(), RunId: opts.Run.GetRunId()})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantState, got.GetState())
+			if tc.wantState == apiv2.PipelineTask_RUNNING {
+				assert.NotContains(t, api.updatedStates, apiv2.PipelineTask_FAILED, "no terminal update may follow a failed registration")
+			}
+		})
 	}
 }
