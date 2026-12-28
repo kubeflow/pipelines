@@ -81,8 +81,8 @@ class KubernetesClusterTest(unittest.TestCase):
 
     @mock.patch.object(dkc, 'execute_kubectl_command', autospec=True)
     def test_get_kubectl_configuration_namespace(
-        self, mock_execute_kubectl_command
-    ):
+        self, mock_execute_kubectl_command: mock.MagicMock
+    ) -> None:
         """Tests namespace flag forwarding."""
         dkc.get_kubectl_configuration(
             dkc.Commands.GET_PODS, namespace='kubeflow'
