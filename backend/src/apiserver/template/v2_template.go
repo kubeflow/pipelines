@@ -252,11 +252,17 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 			format = V2
 			continue
 		}
-		if value["platforms"] == nil {
+		// yaml.v3 uses interface keys when a mapping includes a non-string key.
+		// Only skip mappings without Kubernetes. Other shapes still need validation.
+		switch platforms := value["platforms"].(type) {
+		case nil:
 			continue
-		}
-		if platforms, ok := value["platforms"].(map[string]interface{}); ok {
-			if _, hasKubernetes := platforms["kubernetes"]; !hasKubernetes {
+		case map[string]interface{}:
+			if _, ok := platforms["kubernetes"]; !ok {
+				continue
+			}
+		case map[interface{}]interface{}:
+			if _, ok := platforms["kubernetes"]; !ok {
 				continue
 			}
 		}

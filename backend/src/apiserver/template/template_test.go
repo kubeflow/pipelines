@@ -118,14 +118,37 @@ func TestJSONPipelineBoundaries(t *testing.T) {
 	}
 }
 
+func TestPlatformDocumentValidation(t *testing.T) {
+	for _, pipeline := range []string{
+		`{"pipelineInfo":{"name":"valid"},"schemaVersion":"2.1.0","root":{"dag":{}}}`,
+		"pipelineInfo: {name: valid}\nschemaVersion: 2.1.0\nroot: {dag: {}}",
+	} {
+		parse := func(platform string) (*V2Spec, error) {
+			return NewV2SpecTemplate([]byte(pipeline+"\n---\nplatforms: "+platform), TemplateOptions{})
+		}
+		for _, key := range []string{"other", "true", "42"} {
+			tmpl, err := parse("{" + key + ": {custom: true}}")
+			if assert.NoError(t, err, "platform key %s", key) {
+				assert.Nil(t, tmpl.PlatformSpec())
+			}
+		}
+		tmpl, err := parse("{42: {}, kubernetes: {}}")
+		require.NoError(t, err)
+		assert.NotNil(t, tmpl.PlatformSpec())
+	}
+}
+
 func TestInvalidPlatformDocument(t *testing.T) {
 	for _, pipeline := range []string{
 		`{"pipelineInfo":{"name":"valid"},"schemaVersion":"2.1.0","root":{"dag":{}}}`,
 		"pipelineInfo: {name: valid}\nschemaVersion: 2.1.0\nroot: {dag: {}}",
 	} {
-		_, err := New([]byte(pipeline+"\n---\nplatforms: {other: {custom: true}}"), TemplateOptions{})
-		assert.NoError(t, err)
-		for _, platform := range []string{`{"platforms":{"kubernetes":"bad"}}`, "platforms: {kubernetes: {unknownField: true}}", "platforms: []"} {
+		for _, platform := range []string{
+			`{"platforms":{"kubernetes":"bad"}}`,
+			"platforms: {kubernetes: {unknownField: true}}",
+			"platforms: {true: {}, kubernetes: bad}",
+			"platforms: []",
+		} {
 			_, err := New([]byte(pipeline+"\n---\n"+platform), TemplateOptions{})
 			assert.ErrorContains(t, err, "invalid platform spec")
 		}
