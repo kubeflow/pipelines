@@ -140,6 +140,7 @@ type ClientManagerInterface interface {
 	Time() util.TimeInterface
 	UUID() util.UUIDGeneratorInterface
 	Authenticators() []kfpauth.Authenticator
+	ArtifactAuthenticators() []kfpauth.Authenticator
 }
 
 type ResourceManagerOptions struct {
@@ -181,6 +182,7 @@ type ResourceManager struct {
 	time                      util.TimeInterface
 	uuid                      util.UUIDGeneratorInterface
 	authenticators            []kfpauth.Authenticator
+	artifactAuthenticators    []kfpauth.Authenticator
 	options                   *ResourceManagerOptions
 	pluginDispatcher          apiserverPlugins.RunPluginDispatcher
 	storedWorkflowIdentities  storedWorkflowIdentityCache
@@ -353,6 +355,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		time:                      clientManager.Time(),
 		uuid:                      clientManager.UUID(),
 		authenticators:            clientManager.Authenticators(),
+		artifactAuthenticators:    clientManager.ArtifactAuthenticators(),
 		options:                   options,
 	}
 	dispatcher, err := apiserverPlugins.GetPluginDispatcher(rm.k8sCoreClient, rm.runStore)
@@ -1131,32 +1134,53 @@ func (r *ResourceManager) GetRun(runId string) (*model.Run, error) {
 // AuthorizeRunLog charges the authenticated caller before any SQL lookup or
 // access review. Return the persisted namespace only after authorization.
 func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, admit func(string) bool) (string, error) {
+	return r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadLog, admit)
+}
+
+// AuthorizeRunArtifact checks readArtifact against the stored run scope.
+func (r *ResourceManager) AuthorizeRunArtifact(ctx context.Context, runID string) error {
+	_, err := r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadArtifact, nil)
+	return err
+}
+
+// Authenticate before looking up the run so a missing identity always gets
+// the same response.
+func (r *ResourceManager) authorizeRunRead(ctx context.Context, runID, verb string, admit func(string) bool) (string, error) {
 	if !common.IsMultiUserMode() {
 		return "", nil
 	}
 	ctx = kfpauth.WithRequestedRunID(ctx, runID)
-	user, err := r.authenticate(ctx)
+	authenticators := r.authenticators
+	if verb == common.RbacResourceVerbReadArtifact {
+		authenticators = r.artifactAuthenticators
+	}
+	user, err := r.authenticateWith(ctx, authenticators)
 	if err != nil {
 		return "", err
 	}
 	if err := kfpauth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return "", err
 	}
-	if !admit(user) {
-		return "", ErrLogCapacity
+	// The scope query is shared, but only log requests consume log permits.
+	lookupScope := r.runStore.GetRunLogScope
+	if verb == common.RbacResourceVerbReadLog {
+		if !admit(user) {
+			return "", ErrLogCapacity
+		}
+		lookupScope = r.GetRunLogScope
 	}
-	namespace, workflow, err := r.GetRunLogScope(ctx, runID)
+	namespace, workflow, err := lookupScope(ctx, runID)
 	if err != nil {
 		return "", err
 	}
-	if r.IsEmptyNamespace(namespace) || workflow == "" {
+	if r.IsEmptyNamespace(namespace) || (verb == common.RbacResourceVerbReadLog && workflow == "") {
 		return "", util.NewInvalidInputError("A run must have a namespace and workflow name in multi-user mode")
 	}
 	err = r.reviewAccess(ctx, user, &authorizationv1.ResourceAttributes{
 		Group:     common.RbacPipelinesGroup,
 		Version:   common.RbacPipelinesVersion,
 		Resource:  common.RbacResourceTypeRuns,
-		Verb:      common.RbacResourceVerbReadLog,
+		Verb:      verb,
 		Namespace: namespace,
 		Name:      workflow,
 	})
@@ -4200,6 +4224,10 @@ func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *
 }
 
 func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
+	return r.authenticateWith(ctx, r.authenticators)
+}
+
+func (r *ResourceManager) authenticateWith(ctx context.Context, authenticators []kfpauth.Authenticator) (string, error) {
 	glog.Info("Getting user identity")
 	if ctx == nil {
 		return "", util.NewUnauthenticatedError(errors.New("Context is nil"), "Authentication request failed")
@@ -4208,7 +4236,7 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 	// based on the namespace field in the request.
 	errlist := make([]error, 0)
 	userIdentity := ""
-	for _, auth := range r.authenticators {
+	for _, auth := range authenticators {
 		// The log manager tries the configured identity header first. Bound only
 		// the remote authentication step, before a caller can be charged.
 		if reviewer, ok := auth.(*kfpauth.TokenReviewAuthenticator); ok && r.logTokenReviews != nil {
@@ -4227,6 +4255,9 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 			userIdentity = identity
 
 			break
+		}
+		if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
+			return "", err
 		}
 		errlist = append(errlist, err)
 	}
