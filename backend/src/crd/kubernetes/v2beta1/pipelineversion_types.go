@@ -18,6 +18,7 @@ package v2beta1
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 
@@ -232,21 +233,11 @@ func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
 		}
 	}
 
-	versionName := p.Spec.VersionName
-	if versionName == "" {
-		versionName = p.Name
-	}
-
-	displayName := p.Spec.DisplayName
-	if displayName == "" {
-		displayName = versionName
-	}
-
 	return &model.PipelineVersion{
 		UUID:            string(p.UID),
 		CreatedAtInSec:  p.CreationTimestamp.Unix(),
-		Name:            versionName,
-		DisplayName:     displayName,
+		Name:            p.versionName(),
+		DisplayName:     p.displayName(),
 		Parameters:      "",
 		PipelineId:      string(pipelineID),
 		Status:          pipelineVersionStatus,
@@ -312,6 +303,14 @@ func (in *IRSpec) DeepCopyInto(out *IRSpec) {
 	}
 }
 
+func (p *PipelineVersion) versionName() string {
+	return cmp.Or(p.Spec.VersionName, p.Name)
+}
+
+func (p *PipelineVersion) displayName() string {
+	return cmp.Or(p.Spec.DisplayName, p.versionName())
+}
+
 func (p *PipelineVersion) GetField(name string) interface{} {
 	switch name {
 	case "pipeline_versions.UUID":
@@ -319,10 +318,7 @@ func (p *PipelineVersion) GetField(name string) interface{} {
 	case "pipeline_versions.pipeline_version_id":
 		return p.UID
 	case "pipeline_versions.Name":
-		if p.Spec.VersionName != "" {
-			return p.Spec.VersionName
-		}
-		return p.Name
+		return p.versionName()
 	case "pipeline_versions.Status":
 		if len(p.Status.Conditions) > 0 {
 			return p.Status.Conditions[0].Reason
@@ -331,7 +327,7 @@ func (p *PipelineVersion) GetField(name string) interface{} {
 	case "pipeline_versions.CreatedAtInSec":
 		return p.CreationTimestamp.Unix()
 	case "pipeline_versions.DisplayName":
-		return p.Spec.DisplayName
+		return p.displayName()
 	case "pipeline_versions.Description":
 		return p.Spec.Description
 	case "pipeline_versions.PipelineSpec":

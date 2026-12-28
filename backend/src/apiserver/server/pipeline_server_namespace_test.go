@@ -21,6 +21,7 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -254,4 +255,59 @@ func TestListPipelines_KubernetesMultiUserNamespace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Pipelines, 1)
 	require.Equal(t, tenantPipelineID, page.Pipelines[0].GetPipelineId())
+}
+
+func TestListPipelines_MultiUserClientFilters(t *testing.T) {
+	for _, key := range []string{common.MultiUserMode, common.MultiUserModeSharedReadAccess, common.RequireNamespaceForPipelines, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	initEnvVars()
+	viper.Set(common.MultiUserMode, true)
+	viper.Set(common.RequireNamespaceForPipelines, false)
+	viper.Set(common.MultiUserModeSharedReadAccess, false)
+	for _, backend := range []string{"database", "kubernetes"} {
+		t.Run(backend, func(t *testing.T) {
+			clients := resource.NewFakeClientManagerOrFatalV2()
+			t.Cleanup(func() { require.NoError(t, clients.Close()) })
+			if backend == "kubernetes" {
+				cached, uncached := k8sPipelineClient(t)
+				clients.SetPipelineStore(storage.NewPipelineStoreKubernetes(cached, uncached))
+			} else {
+				for _, ns := range []string{"", "tenant-a"} {
+					_, err := clients.PipelineStore().CreatePipeline(&model.Pipeline{
+						Name: "shared-name", DisplayName: "shared-name", Namespace: ns, Status: model.PipelineReady,
+					})
+					require.NoError(t, err)
+				}
+			}
+			manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+			server := createPipelineServer(manager, nil)
+			clients.SubjectAccessReviewClientFake = client.NewFakeSubjectAccessReviewClientUnauthorized()
+			denied := createPipelineServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}), nil)
+			for clientName, filter := range map[string]string{
+				"SDK": `{"predicates":[{"operation":1,"key":"display_name","stringValue":"shared-name"}]}`,
+				"UI":  `{"predicates":[{"operation":"EQUALS","key":"name","string_value":"shared-name"}]}`,
+			} {
+				t.Run(clientName, func(t *testing.T) {
+					refused, err := denied.ListPipelines(userContext(), &apiv2.ListPipelinesRequest{Namespace: "tenant-a", Filter: filter})
+					require.Error(t, err)
+					require.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied))
+					require.Nil(t, refused)
+
+					for _, ns := range []string{"tenant-a", ""} {
+						page, err := server.ListPipelines(userContext(), &apiv2.ListPipelinesRequest{Namespace: ns, Filter: filter})
+						require.NoError(t, err)
+						if ns == "" && backend == "kubernetes" {
+							require.Empty(t, page.Pipelines)
+							continue
+						}
+						require.Len(t, page.Pipelines, 1)
+						require.Equal(t, ns, page.Pipelines[0].Namespace)
+						require.Equal(t, "shared-name", page.Pipelines[0].DisplayName)
+					}
+				})
+			}
+		})
+	}
 }

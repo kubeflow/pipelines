@@ -866,6 +866,9 @@ func TestGetField_ReturnsVersionName(t *testing.T) {
 
 	// Should return the bare version name from spec, not metadata.name
 	assert.Equal(t, "v1", pipelineVersion.GetField("pipeline_versions.Name"))
+	assert.Equal(t, "v1", pipelineVersion.GetField("pipeline_versions.DisplayName"))
+	pipelineVersion.Spec.DisplayName = "Release One"
+	assert.Equal(t, "Release One", pipelineVersion.GetField("pipeline_versions.DisplayName"))
 }
 
 func TestGetField_FallsBackToMetadataName(t *testing.T) {
@@ -880,6 +883,7 @@ func TestGetField_FallsBackToMetadataName(t *testing.T) {
 
 	// No spec.VersionName — should fall back to metadata.name
 	assert.Equal(t, "old-version", pipelineVersion.GetField("pipeline_versions.Name"))
+	assert.Equal(t, "old-version", pipelineVersion.GetField("pipeline_versions.DisplayName"))
 }
 
 func TestFromPipelineVersionModel_EmptyVersionName(t *testing.T) {

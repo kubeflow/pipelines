@@ -17,6 +17,8 @@ limitations under the License.
 package v2beta1
 
 import (
+	"cmp"
+
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -70,17 +72,16 @@ func FromPipelineModel(pipeline model.Pipeline) Pipeline {
 	}
 }
 
+func (p *Pipeline) displayName() string {
+	return cmp.Or(p.Spec.DisplayName, p.Name)
+}
+
 func (p *Pipeline) ToModel() *model.Pipeline {
 	pipelineStatus := model.PipelineCreating
 
-	displayName := p.Spec.DisplayName
-	if displayName == "" {
-		displayName = p.Name
-	}
-
 	return &model.Pipeline{
 		Name:           p.Name,
-		DisplayName:    displayName,
+		DisplayName:    p.displayName(),
 		Description:    model.LargeText(p.Spec.Description),
 		Namespace:      p.Namespace,
 		UUID:           string(p.UID),
@@ -99,7 +100,7 @@ func (p *Pipeline) GetField(name string) interface{} {
 	case "pipelines.Name":
 		return p.Name
 	case "pipelines.DisplayName":
-		return p.Spec.DisplayName
+		return p.displayName()
 	case "pipelines.CreatedAtInSec":
 		return p.CreationTimestamp.Unix()
 	case "pipelines.Description":
