@@ -671,7 +671,7 @@ In multi-user mode, at most eight log requests per replica can wait for
 TokenReview at once. These requests count toward the global limit. Requests
 authenticated by the configured identity header do not need a TokenReview
 slot. Absent or malformed credentials without a usable bearer token return
-403 even if TokenReview is saturated, provided global admission succeeds.
+401 even if TokenReview is saturated, provided global admission succeeds.
 The slot is released before the run lookup and access review.
 
 Each authenticated caller in multi-user mode can hold eight requests, up
