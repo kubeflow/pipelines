@@ -330,7 +330,9 @@ func (t *V2Spec) ParametersJSON() (string, error) {
 	return "[]", nil
 }
 
-func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (util.ExecutionSpec, error) {
+// PipelineJob returns the pipeline spec with macros expanded and inputs
+// validated, for any engine to execute.
+func (t *V2Spec) PipelineJob(modelRun *model.Run, options RunWorkflowOptions) (*pipelinespec.PipelineJob, error) {
 	bytes, err := protojson.Marshal(t.spec)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to marshal pipeline spec to json")
@@ -371,6 +373,14 @@ func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (u
 	}
 	if err = t.validatePipelineJobInputs(job); err != nil {
 		return nil, util.Wrap(err, "invalid pipeline job inputs")
+	}
+	return job, nil
+}
+
+func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (util.ExecutionSpec, error) {
+	job, err := t.PipelineJob(modelRun, options)
+	if err != nil {
+		return nil, err
 	}
 	// Pick out Kubernetes platform configs
 	var kubernetesSpec *pipelinespec.SinglePlatformSpec
