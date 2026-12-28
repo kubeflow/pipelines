@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -819,5 +820,62 @@ func TestPipelineDownloadKeepsURLCredentialsOutOfMetadataAndErrors(t *testing.T)
 			}
 			assert.NotContains(t, fmt.Sprintf("%+v", err), "private-marker")
 		})
+	}
+}
+
+func TestPipelineBareQueryFilename(t *testing.T) {
+	for _, query := range []string{"spec.yaml", "/files/spec.yaml", "file=spec.yaml"} {
+		t.Run(query, func(t *testing.T) {
+			files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, query, r.URL.RawQuery)
+				_, _ = io.WriteString(w, testIRPipeline)
+			}))
+			defer files.Close()
+			clients := resource.NewFakeClientManagerOrFatalV2()
+			defer clients.Close()
+			manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+			server := createPipelineServer(manager, files.Client())
+			source := files.URL + "/download"
+			pkg := &apiv2.Url{PipelineUrl: source + "?" + query}
+			t.Run("pipeline and version", func(t *testing.T) {
+				parent, err := server.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
+					Pipeline: &apiv2.Pipeline{}, PipelineVersion: &apiv2.PipelineVersion{PackageUrl: pkg},
+				})
+				require.NoError(t, err)
+				require.Equal(t, "download", parent.GetName())
+				stored, err := manager.GetDefaultPipelineVersion(parent.GetPipelineId())
+				require.NoError(t, err)
+				require.Equal(t, source, string(stored.PipelineSpecURI))
+			})
+			t.Run("version", func(t *testing.T) {
+				parent, err := manager.CreatePipeline(&model.Pipeline{Name: "existing"})
+				require.NoError(t, err)
+				version, err := server.CreatePipelineVersion(t.Context(), &apiv2.CreatePipelineVersionRequest{
+					PipelineId:      parent.UUID,
+					PipelineVersion: &apiv2.PipelineVersion{PipelineId: parent.UUID, Name: "v1", PackageUrl: pkg},
+				})
+				require.NoError(t, err)
+				stored, err := manager.GetPipelineVersion(version.GetPipelineVersionId())
+				require.NoError(t, err)
+				require.Equal(t, source, string(stored.PipelineSpecURI))
+			})
+		})
+	}
+}
+
+func TestPipelineBareQueryHintPrecedence(t *testing.T) {
+	for _, raw := range []string{"/package.zip?spec.yaml", "/download?spec.yaml=other", "/download?spec.yaml.txt"} {
+		source, err := url.Parse(raw)
+		require.NoError(t, err)
+		require.False(t, queryNamesPipelineSpec(source), raw)
+	}
+	source, err := url.Parse("/download?dir%2Fspec.json")
+	require.NoError(t, err)
+	require.True(t, queryNamesPipelineSpec(source))
+	for _, format := range []string{"zip", "tgz"} {
+		packed := sizeLimitedPackage(t, format, "pipeline.yaml", []byte(testIRPipeline))
+		got, err := readPipelineFileWithConfiguredLimits("download", bytes.NewReader(packed), true)
+		require.NoError(t, err)
+		require.Equal(t, testIRPipeline, string(got))
 	}
 }

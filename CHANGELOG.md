@@ -52,6 +52,13 @@ Changelog
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
 
+- **Pipeline imports:** Keep the original download URL if you need to
+  fetch the package again. Stored URLs omit credentials, query parameters
+  and fragments. Both creation routes accept filenames in query values
+  (such as `?file=spec.yaml`) and bare queries (such as `?spec.yaml`).
+  The API checks upload permissions before reading the package, so callers
+  without access may receive an authorization error before a format error.
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance

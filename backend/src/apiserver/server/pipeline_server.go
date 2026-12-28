@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/metadata"
@@ -494,6 +495,27 @@ func parsePipelineURL(raw string) (*url.URL, error) {
 	return source, nil
 }
 
+// Some download endpoints put the filename in a query parameter. Use this
+// only as a format hint, never as the pipeline name or stored URI.
+func queryNamesPipelineSpec(source *url.URL) bool {
+	switch path.Ext(source.Path) {
+	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
+		return false
+	}
+	for key, values := range source.Query() {
+		// A bare query such as ?spec.yaml parses as a key with an empty value.
+		if (isYamlFile(key) || isJSONFile(key)) && slices.Contains(values, "") {
+			return true
+		}
+		for _, value := range values {
+			if isYamlFile(value) || isJSONFile(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Download with the original URL, but keep user info, signed query parameters
 // and fragments out of errors, object store keys and persisted metadata.
 func (s *BasePipelineServer) downloadPipelineSpec(ctx context.Context, source *url.URL, version *model.PipelineVersion) error {
@@ -523,7 +545,7 @@ func (s *BasePipelineServer) downloadPipelineSpec(ctx context.Context, source *u
 	if resp.StatusCode != http.StatusOK {
 		return util.NewInvalidInputError("Pipeline download returned HTTP %d. Check the source URL and access permissions", resp.StatusCode)
 	}
-	data, err := ReadPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body)
+	data, err := readPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body, queryNamesPipelineSpec(source))
 	if err != nil {
 		return util.Wrap(err, "Failed to read the downloaded pipeline spec")
 	}

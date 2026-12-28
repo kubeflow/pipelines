@@ -138,18 +138,21 @@ func ValidatePipelineURL(urlStr string) error {
 
 	parsed, err := url.ParseRequestURI(urlStr)
 	if err != nil {
+		glog.V(2).Info("Pipeline URL rejected: malformed URL")
 		return util.NewInvalidInputError("invalid URL: specify a valid pipeline URL")
 	}
 
 	// Validate scheme
 	allowHTTP := common.GetBoolConfigWithDefault(common.PipelineURLAllowHTTP, false)
 	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !allowHTTP) {
+		glog.V(2).Info("Pipeline URL rejected: scheme")
 		return util.NewInvalidInputError("URL scheme %q not allowed, use https", parsed.Scheme)
 	}
 
 	// Validate port
 	port := parsed.Port()
 	if port != "" && port != defaultPorts[parsed.Scheme] {
+		glog.V(2).Info("Pipeline URL rejected: port")
 		return util.NewInvalidInputError(
 			"%s requires port %s, got %q",
 			strings.ToUpper(parsed.Scheme),
@@ -162,12 +165,14 @@ func ValidatePipelineURL(urlStr string) error {
 	// non-ASCII names using IDNA before it connects.
 	host := parsed.Hostname()
 	if strings.Contains(host, "%") {
+		glog.V(2).Info("Pipeline URL rejected: IPv6 zone")
 		return util.NewInvalidInputError("Pipeline URL host must not contain an IPv6 zone")
 	}
 	for _, c := range host {
 		if c > unicode.MaxASCII {
 			host, err = idna.Lookup.ToASCII(host)
 			if err != nil {
+				glog.V(2).Info("Pipeline URL rejected: invalid hostname")
 				return util.NewInvalidInputError("Invalid pipeline URL host")
 			}
 			break
@@ -175,6 +180,7 @@ func ValidatePipelineURL(urlStr string) error {
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if !isDomainAllowed(host) {
+		glog.V(2).Info("Pipeline URL rejected: domain")
 		return util.NewInvalidInputError("URL domain %q not in allowlist", host)
 	}
 
@@ -203,11 +209,13 @@ func validateResolvedIPs(host string) error {
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
+		glog.V(2).Info("Pipeline URL rejected: DNS resolution")
 		return util.NewInvalidInputError("DNS resolution failed for %q: %v", host, err)
 	}
 
 	for _, addr := range addrs {
 		if isBlockedIP(addr.IP) {
+			glog.V(2).Info("Pipeline URL rejected: blocked IP range")
 			return util.NewInvalidInputError("URL resolves to blocked IP range: %v", addr.IP)
 		}
 	}

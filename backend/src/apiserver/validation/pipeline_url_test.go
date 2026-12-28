@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -449,4 +451,26 @@ func TestPipelineURLValidatesTransportHostname(t *testing.T) {
 	assert.NoError(t, ValidatePipelineURL("https://192.0.2.20/pipeline.yaml"))
 	// The same IP with Unicode digits normalizes to the allowed literal.
 	assert.NoError(t, ValidatePipelineURL("https://１９２.０.２.２０/pipeline.yaml"))
+}
+
+func TestPipelineURLRejectionLogs(t *testing.T) {
+	if os.Getenv("KFP_TEST_URL_REJECTIONS") == "1" {
+		resetURLConfig()
+		for _, source := range []string{
+			"ftp://private.example/spec.yaml",
+			"https://private.example:8443/spec.yaml",
+			"https://private.invalid/spec.yaml",
+		} {
+			assert.Error(t, ValidatePipelineURL(source+"?token=private"))
+		}
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPipelineURLRejectionLogs$", "-logtostderr", "-v=2")
+	cmd.Env = append(os.Environ(), "KFP_TEST_URL_REJECTIONS=1")
+	output, err := cmd.CombinedOutput()
+	assert.NoError(t, err, "%s", output)
+	assert.NotContains(t, string(output), "private")
+	for _, reason := range []string{"scheme", "port", "domain"} {
+		assert.Contains(t, string(output), "Pipeline URL rejected: "+reason)
+	}
 }
