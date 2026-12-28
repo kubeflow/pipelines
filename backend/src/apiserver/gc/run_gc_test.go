@@ -127,6 +127,7 @@ func resetGCConfig() {
 	viper.Set(common.ArchivedRunsRetentionTime, "")
 	viper.Set(common.RunsGCBatchSize, "")
 	viper.Set(common.RunsGCIndexPrepareOnly, false)
+	viper.Set(common.RunsGCIndexBuildTimeout, "12h")
 }
 
 func TestCollect_BothDisabled(t *testing.T) {

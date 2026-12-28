@@ -1032,7 +1032,7 @@ func autoMigrate(db *gorm.DB) error {
 		return err
 	}
 	reconcileDB := db.Session(&gorm.Session{})
-	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
+	reconcileDB.Dialector = reportStateColumnDialector{nativeCacheColumnDialector{db.Dialector}}
 	// The immutable history table uses its own create-only migration.
 	models := slices.DeleteFunc(model.AllModels(), func(entry any) bool {
 		_, history := entry.(*model.TaskLogHistory)
@@ -1054,6 +1054,9 @@ func autoMigrate(db *gorm.DB) error {
 	}
 	if err := reconcileDB.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
+	}
+	if err := reconcileReportStateColumns(db); err != nil {
+		return err
 	}
 	if err := reconcileNativeCacheColumn(db); err != nil {
 		if errors.Is(err, errIncompatibleCacheColumn) {

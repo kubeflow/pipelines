@@ -432,14 +432,9 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 		return "", nil, nil
 	}
 
-	decoded, err := url.QueryUnescape(filterSpec)
+	f, err := parseAPIFilter(filterSpec)
 	if err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to decode filter spec: %v", err)
-	}
-
-	f := &apiv2.Filter{}
-	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+		return filterSpec, nil, err
 	}
 
 	var remainingPredicates []*apiv2.Predicate

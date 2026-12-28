@@ -773,9 +773,15 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 	authorizedRunIDs := make(map[string]struct{})
 	authorizedNamespaces := make(map[string]struct{})
 
-	authorizeRunID := func(runID string) error {
-		if runID == "" {
+	authorizeRunID := func(taskID, runID string) error {
+		if !common.IsMultiUserMode() {
 			return nil
+		}
+		if runID == "" {
+			if taskID != "" {
+				return util.NewInvalidInputError("task %v has an empty run ID in multi-user mode", taskID)
+			}
+			return util.NewInvalidInputError("a task cannot have an empty run ID in multi-user mode")
 		}
 		if _, ok := authorizedRunIDs[runID]; ok {
 			return nil
@@ -790,9 +796,12 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 		return nil
 	}
 
-	authorizeNamespace := func(namespace string) error {
-		if namespace == "" {
+	authorizeNamespace := func(artifactID, namespace string) error {
+		if !common.IsMultiUserMode() {
 			return nil
+		}
+		if s.resourceManager.IsEmptyNamespace(namespace) {
+			return util.NewInvalidInputError("artifact %v has an empty namespace", artifactID)
 		}
 		if _, ok := authorizedNamespaces[namespace]; ok {
 			return nil
@@ -810,7 +819,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 
 	// Check authorization for run IDs (direct access)
 	for _, runID := range runIDs {
-		if err := authorizeRunID(runID); err != nil {
+		if err := authorizeRunID("", runID); err != nil {
 			return err
 		}
 	}
@@ -829,7 +838,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 			if !ok {
 				return util.Wrap(util.NewResourceNotFoundError("task", taskID), "Failed to get task for authorization")
 			}
-			if err := authorizeRunID(task.RunUUID); err != nil {
+			if err := authorizeRunID(taskID, task.RunUUID); err != nil {
 				return err
 			}
 		}
@@ -849,7 +858,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 			if !ok {
 				return util.Wrap(util.NewResourceNotFoundError("artifact", artifactID), "Failed to get artifact for authorization")
 			}
-			if err := authorizeNamespace(artifact.Namespace); err != nil {
+			if err := authorizeNamespace(artifactID, artifact.Namespace); err != nil {
 				return err
 			}
 		}

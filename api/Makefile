@@ -48,7 +48,7 @@ clean: clean-go clean-python
 golang: v2alpha1/*.proto
 ifeq ($(USE_PREBUILT_IMAGE),true)
 	docker run --pull=never --interactive --rm \
-		--user $$(id -u):$$(id -g) \
+		--user $$(id -u):$$(id -g) --env GOOGLEAPIS_COMMIT="$(GOOGLEAPIS_COMMIT)" \
 		--mount type=bind,source="$$(pwd)/..",target=/go/src/github.com/kubeflow/pipelines \
 		$(PREBUILT_REMOTE_IMAGE)  \
 		sh -c 'cd /go/src/github.com/kubeflow/pipelines/api && make generate'
@@ -60,7 +60,7 @@ endif
 .PHONY: golang-from-source
 golang-from-source: ensure-api-generator-image v2alpha1/*.proto
 	docker run --interactive --rm \
-		--user $$(id -u):$$(id -g) \
+		--user $$(id -u):$$(id -g) --env GOOGLEAPIS_COMMIT="$(GOOGLEAPIS_COMMIT)" \
 		--mount type=bind,source="$$(pwd)/..",target=/go/src/github.com/kubeflow/pipelines \
 		$(IMAGE_TAG)  \
 		sh -c 'cd /go/src/github.com/kubeflow/pipelines/api && make generate'
@@ -138,7 +138,10 @@ go_cachekey: v2alpha1/pipeline_spec.proto v2alpha1/cache_key.proto
 # Required for compiling the proto files
 #########################################
 
-GOOGLEAPIS_COMMIT ?= fecd7d35f46753b45bf4519f6342495a181740c9
+# The generator image exports a different revision for its own build.
+# Pass our selection through to the nested make in both Go generation paths.
+VENDORED_GOOGLEAPIS_COMMIT := 047d3a8ac7f75383855df0166144f891d7af08d9
+GOOGLEAPIS_COMMIT ?= $(VENDORED_GOOGLEAPIS_COMMIT)
 PROTOBUF_TAG ?= v26.0
 PROTO_DST_DIR := v2alpha1/google
 TMP_PROTOBUF_DIR := /tmp/protobuf-src
@@ -148,8 +151,11 @@ TMP_PROTOBUF_DIR := /tmp/protobuf-src
 fetch-protos: fetch-googleapis fetch-protobuf
 
 fetch-googleapis:
-	@echo "Downloading google/rpc/status.proto from googleapis@$(GOOGLEAPIS_COMMIT)..."
 	@mkdir -p $(PROTO_DST_DIR)/rpc
+ifeq ($(GOOGLEAPIS_COMMIT),$(VENDORED_GOOGLEAPIS_COMMIT))
+	cp ../backend/api/v2/google/rpc/status.proto $(PROTO_DST_DIR)/rpc/status.proto
+else
+	@echo "Downloading google/rpc/status.proto from googleapis@$(GOOGLEAPIS_COMMIT)..."
 	@# Authenticate with GITHUB_TOKEN when set to avoid anonymous per-IP 429
 	@# rate limits on raw.githubusercontent.com. The bearer header is passed
 	@# through a temporary WGETRC file, never on the command line, so it
@@ -169,6 +175,7 @@ fetch-googleapis:
 		status=$$?; \
 	fi; \
 	exit $$status
+endif
 
 fetch-protobuf: clean-protobuf-tmp
 	@for attempt in 1 2 3; do \

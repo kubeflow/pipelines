@@ -7,9 +7,8 @@ set -ex
 
 
 # Convert buffer to runtime object using protoc
-# Download google protos as dependencies.
 mkdir -p ../api/v2alpha1/google/rpc/
-curl --fail --show-error --location https://raw.githubusercontent.com/googleapis/googleapis/047d3a8ac7f75383855df0166144f891d7af08d9/google/rpc/status.proto -o ../api/v2alpha1/google/rpc/status.proto
+cp ../backend/api/v2/google/rpc/status.proto ../api/v2alpha1/google/rpc/status.proto
 
 output_dir=${PROTO_OUT_DIR:-./src/generated/pipeline_spec}
 mkdir -p "$output_dir"
