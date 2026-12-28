@@ -1004,6 +1004,162 @@ class TestInputSpecLiteralsDeserialization(unittest.TestCase):
         self.assertTrue(input_spec.optional)
         self.assertIsNone(input_spec.literals)
 
+class LoadSameNamePipelineTest(parameterized.TestCase):
+
+    def test_load_pipeline_sharing_name_with_component(self) -> None:
+        @dsl.component
+        def preprocess(text: str) -> str:
+            return text.strip()
+
+        @dsl.component
+        def train(data: str, epochs: int) -> str:
+            return f'model({data}, {epochs})'
+
+        @dsl.pipeline(name='train')
+        def train_pipeline(text: str, epochs: int = 3) -> str:
+            cleaned = preprocess(text=text)
+            return train(data=cleaned.output, epochs=epochs).output
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'train.yaml')
+            compiler.Compiler().compile(train_pipeline, yaml_path)
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(
+            sorted(loaded.component_spec.inputs), ['epochs', 'text']
+        )
+        self.assertEqual(sorted(loaded.component_spec.outputs), ['Output'])
+        self.assertIsNotNone(loaded.component_spec.implementation.graph)
+        self.assertIsNone(loaded.component_spec.implementation.container)
+        tasks = loaded.component_spec.implementation.graph.root.dag.tasks
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(
+            sorted(t.component_ref.name for t in tasks.values()),
+            ['comp-preprocess', 'comp-train'],
+        )
+
+    def test_load_nested_pipeline_sharing_name_with_subpipeline(self) -> None:
+        @dsl.component
+        def step(val: str) -> str:
+            return val
+
+        @dsl.pipeline(name='etl')
+        def sub_etl(x: str) -> str:
+            return step(val=x).output
+
+        @dsl.pipeline(name='etl')
+        def outer_etl(source: str, extra: str = 'ok') -> str:
+            return sub_etl(x=source).output
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'etl.yaml')
+            compiler.Compiler().compile(outer_etl, yaml_path)
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(
+            sorted(loaded.component_spec.inputs), ['extra', 'source']
+        )
+        self.assertEqual(sorted(loaded.component_spec.outputs), ['Output'])
+        self.assertIsNotNone(loaded.component_spec.implementation.graph)
+        self.assertIsNone(loaded.component_spec.implementation.container)
+        tasks = loaded.component_spec.implementation.graph.root.dag.tasks
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(
+            next(iter(tasks.values())).component_ref.name, 'comp-etl'
+        )
+
+    def test_load_single_task_pipeline_sharing_name_with_different_inputs(
+        self,
+    ) -> None:
+        @dsl.component
+        def train(data: str, epochs: int) -> str:
+            return f'model({data}, {epochs})'
+
+        @dsl.pipeline(name='train')
+        def wrapper_pipeline(raw_text: str) -> str:
+            return train(data=raw_text, epochs=5).output
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'wrapper.yaml')
+            compiler.Compiler().compile(wrapper_pipeline, yaml_path)
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(sorted(loaded.component_spec.inputs), ['raw_text'])
+        self.assertEqual(sorted(loaded.component_spec.outputs), ['Output'])
+        self.assertIsNotNone(loaded.component_spec.implementation.graph)
+        self.assertIsNone(loaded.component_spec.implementation.container)
+
+    def test_load_single_task_pipeline_with_no_outputs(self) -> None:
+        @dsl.component
+        def train(data: str) -> str:
+            return data
+
+        @dsl.pipeline(name='train')
+        def no_output_pipeline(data: str) -> None:
+            train(data=data)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'no_out.yaml')
+            compiler.Compiler().compile(no_output_pipeline, yaml_path)
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(sorted(loaded.component_spec.inputs), ['data'])
+        self.assertFalse(loaded.component_spec.outputs)
+        self.assertIsNotNone(loaded.component_spec.implementation.graph)
+        self.assertIsNone(loaded.component_spec.implementation.container)
+
+    def test_load_single_task_pipeline_with_swapped_inputs_and_task_settings(
+        self,
+    ) -> None:
+        @dsl.component
+        def train(first: str, second: str) -> str:
+            return f'{first}:{second}'
+
+        @dsl.pipeline(name='train')
+        def swapped_pipeline(first: str, second: str) -> str:
+            task = train(first=second, second=first)
+            task.set_caching_options(False)
+            return task.output
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'swapped.yaml')
+            compiler.Compiler().compile(swapped_pipeline, yaml_path)
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(
+            sorted(loaded.component_spec.inputs), ['first', 'second']
+        )
+        self.assertIsNotNone(loaded.component_spec.implementation.graph)
+        self.assertIsNone(loaded.component_spec.implementation.container)
+
+    def test_load_compiled_single_component_with_overridden_default_remains_container(
+        self,
+    ) -> None:
+        @dsl.component
+        def train(data: str, epochs: int = 3) -> str:
+            return f'model({data}, {epochs})'
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            yaml_path = os.path.join(tmpdir, 'single_comp_override.yaml')
+            compiler.Compiler().compile(
+                train, yaml_path, pipeline_parameters={'epochs': 10}
+            )
+            loaded = components.load_component_from_file(yaml_path)
+
+        self.assertEqual(
+            sorted(loaded.component_spec.inputs), ['data', 'epochs']
+        )
+        self.assertIsNotNone(loaded.component_spec.implementation.container)
+        self.assertIsNone(loaded.component_spec.implementation.graph)
+
+        @dsl.pipeline(name='parent')
+        def parent_pipeline() -> str:
+            task = loaded(data='sample')
+            task.set_env_variable('TEST_VAR', '1')
+            return task.output
+
+        self.assertIsNotNone(parent_pipeline.component_spec)
+
 
 if __name__ == '__main__':
     unittest.main()

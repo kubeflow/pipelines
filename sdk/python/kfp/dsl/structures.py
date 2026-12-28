@@ -602,11 +602,11 @@ class Implementation:
         Returns:
             Implementation: An implementation object.
         """
-        executor_key = utils.sanitize_executor_label(component_name)
-        executor = pipeline_spec_dict['deploymentSpec']['executors'].get(
-            executor_key
-        )
-        if executor is not None:
+        if _is_compiled_component(pipeline_spec_dict, component_name):
+            executor_key = utils.sanitize_executor_label(component_name)
+            executor = pipeline_spec_dict['deploymentSpec']['executors'][
+                executor_key
+            ]
             container_spec = (
                 ContainerSpecImplementation.from_container_dict(
                     executor['container']
@@ -620,6 +620,121 @@ class Implementation:
                 pipeline_spec_dict, pipeline_spec_pb2.PipelineSpec()
             )
             return Implementation(graph=pipeline_spec)
+
+
+def _is_compiled_component(
+    pipeline_spec_dict: Dict[str, Any],
+    name: str,
+) -> bool:
+    """Returns True if pipeline_spec_dict represents a compiled single component."""
+    root = pipeline_spec_dict.get('root', {})
+    tasks = root.get('dag', {}).get('tasks', {})
+    if len(tasks) != 1:
+        return False
+    component_key = utils.sanitize_component_name(name)
+    single_task = next(iter(tasks.values()))
+    if single_task.get('componentRef', {}).get('name') != component_key:
+        return False
+    executor_key = utils.sanitize_executor_label(name)
+    if executor_key not in pipeline_spec_dict.get('deploymentSpec', {}).get('executors', {}):
+        return False
+    component_spec_dict = pipeline_spec_dict.get('components', {}).get(component_key)
+    if component_spec_dict is None:
+        return False
+    return root.get('inputDefinitions') == component_spec_dict.get('inputDefinitions') and root.get('outputDefinitions') == component_spec_dict.get('outputDefinitions')
+
+def _normalize_io_defs(
+    io_defs: Optional[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Normalizes parameter/artifact definitions ignoring defaultValue overrides."""
+    if not io_defs:
+        return {}
+    normalized: Dict[str, Dict[str, Any]] = {}
+    for section in ('parameters', 'artifacts'):
+        items = io_defs.get(section)
+        if items:
+            normalized[section] = {
+                key: {k: v for k, v in spec.items() if k != 'defaultValue'}
+                for key, spec in items.items()
+            }
+    return normalized
+
+
+def _has_passthrough_bindings_and_default_settings(
+    single_task: Dict[str, Any],
+    root_inputs: Optional[Dict[str, Any]],
+) -> bool:
+    """Checks that single_task forwards root inputs 1:1 with default task settings."""
+    if single_task.get('retryPolicy'):
+        return False
+    caching = single_task.get('cachingOptions') or {}
+    if any(k != 'enableCache' or v is not True for k, v in caching.items()):
+        return False
+
+    task_inputs = single_task.get('inputs') or {}
+    root_params = (root_inputs or {}).get('parameters') or {}
+    task_params = task_inputs.get('parameters') or {}
+    if set(task_params.keys()) != set(root_params.keys()):
+        return False
+    for param_name, binding in task_params.items():
+        if binding != {'componentInputParameter': param_name}:
+            return False
+
+    root_artifacts = (root_inputs or {}).get('artifacts') or {}
+    task_artifacts = task_inputs.get('artifacts') or {}
+    if set(task_artifacts.keys()) != set(root_artifacts.keys()):
+        return False
+    for artifact_name, binding in task_artifacts.items():
+        if binding != {'componentInputArtifact': artifact_name}:
+            return False
+
+    return True
+
+
+def _is_compiled_component(
+    pipeline_spec_dict: Dict[str, Any],
+    name: str,
+) -> bool:
+    """Returns True if pipeline_spec_dict represents a compiled single component."""
+    root = pipeline_spec_dict.get('root', {})
+    tasks = root.get('dag', {}).get('tasks', {})
+    if len(tasks) != 1:
+        return False
+
+    component_key = utils.sanitize_component_name(name)
+    single_task = next(iter(tasks.values()))
+    if single_task.get('componentRef', {}).get('name') != component_key:
+        return False
+
+    executor_key = utils.sanitize_executor_label(name)
+    if executor_key not in pipeline_spec_dict.get('deploymentSpec', {}).get(
+        'executors', {}
+    ):
+        return False
+
+    component_spec_dict = pipeline_spec_dict.get('components', {}).get(
+        component_key
+    )
+    if component_spec_dict is None:
+        return False
+
+    if _normalize_io_defs(root.get('inputDefinitions')) != _normalize_io_defs(
+        component_spec_dict.get('inputDefinitions')
+    ):
+        return False
+
+    is_legacy_alpha = pipeline_spec_dict.get('sdkVersion', '').startswith(
+        'kfp-2.0.0-alpha'
+    )
+    if not (is_legacy_alpha and 'outputDefinitions' not in root):
+        if _normalize_io_defs(
+            root.get('outputDefinitions')
+        ) != _normalize_io_defs(component_spec_dict.get('outputDefinitions')):
+            return False
+
+    return _has_passthrough_bindings_and_default_settings(
+        single_task, root.get('inputDefinitions')
+    )
 
 
 def check_placeholder_references_valid_io_name(
@@ -801,8 +916,10 @@ class ComponentSpec:
             return None
 
         component_key = utils.sanitize_component_name(raw_name)
-        component_spec_dict = pipeline_spec_dict['components'].get(
-            component_key, pipeline_spec_dict['root']
+        component_spec_dict = (
+            pipeline_spec_dict['components'][component_key]
+            if _is_compiled_component(pipeline_spec_dict, raw_name)
+            else pipeline_spec_dict['root']
         )
 
         inputs = inputs_dict_from_component_spec_dict(component_spec_dict)
