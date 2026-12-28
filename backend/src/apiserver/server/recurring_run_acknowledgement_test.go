@@ -36,15 +36,17 @@ import (
 type recurringAcknowledgementReview struct {
 	deniedResource string
 	deniedVerb     string
-	runReadErr     error
+	reviewRunRead  func(context.Context) error
 	reviews        []*authv1.SubjectAccessReview
 }
 
-func (s *recurringAcknowledgementReview) Create(_ context.Context, review *authv1.SubjectAccessReview, _ metav1.CreateOptions) (*authv1.SubjectAccessReview, error) {
+func (s *recurringAcknowledgementReview) Create(ctx context.Context, review *authv1.SubjectAccessReview, _ metav1.CreateOptions) (*authv1.SubjectAccessReview, error) {
 	s.reviews = append(s.reviews, review.DeepCopy())
 	attributes := review.Spec.ResourceAttributes
-	if s.runReadErr != nil && attributes.Resource == "runs" && attributes.Verb == "get" {
-		return nil, s.runReadErr
+	if s.reviewRunRead != nil && attributes.Resource == "runs" && attributes.Verb == "get" {
+		if err := s.reviewRunRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	allowed := attributes.Resource != s.deniedResource || attributes.Verb != s.deniedVerb
 	return &authv1.SubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
@@ -313,7 +315,15 @@ func TestScheduledRunResponseRequiresRunReadPermission(t *testing.T) {
 
 func TestScheduledRunAcknowledgesCommitWhenReadReviewTimesOut(t *testing.T) {
 	f := newRecurringAcknowledgementFixture(t)
-	f.review.runReadErr = context.DeadlineExceeded
+	stall := func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok, "the controller supplies no deadline; the optional review needs its own")
+		require.LessOrEqual(t, time.Until(deadline), 5*time.Second)
+		<-ctx.Done()
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+		return ctx.Err()
+	}
+	f.review.reviewRunRead = stall
 	created, createErr := f.submit("same-tick")
 	state, err := f.clients.JobStore().GetRecurringRunState(f.job.UUID)
 	require.NoError(t, err)
@@ -323,21 +333,27 @@ func TestScheduledRunAcknowledgesCommitWhenReadReviewTimesOut(t *testing.T) {
 	require.NoError(t, createErr)
 
 	// A failed read review must never disclose more than a denied read.
-	f.review.runReadErr = nil
+	f.review.reviewRunRead = nil
 	f.review.deniedResource, f.review.deniedVerb = "runs", "get"
 	limited, err := f.submit("same-tick")
 	require.NoError(t, err)
 	require.NotEmpty(t, limited.GetRunId())
 	require.True(t, proto.Equal(limited, created))
-	f.review.runReadErr = context.DeadlineExceeded
+	f.review.reviewRunRead = stall
 	replayed, err := f.submit("same-tick")
 	require.NoError(t, err)
 	require.True(t, proto.Equal(limited, replayed))
 
-	f.review.runReadErr = nil
+	var allowedCtx context.Context
+	f.review.reviewRunRead = func(ctx context.Context) error {
+		allowedCtx = ctx
+		return nil
+	}
 	f.review.deniedResource, f.review.deniedVerb = "", ""
 	readable, err := f.submit("same-tick")
 	require.NoError(t, err)
+	require.NotNil(t, allowedCtx)
+	require.ErrorIs(t, allowedCtx.Err(), context.Canceled)
 	require.Equal(t, created.GetRunId(), readable.GetRunId())
 	require.Equal(t, "custom-sa", readable.GetServiceAccount())
 	require.Equal(t, 1, f.clients.ExecClientFake.GetWorkflowCount())

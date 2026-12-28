@@ -88,6 +88,9 @@ var (
 
 const defaultListRunsFullViewMaxPageSize = 100
 
+// A committed tick can be acknowledged without waiting indefinitely for run details.
+const scheduledRunReadTimeout = 2 * time.Second
+
 type RunServerOptions struct {
 	CollectMetrics bool `json:"collect_metrics,omitempty"`
 }
@@ -354,11 +357,13 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 		if s.resourceManager.IsEmptyNamespace(namespace) && run.ExperimentId == modelRun.ExperimentId {
 			namespace = modelRun.Namespace
 		}
-		err := s.authorizeRunScope(ctx, run.UUID, &authorizationv1.ResourceAttributes{
+		reviewCtx, cancel := context.WithTimeout(ctx, scheduledRunReadTimeout)
+		err := s.authorizeRunScope(reviewCtx, run.UUID, &authorizationv1.ResourceAttributes{
 			Namespace: namespace,
 			Name:      run.K8SName,
 			Verb:      common.RbacResourceVerbGet,
 		})
+		cancel()
 		if err != nil {
 			// Creation or replay has already succeeded. Even if the read
 			// review is unavailable, acknowledge the tick without details.
