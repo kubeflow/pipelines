@@ -24,6 +24,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -96,14 +97,14 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	glog.Infof("Upload pipeline called")
 	pipelineNamespace := r.URL.Query().Get(NamespaceStringQuery)
 	if err := validation.ValidateFieldLength("Pipeline", "Namespace", pipelineNamespace); err != nil {
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pipelineNamespace = s.resourceManager.ReplaceNamespace(pipelineNamespace)
 	err := validation.ValidateNamespaceRequired(pipelineNamespace)
 	if err != nil {
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -114,7 +115,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		status, publicErr := pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace))
 		s.writeErrorToResponse(w, status, publicErr)
 		return
@@ -226,14 +227,14 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	pipelineID := r.URL.Query().Get(PipelineKey)
 	if pipelineID == "" {
 		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
 		return
 	}
 
 	parent, err := s.resourceManager.GetPipeline(pipelineID)
 	if err != nil {
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		publicErr := parentLookupError("pipeline", err)
 		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
 		return
@@ -241,7 +242,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 
 	err = validation.ValidateNamespaceRequired(parent.Namespace)
 	if err != nil {
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -254,7 +255,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
-		discardRejectedUpload(r)
+		discardRejectedUpload(w, r)
 		status, publicErr := pipelineUploadAuthorizationError(err, "", false)
 		s.writeErrorToResponse(w, status, publicErr)
 		return
@@ -348,7 +349,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 // Closing early can give them a broken pipe instead of the API error. Discard
 // fixed-length bodies without parsing or spooling the form. Never prompt a
 // client waiting for 100 Continue to start sending, or wait on an open stream.
-func discardRejectedUpload(r *http.Request) {
+func discardRejectedUpload(w http.ResponseWriter, r *http.Request) {
 	if r.ProtoMajor != 1 || r.ContentLength <= 0 || r.Header.Get("Expect") != "" {
 		return
 	}
@@ -357,7 +358,21 @@ func discardRejectedUpload(r *http.Request) {
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
 		return
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
+	// Draining is best effort. Never delay the denial indefinitely or let
+	// net/http attempt another drain when we cannot finish this one.
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		w.Header().Set("Connection", "close")
+		return
+	}
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		w.Header().Set("Connection", "close")
+		return
+	}
+	// A completed upload can reuse the connection.
+	if err := controller.SetReadDeadline(time.Time{}); err != nil {
+		w.Header().Set("Connection", "close")
+	}
 }
 
 func readPipelineUpload(r *http.Request) (string, []byte, error) {

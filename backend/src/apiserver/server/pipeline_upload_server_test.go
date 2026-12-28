@@ -28,6 +28,8 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -236,6 +238,49 @@ func TestPipelineUploadAuthorizationOutage(t *testing.T) {
 	}
 }
 
+type uploadDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *uploadDeadlineRecorder) SetReadDeadline(d time.Time) error {
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+
+// Simulate a deadline expiring on the first read, without sleeping.
+type timedOutUploadBody struct {
+	t      *testing.T
+	writer *uploadDeadlineRecorder
+}
+
+func (b timedOutUploadBody) Read([]byte) (int, error) {
+	require.Len(b.t, b.writer.deadlines, 1)
+	require.False(b.t, b.writer.deadlines[0].IsZero())
+	return 0, os.ErrDeadlineExceeded
+}
+
+func TestRejectedUploadReadDeadline(t *testing.T) {
+	for _, route := range multiUserUploadRoutes(t, &recordingSubjectAccessReviewClient{allowed: false}) {
+		t.Run(route.path, func(t *testing.T) {
+			w := &uploadDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			req := httptest.NewRequest(http.MethodPost, route.path, timedOutUploadBody{t, w})
+			req.ContentLength = 512
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+			req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+			start := time.Now()
+			route.handler(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), "permission to create")
+			require.Nil(t, req.MultipartForm)
+			require.Len(t, w.deadlines, 1)
+			assert.True(t, w.deadlines[0].After(start))
+			assert.WithinDuration(t, time.Now(), w.deadlines[0], 5*time.Second)
+			assert.Equal(t, "close", w.Header().Get("Connection"))
+		})
+	}
+}
+
 func TestRejectedUploadHTTPBody(t *testing.T) {
 	buffer, writer := setupWriter("")
 	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
@@ -248,12 +293,14 @@ func TestRejectedUploadHTTPBody(t *testing.T) {
 			length      int64
 			contentType string
 			remaining   int
+			unsupported bool
 		}{
-			{"HTTP1 fixed length", 1, length, form, 0},
-			{"HTTP1 stream", 1, -1, form, buffer.Len()},
-			{"HTTP2", 2, length, form, buffer.Len()},
-			{"not a form", 1, length, "text/plain", buffer.Len()},
-			{"missing boundary", 1, length, "multipart/form-data", buffer.Len()},
+			{"no deadline support", 1, length, form, buffer.Len(), true},
+			{"HTTP1 fixed length", 1, length, form, 0, false},
+			{"HTTP1 stream", 1, -1, form, buffer.Len(), false},
+			{"HTTP2", 2, length, form, buffer.Len(), false},
+			{"not a form", 1, length, "text/plain", buffer.Len(), false},
+			{"missing boundary", 1, length, "multipart/form-data", buffer.Len(), false},
 		} {
 			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
 				body := bytes.NewReader(buffer.Bytes())
@@ -262,7 +309,20 @@ func TestRejectedUploadHTTPBody(t *testing.T) {
 				req.Header.Set("Content-Type", tc.contentType)
 				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 				w := httptest.NewRecorder()
-				route.handler(w, req)
+				if tc.unsupported {
+					route.handler(w, req)
+					assert.Equal(t, "close", w.Header().Get("Connection"))
+				} else {
+					rec := &uploadDeadlineRecorder{ResponseRecorder: w}
+					route.handler(rec, req)
+					if tc.remaining == 0 {
+						require.Len(t, rec.deadlines, 2)
+						assert.False(t, rec.deadlines[0].IsZero())
+						assert.True(t, rec.deadlines[1].IsZero())
+					} else {
+						assert.Empty(t, rec.deadlines)
+					}
+				}
 				require.Equal(t, http.StatusForbidden, w.Code)
 				require.Contains(t, w.Body.String(), "permission to create")
 				require.Nil(t, req.MultipartForm)
