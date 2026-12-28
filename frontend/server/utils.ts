@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { constants as fsConstants, promises as fsPromises, readFileSync } from 'fs';
+import type { Dirent } from 'fs';
 import type { FileHandle } from 'fs/promises';
 import { Transform, TransformOptions } from 'stream';
 import { posix as path } from 'path';
@@ -232,7 +233,11 @@ export async function openFileWithinRoot(
       ];
     }
 
-    fileHandle = await fsPromises.open(realFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fileHandle = await fsPromises.open(
+      realFilePath,
+      // O_NONBLOCK avoids hanging on a named pipe.
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const openedFilePath = await resolveOpenedFilePath(fileHandle, realFilePath, filePath);
     if (!isPathWithinRoot(openedFilePath, realRootPath)) {
       await fileHandle.close();
@@ -278,6 +283,60 @@ async function resolveOpenedFilePath(
     throw new Error(`File ${requestedFilePath} changed while it was being opened`);
   }
   return currentRealFilePath;
+}
+
+/**
+ * Returns a path to the directory an open handle refers to.
+ *
+ * Node.js can only list directories by path, and the original path may have been replaced. Linux's
+ * /proc/self/fd/<fd> and macOS's /.vol/<device>/<inode> always lead to the open directory.
+ */
+async function getPathOfOpenDirectory(directory: FileHandle): Promise<string> {
+  const opened = await directory.stat({ bigint: true });
+  if (!opened.isDirectory()) {
+    throw new Error('The open handle does not refer to a directory');
+  }
+  let directoryPath: string;
+  if (process.platform === 'linux') {
+    directoryPath = `/proc/self/fd/${directory.fd}`;
+  } else if (process.platform === 'darwin') {
+    directoryPath = `/.vol/${opened.dev}/${opened.ino}`;
+  } else {
+    throw new Error(`Cannot read a directory through its open handle on ${process.platform}`);
+  }
+  // Refuse if the path resolves to something else, for example on a filesystem without inode paths.
+  const named = await fsPromises.stat(directoryPath, { bigint: true });
+  if (named.dev !== opened.dev || named.ino !== opened.ino) {
+    throw new Error(`${directoryPath} does not lead to the open directory`);
+  }
+  return directoryPath;
+}
+
+/**
+ * Lists an open directory. Use it for handles that passed a containment check.
+ *
+ * Names are bytes, because they need not be UTF-8.
+ */
+export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dirent<Buffer>[]> {
+  return fsPromises.readdir(await getPathOfOpenDirectory(directory), {
+    encoding: 'buffer',
+    withFileTypes: true,
+  });
+}
+
+/** Opens an entry of an open directory, refusing symbolic links. */
+export async function openEntryOfDirectoryHandle(
+  directory: FileHandle,
+  name: string,
+): Promise<FileHandle> {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+    throw new Error(`${JSON.stringify(name)} is not the name of a directory entry`);
+  }
+  return fsPromises.open(
+    `${await getPathOfOpenDirectory(directory)}/${name}`,
+    // O_NONBLOCK returns at once from an entry that has become a named pipe.
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
 }
 
 function isPathWithinRoot(filePath: string, rootPath: string): boolean {
