@@ -450,14 +450,21 @@ server.listen(0, '127.0.0.1', () => {
             tool = tools / name
             tool.write_text(f'#!/bin/sh\n{command}\n')
             tool.chmod(0o700)
-        for reset, deferred in [
-            ('1900000928', True),
-            ('1900000020', True),
-            ('1900000019', False),
-            ('', False),
-            ('invalid', False),
+        for reset, delay, deferred in [
+            ('1900000928', '20', True),
+            ('1900000928', '20.0', True),
+            ('1900000020', '20', True),
+            ('1900000020', '20.0', True),
+            ('1900000020', '19.5', True),
+            ('1900000020', '20.5', False),
+            ('1900000001', '.5', True),
+            ('1900000000', '.5', False),
+            ('1900000008', '08.0', True),
+            ('1900000019', '20', False),
+            ('', '20', False),
+            ('invalid', '20', False),
         ]:
-            with self.subTest(reset=reset):
+            with self.subTest(reset=reset, delay=delay):
                 runner = CompositeAction(
                     self.path,
                     [
@@ -466,7 +473,7 @@ server.listen(0, '127.0.0.1', () => {
                     ],
                     self.required,
                 )
-                runner.inputs['retry-delay-seconds'] = '20'
+                runner.inputs['retry-delay-seconds'] = delay
                 with patch.dict(
                     os.environ, PATH=f'{tools}:{os.environ["PATH"]}'
                 ):
@@ -481,7 +488,7 @@ server.listen(0, '127.0.0.1', () => {
                 else:
                     self.assertEqual(result, 'success', runner.log)
                     self.assertEqual(runner.downloads, ['primary', 'retry'])
-                    self.assertIn('slept 20', runner.log)
+                    self.assertIn(f'slept {delay}', runner.log)
 
     def test_failed_retry_with_complete_residue_cannot_pass(self):
         runner, result = self.run_action(
