@@ -399,6 +399,57 @@ func TestResolveParameters_DoesNotTreatOrdinaryLoopNamedInputAsIterator(t *testi
 	assert.Equal(t, "value", parameters[0].ParameterIO.GetValue().GetStringValue())
 }
 
+func TestResolveParameters_IterationOptionalNullUsesDefault(t *testing.T) {
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			TaskId: "parent-task",
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{
+						ParameterKey: "loop-param",
+						Value:        structpb.NewStringValue("iter0-val"),
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(0),
+						},
+					},
+					{
+						ParameterKey: "loop-param",
+						Value:        structpb.NewNullValue(),
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(1),
+						},
+					},
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"input": common.InputParamComponent("loop-param"),
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"input": {
+						ParameterType: pipelinespec.ParameterType_STRING,
+						IsOptional:    true,
+						DefaultValue:  structpb.NewStringValue("default-val"),
+					},
+				},
+			},
+		},
+		IterationIndex: 1,
+	}
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, "default-val", parameters[0].ParameterIO.GetValue().GetStringValue())
+}
 func TestResolveParameters_NestedLoopInputsUseCurrentIteratorOnly(t *testing.T) {
 	opts := common.Options{
 		ParentTask: &apiv2.PipelineTask{

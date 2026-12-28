@@ -432,6 +432,7 @@ func resolveParameterComponentInputParameter(
 	if paramName == "" {
 		return nil, paramError(paramSpec, fmt.Errorf("empty component input"))
 	}
+
 	var matchingParams []*apiv2.PipelineTask_InputOutputs_IOParameter
 	for _, param := range inputParams {
 		if paramName == param.ParameterKey {
@@ -442,26 +443,27 @@ func resolveParameterComponentInputParameter(
 	if len(matchingParams) == 0 {
 		return nil, ErrResolvedParameterNull
 	}
+
+	selected := matchingParams[0]
 	if len(matchingParams) > 1 {
 		for _, param := range matchingParams {
 			if param.GetProducer() != nil && param.GetProducer().Iteration != nil &&
 				*param.GetProducer().Iteration == int64(opts.IterationIndex) {
-				return param, nil
+				selected = param
+				break
 			}
 		}
 	}
 
-	// This can occur when a runtime config has a "None" optional value.
-	// In this case we return "nil" and have the callee handle the
-	// ErrResolvedParameterNull case.
-	val := matchingParams[0].GetValue()
+	val := selected.GetValue()
 	if val == nil {
 		return nil, ErrResolvedParameterNull
 	}
 	if _, isNull := val.GetKind().(*structpb.Value_NullValue); isNull {
 		return nil, ErrResolvedParameterNull
 	}
-	return matchingParams[0], nil
+
+	return selected, nil
 }
 
 // resolveParameterIterator handles parameter Iterator Input resolution
