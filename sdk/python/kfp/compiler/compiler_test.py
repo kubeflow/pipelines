@@ -10664,11 +10664,13 @@ class TestContainerParameterOverrides(parameterized.TestCase):
         ('config', True, 'BOOLEAN', 'STRUCT'),
         ('items', {}, 'STRUCT', 'LIST'),
         ('config', [], 'LIST', 'STRUCT'),
+        ('items', ('red',), 'tuple', 'LIST'),
+        ('config', (), 'tuple', 'STRUCT'),
     )
     def test_rejects_mismatched_override(
         self,
         name: str,
-        value: type_utils.PARAMETER_TYPES,
+        value: object,
         actual: str,
         expected: str,
     ) -> None:
@@ -10680,6 +10682,27 @@ class TestContainerParameterOverrides(parameterized.TestCase):
             ):
                 compiler.Compiler().compile(
                     self.pipeline, path, pipeline_parameters={name: value}
+                )
+            self.assertFalse(os.path.exists(path))
+
+    @parameterized.parameters(('items', 'LIST'), ('config', 'STRUCT'))
+    def test_tuple_warns_before_serialization_fails(
+        self, name: str, expected: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with (
+                self.assertWarnsRegex(
+                    type_utils.InconsistentTypeWarning,
+                    f'{name}.*tuple.*{expected}',
+                ),
+                self.assertRaisesRegex(ValueError, 'Value must be .*tuple'),
+            ):
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    path,
+                    pipeline_parameters={name: ('red',)},
+                    type_check=False,
                 )
             self.assertFalse(os.path.exists(path))
 

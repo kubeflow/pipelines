@@ -1767,6 +1767,18 @@ def _verify_container_override(
     if expected is None or input_value is None:
         return
 
+    # The verifier cannot infer a parameter type for tuples.
+    if isinstance(input_value, tuple):
+        message = (
+            f'Pipeline parameter {input_name!r}: got a tuple, '
+            f'expected {type_utils.get_parameter_type_name(expected)}. '
+            f'Pass a {expected.lower()} instead.'
+        )
+        if type_check:
+            raise type_utils.InconsistentTypeException(message)
+        warnings.warn(message, type_utils.InconsistentTypeWarning, stacklevel=2)
+        return
+
     # Match the serializer's isinstance checks, including bool before int.
     # The verifier only needs the exact builtin type, not the contents.
     for builtin in (bool, str, int, float, dict, list):
