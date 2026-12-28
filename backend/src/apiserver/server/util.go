@@ -20,11 +20,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
 
 func loadFile(fileReader io.Reader, MaxFileLength int) ([]byte, error) {
@@ -231,4 +234,18 @@ func DecompressPipelineZip(compressedFile []byte) ([]byte, error) {
 type apiError struct {
 	ErrorMessage string `json:"error_message,omitempty"`
 	ErrorDetails string `json:"error_details,omitempty"`
+}
+
+// A missing parent is a request error. A failed lookup says nothing about
+// whether the parent exists. Keep the store diagnostics out of both responses.
+func parentLookupError(parent string, err error) *util.UserError {
+	if util.IsUserErrorCodeMatch(err, codes.NotFound) || util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
+		return util.NewPublicStatusError(codes.InvalidArgument, fmt.Sprintf("Cannot find the parent %s. Check the %s ID", parent, parent))
+	}
+	glog.Errorf("Failed to read parent %s: %v", parent, err)
+	code := codes.Internal
+	if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
+		code = codes.Unavailable
+	}
+	return util.NewPublicStatusError(code, fmt.Sprintf("Failed to read the parent %s. Retry later", parent))
 }
