@@ -35,6 +35,7 @@ on:
       - 'go.sum'
       - 'backend/**'
       - 'test/presubmit-backend-test.sh'
+      - 'test/validate-ownership-projected-token.sh'
 
 
 concurrency:
@@ -151,6 +152,9 @@ jobs:
 
         # Sample InnoDB ALTER progress before cancelling the retention build.
         start_mariadb --performance-schema-consumer-events-stages-current=ON
+        KFP_RECURRING_MYSQL_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
+          go test ./backend/src/apiserver/storage \
+          -run '^TestOwnershipSummaries(ProductionDatabases|PreservePointLookupSemantics)$/^mysql$' -count=1 -v
         KFP_MLMD_MARIADB_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
           go test ./backend/src/apiserver/migration/mlmd -run '^TestMariaDB' -count=1 -v
         KFP_RETENTION_MYSQL_INTERRUPTION_TEST=true \
@@ -184,3 +188,6 @@ jobs:
         KFP_MLMD_MARIADB_SMALL_PAGES_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
           go test ./backend/src/apiserver/migration/mlmd \
           -run '^TestMariaDBMigrationPreflightWithSmallPagesAndSharedSpace$' -count=1 -v
+    - name: Validate live run-scoped projected-token authentication
+      shell: bash
+      run: test/validate-ownership-projected-token.sh
