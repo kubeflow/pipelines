@@ -735,6 +735,16 @@ type countingRunServerStore struct {
 	hydrateTaskHistory []bool
 }
 
+func (s *countingRunServerStore) GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error) {
+	s.getRunCalls++
+	return s.RunStoreInterface.GetRunWithoutTasks(ctx, runID)
+}
+
+func (s *countingRunServerStore) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
+	s.hydrateTaskHistory = append(s.hydrateTaskHistory, hydrateTasks)
+	return s.RunStoreInterface.LoadRunTasks(run, hydrateTasks)
+}
+
 func (s *countingRunServerStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
 	s.getRunCalls++
 	s.hydrateTaskHistory = append(s.hydrateTaskHistory, hydrateTasks)
@@ -789,5 +799,5 @@ func TestGetRunAndCanAccessRun_MultiUser_SingleLookup(t *testing.T) {
 	countingStore.hydrateTaskHistory = nil
 	require.NoError(t, server.canAccessRun(ctx, createdRun.UUID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbDelete}))
 	assert.Equal(t, 1, countingStore.getRunCalls)
-	assert.Equal(t, []bool{false}, countingStore.hydrateTaskHistory, "canAccessRun must not hydrate tasks")
+	assert.Empty(t, countingStore.hydrateTaskHistory, "canAccessRun needs neither task counts nor payloads")
 }

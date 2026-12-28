@@ -16,6 +16,7 @@ package filter
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	v2beta1crd "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -712,6 +714,51 @@ func TestUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestLargeFilterRoundTrip(t *testing.T) {
+	// Keep distinct IN values on both the first and subsequent pages.
+	values := make([]string, 6000)
+	for i := range values {
+		values[i] = strconv.Itoa(i)
+	}
+	input := &apiv2.Filter{Predicates: []*apiv2.Predicate{{
+		Key: "name", Operation: apiv2.Predicate_IN,
+		Value: &apiv2.Predicate_StringValues_{StringValues: &apiv2.Predicate_StringValues{Values: values}},
+	}}}
+	f, err := New(input)
+	require.NoError(t, err)
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	for _, match := range []*Filter{f, &next} {
+		_, args, err := match.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, len(values))
+		require.Equal(t, "5999", args[len(args)-1])
+	}
+}
+
+func TestRepeatedFilterComparisons(t *testing.T) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i % 3)},
+		})
+	}
+	f, err := New(input)
+	require.NoError(t, err)
+	// A page token from an older server may still contain all the repetitions.
+	var next Filter
+	require.NoError(t, json.Unmarshal([]byte(`{"NEQ":{"name":[`+strings.Repeat(`"0","1","2",`, 1999)+`"0","1","2"]}}`), &next))
+	for _, match := range []*Filter{f, &next} {
+		_, args, err := match.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, 3)
+		require.Equal(t, []any{"0", "1", "2"}, args)
+	}
+}
+
 func TestINFilterPageTokenRoundTrip(t *testing.T) {
 	// Simulate what happens when a Filter with IN string values is serialized
 	// into a page token and then deserialized back. json.Unmarshal decodes
@@ -1374,4 +1421,116 @@ func TestSetCaseInsensitiveFields_ClearsStaleMetadata(t *testing.T) {
 			assert.Empty(t, f.caseInsensitiveKeys)
 		})
 	}
+}
+
+func TestDistinctFilterComparisons(t *testing.T) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i)},
+		})
+	}
+	f, err := New(input)
+	require.NoError(t, err)
+	calls := 0
+	_, args, err := f.AddToSelect(squirrel.Select("UUID"), func(key string) string {
+		calls++
+		return testQuote(key)
+	}).ToSql()
+	require.NoError(t, err)
+	require.Len(t, args, len(input.Predicates))
+	for i, arg := range args {
+		require.Equal(t, strconv.Itoa(i), arg)
+	}
+	require.Equal(t, 1, calls)
+}
+
+func BenchmarkRepeatedFilterComparisons(b *testing.B) {
+	input := &apiv2.Filter{}
+	for i := range 6000 {
+		input.Predicates = append(input.Predicates, &apiv2.Predicate{
+			Key: "name", Operation: apiv2.Predicate_NOT_EQUALS,
+			Value: &apiv2.Predicate_StringValue{StringValue: strconv.Itoa(i % 3)},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		f, err := New(input)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, _, err := f.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestRepeatedFilterTokenPreservesLegacyCriteria(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "name", value: "a"},
+		{operation: "NOT_EQUALS", key: "name", value: "b"},
+		{operation: "NOT_EQUALS", key: "name", value: "a"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.ReplaceKeys(map[string]string{"name": "Name"}, "pipelines", map[string]struct{}{"name": {}}))
+	for range 2 {
+		data, err := json.Marshal(f)
+		require.NoError(t, err)
+		var legacy filterForMarshaling
+		require.NoError(t, json.Unmarshal(data, &legacy))
+		require.Equal(t, []any{"a", "b", "a"}, legacy.NEQ["pipelines.Name"])
+		var next Filter
+		require.NoError(t, json.Unmarshal(data, &next))
+		require.Equal(t, f, &next)
+		_, args, err := next.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Len(t, args, 2)
+		f = &next
+	}
+}
+
+func TestArtifactAliasTokenMatchesFirstPage(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "id", value: "b"},
+		{operation: "NOT_EQUALS", key: "artifact_id", value: "a"},
+		{operation: "NOT_EQUALS", key: "id", value: "b"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.ReplaceKeys(map[string]string{"id": "UUID", "artifact_id": "UUID"}, "artifacts", nil))
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	for _, page := range []*Filter{f, &next} {
+		_, args, err := page.AddToSelect(squirrel.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Equal(t, []any{"a", "b"}, args)
+	}
+	require.Equal(t, f, &next)
+}
+
+func TestRepeatedIntegerTokenPreservesLegacyCriteria(t *testing.T) {
+	f, err := NewFromPredicate([]*Predicate{
+		{operation: "NOT_EQUALS", key: "count", value: int32(2)},
+		{operation: "NOT_EQUALS", key: "count", value: int32(1)},
+		{operation: "NOT_EQUALS", key: "count", value: int32(2)},
+	})
+	require.NoError(t, err)
+	data, err := json.Marshal(f)
+	require.NoError(t, err)
+	var next Filter
+	require.NoError(t, json.Unmarshal(data, &next))
+	require.Equal(t, []any{int64(2), int64(1)}, next.neq["count"])
+	restored, err := json.Marshal(&next)
+	require.NoError(t, err)
+	require.JSONEq(t, string(data), string(restored))
+}
+
+func TestTokenPreservesLargeIntegerComparisons(t *testing.T) {
+	var f Filter
+	require.NoError(t, json.Unmarshal([]byte(`{"NEQ":{"count":[9007199254740992,9007199254740993,9007199254740993,1.25]},"IN":{"value":[[9007199254740993,1.25]]}}`), &f))
+	require.Equal(t, []any{int64(9007199254740992), int64(9007199254740993), 1.25}, f.neq["count"])
+	require.Equal(t, []any{int64(9007199254740993), 1.25}, f.in["value"][0])
+	require.Error(t, json.Unmarshal([]byte(`{"GT":{"count":[9223372036854775808]}}`), &f))
 }

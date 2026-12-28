@@ -409,7 +409,8 @@ func TestLogTokenReviewHeadroom(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		server.ReadRunLog(rec, mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"}))
-		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
 		assert.Empty(t, rec.Header().Get("Retry-After"))
 	}
 	accepted := read(t.Context(), true)

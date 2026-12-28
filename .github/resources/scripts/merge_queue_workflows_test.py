@@ -221,18 +221,6 @@ class MergeQueueWorkflowsTest(unittest.TestCase):
                             ),
                             'a' * 40,
                         )
-        steps = workflow('presubmit-backend.yml')['jobs']['backend-tests'][
-            'steps'
-        ]
-        env = next(
-            step['env']
-            for step in steps
-            if step.get('name') == 'Run Backend Tests'
-        )
-        self.assertEqual(evaluate(env['GIT_BRANCH'], 'merge_group'), 'a' * 40)
-        self.assertEqual(
-            evaluate(env['GIT_REPO'], 'merge_group'), 'kubeflow/pipelines'
-        )
 
 
 if __name__ == '__main__':

@@ -187,6 +187,9 @@ type RunStoreInterface interface {
 	// GetRunWithoutTasks fetches a run without task details or counts.
 	GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error)
 
+	// LoadRunTasks fills in the task details or count for a run after authorization.
+	LoadRunTasks(run *model.Run, hydrateTasks bool) error
+
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task count is populated (lightweight operation).
@@ -506,18 +509,22 @@ func (s *RunStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.LoadRunTasks(run, hydrateTasks); err != nil {
+		return nil, err
+	}
+	return run, nil
+}
+
+func (s *RunStore) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
 	runs := []*model.Run{run}
-	// Either hydrate full task details or just populate task count
 	if hydrateTasks {
 		if err := s.hydrateTasksForRuns(runs); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to get run tasks: %v", err)
+			return util.NewInternalServerError(err, "Failed to get run tasks: %v", err)
 		}
-	} else {
-		if err := s.populateTaskCountsForRuns(runs); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to get run task counts: %v", err)
-		}
+	} else if err := s.populateTaskCountsForRuns(runs); err != nil {
+		return util.NewInternalServerError(err, "Failed to get run task counts: %v", err)
 	}
-	return runs[0], nil
+	return nil
 }
 
 // GetRunWithoutTasks fetches the persisted run without querying any task tables.

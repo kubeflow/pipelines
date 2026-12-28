@@ -98,6 +98,18 @@ func (c *FakeScheduledWorkflows) Update(ctx context.Context, scheduledWorkflow *
 	return obj.(*v1beta1.ScheduledWorkflow), err
 }
 
+// UpdateStatus was generated because the type contains a Status member.
+// Add a +genclient:noStatus comment above the type to avoid generating UpdateStatus().
+func (c *FakeScheduledWorkflows) UpdateStatus(ctx context.Context, scheduledWorkflow *v1beta1.ScheduledWorkflow) (result *v1beta1.ScheduledWorkflow, err error) {
+	obj, err := c.Fake.
+		Invokes(testing.NewUpdateSubresourceAction(scheduledworkflowsResource, "status", c.ns, scheduledWorkflow), &v1beta1.ScheduledWorkflow{})
+
+	if obj == nil {
+		return nil, err
+	}
+	return obj.(*v1beta1.ScheduledWorkflow), err
+}
+
 // Delete takes name of the scheduledWorkflow and deletes it. Returns an error if one occurs.
 func (c *FakeScheduledWorkflows) Delete(ctx context.Context, name string, options *v1.DeleteOptions) error {
 	_, err := c.Fake.

@@ -683,7 +683,7 @@ class ArtifactServiceApi(object):
         :type page_token: str
         :param page_size:
         :type page_size: int
-        :param sort_by:
+        :param sort_by: Sort by a scalar field. Sorting by the JSON-valued producer field is not supported.
         :type sort_by: str
         :param filter:
         :type filter: str
@@ -725,7 +725,7 @@ class ArtifactServiceApi(object):
         :type page_token: str
         :param page_size:
         :type page_size: int
-        :param sort_by:
+        :param sort_by: Sort by a scalar field. Sorting by the JSON-valued producer field is not supported.
         :type sort_by: str
         :param filter:
         :type filter: str
@@ -847,7 +847,7 @@ class ArtifactServiceApi(object):
         :type page_token: str
         :param page_size: The number of artifacts to be listed per page. If there are more artifacts than this number, the response message will contain a valid value in the nextPageToken field.
         :type page_size: int
-        :param sort_by: Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default.
+        :param sort_by: Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default. Sorting by JSON-valued fields such as metadata is not supported.
         :type sort_by: str
         :param filter: A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/v2/filter.proto)).
         :type filter: str
@@ -883,7 +883,7 @@ class ArtifactServiceApi(object):
         :type page_token: str
         :param page_size: The number of artifacts to be listed per page. If there are more artifacts than this number, the response message will contain a valid value in the nextPageToken field.
         :type page_size: int
-        :param sort_by: Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default.
+        :param sort_by: Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default. Sorting by JSON-valued fields such as metadata is not supported.
         :type sort_by: str
         :param filter: A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/v2/filter.proto)).
         :type filter: str
