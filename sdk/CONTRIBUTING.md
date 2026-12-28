@@ -1,8 +1,8 @@
 ## Contributing to the `kfp` SDK
 
-For developing the KFP SDK, use the `master` branch.
+Create a topic branch from main for SDK development. Run the pre-commit commands from the repository root on your topic branch.
 
-For general contribution guidelines including pull request conventions, see [pipelines/CONTRIBUTING.md](https://github.com/kubeflow/pipelines/blob/master/CONTRIBUTING.md).
+For general contribution guidelines including pull request conventions, see [pipelines/CONTRIBUTING.md](https://github.com/kubeflow/pipelines/blob/main/CONTRIBUTING.md).
 
 ### Pre-requisites
 
@@ -18,7 +18,7 @@ Install [uv](https://docs.astral.sh/uv/), a fast Python package manager:
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-For supported python versions, see the [pyproject.toml](https://github.com/kubeflow/pipelines/blob/master/sdk/python/pyproject.toml).
+For supported python versions, see the [pyproject.toml](https://github.com/kubeflow/pipelines/blob/main/sdk/python/pyproject.toml).
 
 ### Development Setup
 
@@ -73,7 +73,7 @@ be added, independently of the installer dependencies uv seeds for each Python
 version.
 
 ### Code Style
-Dependencies for code style checks/changes are managed in [pyproject.toml](https://github.com/kubeflow/pipelines/blob/master/pyproject.toml) via the `dev`, `lint`, and `test` extras.
+Dependencies for code style checks/changes are managed in [pyproject.toml](https://github.com/kubeflow/pipelines/blob/main/pyproject.toml) via the `dev`, `lint`, and `test` extras.
 
 
 #### Style Guide [Required]
@@ -111,7 +111,7 @@ Docformatter remains responsible for docstring prose wrapping; run it before
 Ruff's formatter.
 
 #### Pylint [Encouraged]
-We encourage you to lint your code using [pylint](https://pylint.org/) according to the project [`.pylintrc`](https://github.com/kubeflow/pipelines/blob/master/.pylintrc) file.
+We encourage you to lint your code using [pylint](https://pylint.org/) according to the project [`.pylintrc`](https://github.com/kubeflow/pipelines/blob/main/.pylintrc) file.
 
 From the project root, run the following code to lint your code:
 ```sh
@@ -131,7 +131,7 @@ Note: `kfp` is not currently fully mypy-compliant. Consider substituting the pat
 
 
 #### Pre-commit [Recommended]
-Consider using [`pre-commit`](https://github.com/pre-commit/pre-commit) with the provided [`.pre-commit-config.yaml`](https://github.com/kubeflow/pipelines/blob/master/.pre-commit-config.yaml) to implement the above changes:
+Consider using [`pre-commit`](https://github.com/pre-commit/pre-commit) with the provided [`.pre-commit-config.yaml`](https://github.com/kubeflow/pipelines/blob/main/.pre-commit-config.yaml) to implement the above changes:
 ```sh
 # Install the hook once
 uv run pre-commit install
