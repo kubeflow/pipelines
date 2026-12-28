@@ -79,57 +79,36 @@ func (s *ArtifactTaskStore) CreateArtifactTask(artifactTask *model.ArtifactTask)
 }
 
 func createArtifactTaskWithExecutor(exec func(string, ...any) (sql.Result, error), uuid util.UUIDGeneratorInterface, artifactTask *model.ArtifactTask, d dialect.DBDialect) (*model.ArtifactTask, error) {
-	q := d.QuoteIdentifier
-	qb := d.QueryBuilder()
-	// Set up UUID for artifact-task relationship.
-	newArtifactTask := *artifactTask
-	if err := newArtifactTask.SyncIterationFromProducer(); err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err.Error())
+	created, row, err := prepareArtifactTaskRow(uuid, *artifactTask)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertArtifactRows(exec, d, artifactTaskTableName, artifactTaskColumns, [][]any{row}); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// prepareArtifactTaskRow builds the returned copy and its values in artifactTaskColumns order.
+func prepareArtifactTaskRow(uuid util.UUIDGeneratorInterface, link model.ArtifactTask) (*model.ArtifactTask, []any, error) {
+	if err := link.SyncIterationFromProducer(); err != nil {
+		return nil, nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err)
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
+		return nil, nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
 	}
-	newArtifactTask.UUID = id.String()
-
-	// Serialize Producer to JSON if present
-	producerValue, err := newArtifactTask.Producer.Value()
+	link.UUID = id.String()
+	producer, err := link.Producer.Value()
 	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err.Error())
+		return nil, nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err)
 	}
-
-	sql, args, err := qb.
-		Insert(q(artifactTaskTableName)).
-		SetMap(
-			sq.Eq{
-				q("UUID"):        newArtifactTask.UUID,
-				q("ArtifactID"):  newArtifactTask.ArtifactID,
-				q("TaskID"):      newArtifactTask.TaskID,
-				q("Type"):        newArtifactTask.Type,
-				q("Iteration"):   newArtifactTask.Iteration,
-				q("RunUUID"):     newArtifactTask.RunUUID,
-				q("Producer"):    producerValue,
-				q("ArtifactKey"): newArtifactTask.ArtifactKey,
-			},
-		).
-		ToSql()
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create query to insert artifact-task to artifact_tasks table: %v",
-			err.Error())
-	}
-
-	_, err = exec(sql, args...)
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to add artifact-task to artifact_tasks table: %v",
-			err.Error())
-	}
-
-	return &newArtifactTask, nil
+	return &link, []any{
+		link.UUID, link.ArtifactID, link.TaskID, link.Type, link.Iteration, link.RunUUID, producer, link.ArtifactKey,
+	}, nil
 }
 
 func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactTask) ([]*model.ArtifactTask, error) {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
 	if len(artifactTasks) == 0 {
 		return []*model.ArtifactTask{}, nil
 	}
@@ -156,49 +135,20 @@ func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactT
 		}
 	}
 
-	var newArtifactTasks []*model.ArtifactTask
+	newArtifactTasks := make([]*model.ArtifactTask, 0, len(artifactTasks))
+	var pending artifactInsertBatch
 	for _, artifactTask := range artifactTasks {
-		newArtifactTask := *artifactTask
-		if err := newArtifactTask.SyncIterationFromProducer(); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err.Error())
-		}
-		id, err := s.uuid.NewRandom()
+		link, row, err := prepareArtifactTaskRow(s.uuid, *artifactTask)
 		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
+			return nil, err
 		}
-		newArtifactTask.UUID = id.String()
-
-		// Serialize Producer to JSON if present
-		producerValue, err := newArtifactTask.Producer.Value()
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err.Error())
+		if err := pending.add(tx, s.dbDialect, nil, row); err != nil {
+			return nil, err
 		}
-
-		toSQL, args, err := qb.
-			Insert(q(artifactTaskTableName)).
-			SetMap(
-				sq.Eq{
-					q("UUID"):        newArtifactTask.UUID,
-					q("ArtifactID"):  newArtifactTask.ArtifactID,
-					q("TaskID"):      newArtifactTask.TaskID,
-					q("Type"):        newArtifactTask.Type,
-					q("Iteration"):   newArtifactTask.Iteration,
-					q("RunUUID"):     newArtifactTask.RunUUID,
-					q("Producer"):    producerValue,
-					q("ArtifactKey"): newArtifactTask.ArtifactKey,
-				},
-			).
-			ToSql()
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to create query to insert artifact-task: %v", err.Error())
-		}
-
-		_, err = tx.Exec(toSQL, args...)
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to add artifact-task: %v", err.Error())
-		}
-
-		newArtifactTasks = append(newArtifactTasks, &newArtifactTask)
+		newArtifactTasks = append(newArtifactTasks, link)
+	}
+	if err := pending.flush(tx, s.dbDialect); err != nil {
+		return nil, err
 	}
 
 	err = tx.Commit()

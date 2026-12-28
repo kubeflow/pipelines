@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/golang/glog"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -120,7 +121,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 		Namespace: pipelineNamespace,
 		Verb:      common.RbacResourceVerbCreate,
 	}
-	err = s.canUploadVersionedPipeline(r, "", resourceAttributes)
+	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
 		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace)))
@@ -263,8 +264,8 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 
 	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
 	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Error reading namespace: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		publicErr := parentLookupError("pipeline", err)
+		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
 		return
 	}
 
@@ -278,7 +279,7 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 		Namespace: namespace,
 		Verb:      common.RbacResourceVerbCreate,
 	}
-	err = s.canUploadVersionedPipeline(r, pipelineID, resourceAttributes)
+	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
 		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(namespace)))
@@ -349,19 +350,10 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	}
 }
 
-func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, pipelineID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, resourceAttributes *authorizationv1.ResourceAttributes) error {
 	if !common.IsMultiUserMode() {
 		// Skip authorization if not multi-user mode.
 		return nil
-	}
-	if len(pipelineID) > 0 {
-		namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
-		if err != nil {
-			return util.Wrap(err, "Failed to authorize with the Pipeline ID")
-		}
-		if len(resourceAttributes.Namespace) == 0 {
-			resourceAttributes.Namespace = namespace
-		}
 	}
 	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
 		// Shared-pipeline writes require authorization in the KFP system namespace.

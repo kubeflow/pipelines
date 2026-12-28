@@ -25,10 +25,9 @@ import (
 	"strings"
 
 	"github.com/golang/glog"
-	"google.golang.org/grpc/codes"
-
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
 
 func loadFile(fileReader io.Reader, MaxFileLength int) ([]byte, error) {
