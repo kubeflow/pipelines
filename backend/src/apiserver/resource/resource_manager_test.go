@@ -9838,7 +9838,7 @@ func TestLifecycleMessageForTask_MatchesPodName(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "system-container-impl", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": `Back-off pulling image "bad"`}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, `Back-off pulling image "bad"`, msg)
 }
@@ -9850,7 +9850,7 @@ func TestLifecycleMessageForTask_NoPodNamesNoMatch(t *testing.T) {
 		"parent": {ID: "parent", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"parent": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9873,11 +9873,12 @@ func TestLifecycleMessageForTask_LoopIterationIsolated(t *testing.T) {
 	}
 	resolved := map[string]string{"node-0": "ImagePullBackOff", "node-1": ""}
 
-	msg0, _, matched0 := lifecycleMessageForTask(failTask, nodes, resolved, nil)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, _, matched0 := idx.lifecycleMessageForTask(failTask, nil)
 	assert.True(t, matched0)
 	assert.Equal(t, "ImagePullBackOff", msg0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(healthyTask, nodes, resolved, nil)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(healthyTask, nil)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -9888,7 +9889,7 @@ func TestLifecycleMessageForTask_Unmatched(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9903,7 +9904,7 @@ func TestLifecycleMessageForTask_MatchedEmptyClears(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"node-1": ""}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }
@@ -9956,7 +9957,7 @@ func agentOnlyTask(t *testing.T, name string) *model.Task {
 
 func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	nodes := stuckPodNodes()
-	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
 	tests := []struct {
 		task  string
 		want  string
@@ -9969,7 +9970,7 @@ func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.task, func(t *testing.T) {
-			msg, phase, matched := lifecycleMessageForTask(agentOnlyTask(t, tc.task), nodes, resolved, nil)
+			msg, phase, matched := idx.lifecycleMessageForTask(agentOnlyTask(t, tc.task), nil)
 			assert.True(t, matched)
 			assert.Equal(t, tc.want, msg)
 			assert.Equal(t, tc.phase, phase)
@@ -9985,7 +9986,7 @@ func TestLifecycleMessageForTask_PodNameMatchWinsOverTaskNode(t *testing.T) {
 		{Name: "wf-system-container-impl-1686722696", Type: apiv2.PipelineTask_EXECUTOR},
 	})
 	require.NoError(t, err)
-	msg, _, matched := lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nil)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -9995,7 +9996,7 @@ func TestLifecycleMessageForTask_TaskNodeLeavesAmbiguousNameUnmatched(t *testing
 	nodes := stuckPodNodes()
 	nodes["other-bad-image"] = util.NodeStatus{ID: "other-bad-image", DisplayName: "bad-image", Type: "Retry", State: "Running"}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nil)
 	assert.False(t, matched)
 }
 
@@ -10086,14 +10087,15 @@ func TestLifecycleMessageForTask_TaskNodeStaysInItsOwnSubDAG(t *testing.T) {
 	tasks := twoSubDAGTasks(t)
 
 	// The task that ran in branch-b gets the failure.
-	msg, phase, matched := lifecycleMessageForTask(tasks["running"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg, phase, matched := idx.lifecycleMessageForTask(tasks["running"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 	assert.Equal(t, "Running", phase)
 
 	// The skipped copy in branch-a shares the name but not the scope, so it is not attributed to
 	// the node in branch-b.
-	_, _, matched = lifecycleMessageForTask(tasks["skipped"], nodes, resolved, tasks)
+	_, _, matched = idx.lifecycleMessageForTask(tasks["skipped"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10105,7 +10107,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesWithRootInRun(t *testing.T) 
 		"root":      {UUID: "root", Name: "root"},
 		"bad-image": scopedTask(t, "bad-image", "bad-image", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["bad-image"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["bad-image"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10121,7 +10123,7 @@ func TestLifecycleMessageForTask_TopLevelSkippedTaskNotMatchedByNestedSameName(t
 		"root":      {UUID: "root", Name: "root"},
 		"condition": scopedTask(t, "condition", "condition-1", "root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["condition"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["condition"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10137,7 +10139,7 @@ func TestLifecycleMessageForTask_TopLevelTaskNotMisplacedByDependencyEdge(t *tes
 		"a":    scopedTask(t, "a", "a", "root"),
 		"b":    scopedTask(t, "b", "b", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["b"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["b"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10155,7 +10157,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesThroughCompilerRootWrapper(t
 		"root": {UUID: "root", Name: "root"},
 		"top":  scopedTask(t, "top", "top", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["top"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["top"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10171,7 +10173,7 @@ func TestLifecycleMessageForTask_NestedTaskMatchesThroughCompilerRootWrapper(t *
 		"branch": scopedTask(t, "branch", "branch", "root"),
 		"nested": scopedTask(t, "nested", "nested", "branch"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["nested"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["nested"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10193,7 +10195,7 @@ func TestLifecycleMessageForTask_NestedTaskNamedRootStillMatchesItsOwnScope(t *t
 		"branch-a":  scopedTask(t, "branch-a", "branch-a", "root-task"),
 		"userroot":  scopedTask(t, "userroot", "root", "branch-a"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["userroot"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["userroot"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10228,7 +10230,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineNotMisplacedAtTop
 		"wf-root":       {UUID: "wf-root", Name: "wf-root"},
 		"leaf-toplevel": scopedTask(t, "leaf-toplevel", "leaf", "wf-root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["leaf-toplevel"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf-toplevel"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10240,7 +10242,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineMatchesItsRealSco
 		"user-root": scopedTask(t, "user-root", "root", "wf-root"),
 		"leaf":      scopedTask(t, "leaf", "leaf", "user-root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["leaf"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10274,12 +10276,13 @@ func TestLifecycleMessageForTask_LoopIterationMatchedThroughTaskNodeNotConfusedW
 		"loop-1":  scopedTask(t, "loop-1", "loop-iterations(1)", "wf-root"),
 	}
 
-	msg0, phase0, matched0 := lifecycleMessageForTask(tasks["loop-0"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, phase0, matched0 := idx.lifecycleMessageForTask(tasks["loop-0"], tasks)
 	assert.True(t, matched0)
 	assert.Equal(t, imagePullMsg, msg0)
 	assert.Equal(t, "Failed", phase0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(tasks["loop-1"], nodes, resolved, tasks)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(tasks["loop-1"], tasks)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -10289,7 +10292,7 @@ func TestLifecycleMessageForTask_TaskNodeUnmatchedWhenParentChainBroken(t *testi
 	nodes := twoSubDAGNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
 	orphan := scopedTask(t, "orphan", "condition-1", "missing")
-	_, _, matched := lifecycleMessageForTask(orphan, nodes, resolved, twoSubDAGTasks(t))
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(orphan, twoSubDAGTasks(t))
 	assert.False(t, matched)
 }
 
@@ -10297,7 +10300,7 @@ func TestLifecycleMessageForTask_TaskNodeDoesNotMatchExecutorNodes(t *testing.T)
 	// Every task owns an "executor" Retry node, so a task named "executor" must not be attributed to one.
 	nodes := stuckPodNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "executor"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "executor"), nil)
 	assert.False(t, matched)
 }
 
@@ -10309,7 +10312,7 @@ func TestLifecycleMessageForTask_TaskNodeUsesLatestRetryAttempt(t *testing.T) {
 		"t1": {ID: "pod-1", DisplayName: "train(1)", Type: "Pod", State: "Running"},
 	}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	msg, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "train"), nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "train"), nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }
