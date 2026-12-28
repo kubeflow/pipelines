@@ -536,7 +536,7 @@ func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }

@@ -41,7 +41,7 @@ func TestInlineManifestLegacyYAMLReader(t *testing.T) {
 	spec, err := YamlStringToPipelineSpecStruct(loadYaml(t, "test/pipeline_with_volume.yaml"))
 	require.NoError(t, err)
 	info := spec.Fields["pipeline_spec"].GetStructValue().Fields["pipelineInfo"].GetStructValue()
-	descriptions := []string{"a\ufffdb", "a\ufffeb", "a\uffffb", "雪\u00a0☃", "literal\\u0085"}
+	descriptions := []string{"a \u2028 b", "a \u2029 b", "a\ufffdb", "a\ufffeb", "a\uffffb", "雪\u00a0☃", "literal\\u0085"}
 	for r := rune(0x7f); r <= 0x9f; r++ {
 		descriptions = append(descriptions, "a"+string(r)+"b")
 	}

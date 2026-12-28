@@ -458,7 +458,7 @@ func (k *PipelineStoreKubernetes) GetDefaultPipelineVersion(pipelineID string) (
 		return nil, util.NewResourceNotFoundError("PipelineVersion", "Default")
 	}
 
-	return latestK8sPipelineVersion.ToModel()
+	return latestK8sPipelineVersion.ToStoredModel()
 }
 
 // ownedPipelineVersions lists the pipeline's versions in its own namespace and keeps those its
@@ -555,7 +555,7 @@ func resolveDefaultPipelineVersion(
 			defaultVersionName,
 		)
 	case 1:
-		return matches[0].ToModel()
+		return matches[0].ToStoredModel()
 	default:
 		return nil, util.NewFailedPreconditionError(
 			errDefaultVersionUnresolved,
@@ -582,7 +582,7 @@ func (k *PipelineStoreKubernetes) GetPipelineVersion(pipelineVersionId string) (
 		return nil, err
 	}
 
-	return pipelineVersion.ToModel()
+	return pipelineVersion.ToStoredModel()
 }
 
 // GetPipelineVersionByName returns a pipeline version by name under the given pipeline.
@@ -611,7 +611,7 @@ func (k *PipelineStoreKubernetes) getPipelineVersionByNameInNamespace(namespace,
 		}, &pipelineVersion)
 		if err == nil {
 			if pipelineVersion.IsOwnedByPipeline(pipelineID) {
-				return pipelineVersion.ToModel()
+				return pipelineVersion.ToStoredModel()
 			}
 			// Composite name exists but belongs to a different pipeline (hyphen
 			// collision). Fall through to bare-name lookup.
@@ -636,7 +636,7 @@ func (k *PipelineStoreKubernetes) getPipelineVersionByNameInNamespace(namespace,
 		return nil, util.NewResourceNotFoundError("PipelineVersion", versionName)
 	}
 
-	return pipelineVersion.ToModel()
+	return pipelineVersion.ToStoredModel()
 }
 
 func (k *PipelineStoreKubernetes) GetPipelineVersionWithStatus(pipelineVersionId string, status model.PipelineVersionStatus) (*model.PipelineVersion, error) {
@@ -687,7 +687,7 @@ func (k *PipelineStoreKubernetes) ListPipelineVersions(pipelineID string, opts *
 				continue
 			}
 		}
-		pipelineVersion, err := k8sPipelineVersion.ToModel()
+		pipelineVersion, err := k8sPipelineVersion.ToStoredModel()
 		if err != nil {
 			return nil, 0, "", err
 		}

@@ -188,6 +188,15 @@ func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.Pip
 }
 
 func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
+	return p.toModel(template.TemplateOptions{})
+}
+
+// ToStoredModel reads an existing version using the same compatibility rules as SQL-backed versions.
+func (p *PipelineVersion) ToStoredModel() (*model.PipelineVersion, error) {
+	return p.toModel(template.TemplateOptions{StoredSpec: true})
+}
+
+func (p *PipelineVersion) toModel(opts template.TemplateOptions) (*model.PipelineVersion, error) {
 	piplineSpecAndPlatformSpec, err := yaml.Marshal(p.Spec.PipelineSpec.Value)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal pipeline spec to YAML: %w", err)
@@ -207,7 +216,7 @@ func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
 	// This additional parsing filters out platform specs that normally are excluded when the pipeline version is
 	// created through the REST API. This is done rather than modifying the mutating webhook to remove these
 	// platform specs so that GitOps tools don't see a diff from what is in Git and what is on the cluster.
-	v2Spec, err := template.NewV2SpecTemplate(piplineSpecAndPlatformSpec, template.TemplateOptions{})
+	v2Spec, err := template.NewV2SpecTemplate(piplineSpecAndPlatformSpec, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse the pipeline spec: %w", err)
 	}

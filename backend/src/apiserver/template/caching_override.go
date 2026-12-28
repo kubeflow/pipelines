@@ -64,10 +64,15 @@ func withCachingOverride(spec *pipelinespec.PipelineSpec, enableCaching bool) *p
 // workflow. Preserve compact JSON for inline specs and block YAML for
 // existing YAML versions, including their platform document.
 func ApplyCachingOverride(manifest []byte, enableCaching *bool) ([]byte, error) {
+	return (TemplateOptions{}).ApplyCachingOverride(manifest, enableCaching)
+}
+
+// ApplyCachingOverride uses the same validation rules as the subsequent template read.
+func (opts TemplateOptions) ApplyCachingOverride(manifest []byte, enableCaching *bool) ([]byte, error) {
 	if enableCaching == nil {
 		return manifest, nil
 	}
-	tmpl, err := NewV2SpecTemplate(manifest, TemplateOptions{})
+	tmpl, err := NewV2SpecTemplate(manifest, opts)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to apply enable_caching to the pipeline spec")
 	}

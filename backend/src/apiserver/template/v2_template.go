@@ -206,7 +206,7 @@ func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
 func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (*V2Spec, error) {
 	v2Spec := &V2Spec{templateOptions: opts}
 	if spec, rest := readJSONPipeline(template); spec != nil {
-		if err := validatePipelineSpec(spec); err != nil {
+		if err := validatePipelineSpec(spec, opts.StoredSpec); err != nil {
 			return nil, err
 		}
 		v2Spec.spec = spec
@@ -245,7 +245,7 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 			if v2Spec.spec != nil {
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "multiple pipeline specs provided")
 			}
-			if err := validatePipelineSpec(spec); err != nil {
+			if err := validatePipelineSpec(spec, opts.StoredSpec); err != nil {
 				return nil, err
 			}
 			v2Spec.spec = spec
@@ -273,6 +273,10 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 		}
 		platform, ok := parseKubernetesPlatformSpec(valueBytes)
 		if !ok {
+			if opts.StoredSpec {
+				// Earlier servers ignored platform documents they could not decode.
+				continue
+			}
 			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, "invalid platform spec")
 		}
 		if platform != nil {
@@ -324,11 +328,18 @@ const pipelineNamePart = `[a-z0-9]([-a-z0-9]*[a-z0-9])?`
 // Match the full name while retaining trailing dashes accepted by common.ValidatePipelineName.
 var pipelineNamePattern = regexp.MustCompile(`^((namespace/` + pipelineNamePart + `/)?pipeline/)?(` + pipelineNamePart + `\.)*[a-z0-9][-a-z0-9]*$`)
 
-func validatePipelineSpec(spec *pipelinespec.PipelineSpec) error {
+// The previous unanchored pattern matched any lowercase ASCII letter or digit.
+var storedPipelineNamePattern = regexp.MustCompile(`[a-z0-9]`)
+
+func validatePipelineSpec(spec *pipelinespec.PipelineSpec, stored bool) error {
 	if spec.GetSchemaVersion() != SCHEMA_VERSION_2_1_0 {
 		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("KFP only supports schema version 2.1.0, but the pipeline spec has version %s", spec.GetSchemaVersion()))
 	}
-	if !pipelineNamePattern.MatchString(spec.GetPipelineInfo().GetName()) {
+	namePattern := pipelineNamePattern
+	if stored {
+		namePattern = storedPipelineNamePattern
+	}
+	if !namePattern.MatchString(spec.GetPipelineInfo().GetName()) {
 		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: pipeline's name must contain only lowercase alphanumeric characters, '-' or '.', and must start with an alphanumeric character")
 	}
 	if err := compiler.ValidateStaticLists(spec); err != nil {
@@ -371,14 +382,15 @@ func (t *V2Spec) Bytes() []byte {
 // parse stored manifests as YAML. YAML folds U+0085 into a space and
 // rejects DEL, the remaining C1 characters, U+FFFE and U+FFFF.
 func EscapeYAMLControls(data []byte) []byte {
-	// In UTF-8 C1 starts with 0xc2 and U+FFFE/U+FFFF start with 0xef.
-	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 && bytes.IndexByte(data, 0xef) < 0 {
+	// YAML also folds whitespace around U+2028 and U+2029. Check the
+	// leading UTF-8 bytes first to avoid allocating for ordinary specs.
+	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 && bytes.IndexByte(data, 0xe2) < 0 && bytes.IndexByte(data, 0xef) < 0 {
 		return data
 	}
 	var out []byte
 	start := 0
 	for i, r := range string(data) {
-		if (r < 0x7f || r > 0x9f) && r != 0xfffe && r != 0xffff {
+		if (r < 0x7f || r > 0x9f) && r != 0x2028 && r != 0x2029 && r != 0xfffe && r != 0xffff {
 			continue
 		}
 		out = append(out, data[start:i]...)

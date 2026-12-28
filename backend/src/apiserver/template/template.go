@@ -75,6 +75,9 @@ type RunWorkflowOptions struct {
 }
 
 type TemplateOptions struct {
+	// StoredSpec preserves the name and platform behavior of pre-upgrade
+	// manifests. New submissions use strict validation by default.
+	StoredSpec             bool
 	CacheDisabled          bool
 	DefaultWorkspace       *corev1.PersistentVolumeClaimSpec
 	MLPipelineTLSEnabled   bool

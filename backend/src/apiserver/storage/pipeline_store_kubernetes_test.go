@@ -1589,3 +1589,24 @@ func TestDeleteK8sPipelineAndVersions_RetriesAfterVersionDeleteFailure(t *testin
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, err.(*util.UserError).ExternalStatusCode())
 }
+
+func TestReadStoredKubernetesVersionAfterUpgrade(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "Test")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+	cached, direct := getClient()
+	ctx := context.Background()
+	var version v2beta1.PipelineVersion
+	require.NoError(t, cached.Get(ctx, client.ObjectKey{Namespace: "Test", Name: "test-pipeline-version-3"}, &version))
+	version.Spec.PlatformSpec = &v2beta1.IRSpec{Value: map[string]interface{}{
+		"platforms": map[string]interface{}{"kubernetes": map[string]interface{}{"futureField": true}},
+	}}
+	require.NoError(t, cached.Update(ctx, &version))
+	// The admission path for new versions remains strict.
+	_, err := version.ToModel()
+	require.ErrorContains(t, err, "invalid platform spec")
+	store := NewPipelineStoreKubernetes(cached, direct)
+	saved, err := store.GetPipelineVersion(string(version.UID))
+	require.NoError(t, err)
+	require.NotContains(t, string(saved.PipelineSpec), "futureField")
+}
