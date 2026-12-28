@@ -252,6 +252,12 @@ jobs:
           python .github/resources/scripts/third_party_image_scan.py scan \
             --image "$IMAGE" --output evidence
 
+      - name: Prepare first-party image updates for review
+        continue-on-error: true
+        env:
+          PYTHONPATH: release
+        run: python -m kfpr.image_remediation evidence
+
       - name: Summarize image findings
         env:
           IMAGE: ${{ fromJSON(needs.discover-images.outputs.images)[matrix.category] }}

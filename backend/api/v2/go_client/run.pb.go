@@ -2309,11 +2309,14 @@ type ListTasksRequest struct {
 	// Types that are valid to be assigned to ParentFilter:
 	//
 	//	*ListTasksRequest_ParentId
-	ParentFilter  isListTasksRequest_ParentFilter `protobuf_oneof:"parent_filter"`
-	PageSize      int32                           `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	PageToken     string                          `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Filter        string                          `protobuf:"bytes,6,opt,name=filter,proto3" json:"filter,omitempty"`
-	OrderBy       string                          `protobuf:"bytes,7,opt,name=order_by,json=orderBy,proto3" json:"order_by,omitempty"`
+	ParentFilter isListTasksRequest_ParentFilter `protobuf_oneof:"parent_filter"`
+	PageSize     int32                           `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageToken    string                          `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	Filter       string                          `protobuf:"bytes,6,opt,name=filter,proto3" json:"filter,omitempty"`
+	// Sort by a scalar task field. Sorting by JSON-valued fields (inputs,
+	// outputs, pods, state_history, status_metadata and type_attributes)
+	// is not supported.
+	OrderBy       string `protobuf:"bytes,7,opt,name=order_by,json=orderBy,proto3" json:"order_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

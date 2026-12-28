@@ -59,10 +59,24 @@ func (p *ScheduledWorkflowClient) Get(namespace string, name string) (*util.Sche
 	return util.NewScheduledWorkflow(schedule), nil
 }
 
-// Update Updates a ScheduledWorkflow in the Kubernetes API server.
+// Update updates a ScheduledWorkflow in the Kubernetes API server.
 func (p *ScheduledWorkflowClient) Update(ctx context.Context, namespace string,
 	schedule *util.ScheduledWorkflow) error {
-	_, err := p.clientSet.ScheduledworkflowV1beta1().ScheduledWorkflows(namespace).
+	updated, err := p.clientSet.ScheduledworkflowV1beta1().ScheduledWorkflows(namespace).
 		Update(ctx, schedule.Get())
+	if err == nil && updated != nil {
+		schedule.ScheduledWorkflow = updated
+	}
+	return err
+}
+
+// UpdateStatus updates a ScheduledWorkflow's status subresource in the Kubernetes API server.
+func (p *ScheduledWorkflowClient) UpdateStatus(ctx context.Context, namespace string,
+	schedule *util.ScheduledWorkflow) error {
+	updated, err := p.clientSet.ScheduledworkflowV1beta1().ScheduledWorkflows(namespace).
+		UpdateStatus(ctx, schedule.Get())
+	if err == nil && updated != nil {
+		schedule.ScheduledWorkflow = updated
+	}
 	return err
 }

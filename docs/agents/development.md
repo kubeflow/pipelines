@@ -2,8 +2,9 @@
 
 ## Python setup
 
-Use Python 3.11 or newer. Python 3.9 and 3.10 are no longer supported for current
-KFP packages or development. See the [migration guidance](../python-sdk.md#python-version-support).
+Use Python 3.11.5 or newer for the uv workspace so the docs tools can use
+Soup Sieve 4. The published SDK continues to support Python 3.11.
+See the [migration guidance](../python-sdk.md#python-version-support).
 The uv workspace creates `.venv`:
 
 ```bash
