@@ -2054,6 +2054,30 @@ func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_NodeNotFound(t *testing.T) {
 	assert.Equal(t, "", workflow.FindObjectStoreArtifactKeyOrEmpty("node1", "artifact1"))
 }
 
+func TestArtifactLookupSkipsRepeatedChildren(t *testing.T) {
+	nodes := workflowapi.Nodes{
+		"root":  {Children: []string{"retry", "retry"}},
+		"retry": {Children: []string{"pod", "pod"}},
+		"pod":   {},
+	}
+	w := NewWorkflow(&workflowapi.Workflow{Status: workflowapi.WorkflowStatus{Nodes: nodes}})
+	searched := map[string]int{}
+	require.Empty(t, w.findArtifactKeyRecursive(nodes["root"], "logs", 2, searched))
+	require.Equal(t, map[string]int{"retry": 1, "pod": 0}, searched)
+
+	// Make a repeated visit observable without timing the traversal. A second
+	// path with the same depth must skip the child even when it is a leaf.
+	nodes["pod"] = workflowapi.NodeStatus{Outputs: &workflowapi.Outputs{
+		Artifacts: workflowapi.Artifacts{{
+			Name:             "logs",
+			ArtifactLocation: workflowapi.ArtifactLocation{S3: &workflowapi.S3Artifact{Key: "visited"}},
+		}},
+	}}
+	require.Empty(t, w.findArtifactKeyRecursive(nodes["retry"], "logs", 1, searched))
+	// A shorter path leaves more depth, so it must revisit the child.
+	require.Equal(t, "visited", w.findArtifactKeyRecursive(nodes["retry"], "logs", 2, searched))
+}
+
 func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_RetryParentNode(t *testing.T) {
 	// Retry parent node (from global retryStrategy) delegates artifacts to child execution nodes.
 	workflow := NewWorkflow(&workflowapi.Workflow{
