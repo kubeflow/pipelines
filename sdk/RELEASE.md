@@ -135,6 +135,11 @@
   `install_kfp_package=False`. Recompile existing pipelines to update the
   generated install command.
 
+* `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
+  for `None`, lists, dicts, other unsupported types and strings with a trailing
+  newline. Previously `None` compiled and the accelerator setting was silently
+  omitted. To leave the limit unset, do not call the setter.
+
 * With local caching enabled, a malformed cache entry now causes the task to
   run again and replace the entry on success. Previously, reading the entry
   could stop the pipeline or return incomplete artifact outputs.
