@@ -1251,6 +1251,9 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		}
 		run.Namespace = namespace
 	}
+	if run.Namespace == "" && run.ExperimentId == "" {
+		return util.NewInternalServerError(errors.New("run execution namespace cannot be resolved"), "Failed to delete run %v because its execution namespace cannot be resolved", runId)
+	}
 	k8sNamespace := run.Namespace
 	if k8sNamespace == "" {
 		k8sNamespace = common.GetPodNamespace()
