@@ -889,7 +889,7 @@ func (s *BaseRunServer) authorizedRun(ctx context.Context, runID string, resourc
 		if s.resourceManager.IsEmptyNamespace(run.Namespace) {
 			experiment, err := s.resourceManager.GetExperiment(run.ExperimentId)
 			if err != nil {
-				return nil, util.NewInvalidInputError("run %v has an empty namespace and the parent experiment %v could not be fetched: %s", runID, run.ExperimentId, err.Error())
+				return nil, parentLookupError("experiment", err)
 			}
 			resourceAttributes.Namespace = experiment.Namespace
 		} else {

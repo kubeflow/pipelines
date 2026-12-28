@@ -412,7 +412,8 @@ func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dial
 		if driver == "mysql" {
 			_, err := db.Exec("SET SESSION innodb_lock_wait_timeout = 15")
 			require.NoError(t, err)
-			require.NoError(t, db.QueryRow("SELECT @@transaction_isolation").Scan(&isolation))
+			var variable string
+			require.NoError(t, db.QueryRow("SHOW VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')").Scan(&variable, &isolation))
 			require.Equal(t, "REPEATABLE-READ", isolation)
 		} else {
 			_, err := db.Exec("SET statement_timeout = '15s'")

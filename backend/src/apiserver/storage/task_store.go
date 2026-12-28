@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -1195,9 +1194,8 @@ func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID strin
 }
 
 // GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
-// It joins the requested IDs to the stored UUIDs in SQL using the column's
-// own comparison semantics, returning the matching request spelling alongside
-// each row to preserve database collation and trailing whitespace behavior.
+// Each request is compared directly with the UUID column. A request index
+// preserves its exact spelling independently of database collation rules.
 // Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
@@ -1234,19 +1232,25 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		}
 		chunk := dedupedTaskIDs[i:end]
 
-		args := make([]interface{}, len(chunk))
-		for j, id := range chunk {
-			args[j] = id
-		}
-
-		unionClause := "(SELECT ? AS " + q("req_id") + strings.Repeat(" UNION ALL SELECT ?", len(chunk)-1) + ") " + q("req")
-		joinClause := unionClause + " ON " + q(tableName) + "." + q("UUID") + " = " + q("req") + "." + q("req_id")
-
-		queryBuilder := qb.
-			Select(selectCols...).
+		// Direct column comparisons retain each database's point-lookup
+		// collation semantics, including MariaDB PAD SPACE collations.
+		queryBuilder := qb.Select().
+			Column("0 AS " + q("req_id")).
+			Columns(selectCols[1:]...).
 			From(q(tableName)).
-			Join(joinClause, args...).
-			OrderBy(q(tableName)+"."+q("RunUUID")+" ASC", q(tableName)+"."+q("CreatedAtInSec")+" ASC", q(tableName)+"."+q("UUID")+" ASC")
+			Where(sq.Eq{q("UUID"): chunk[0]})
+		for index, id := range chunk[1:] {
+			part, args, buildErr := qb.Select().
+				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
+				Columns(selectCols[1:]...).
+				From(q(tableName)).
+				Where(sq.Eq{q("UUID"): id}).
+				PlaceholderFormat(sq.Question).ToSql()
+			if buildErr != nil {
+				return nil, util.NewInternalServerError(buildErr, "Failed to build ownership lookup")
+			}
+			queryBuilder = queryBuilder.Suffix("UNION ALL "+part, args...)
+		}
 
 		var rowsSQL string
 		var rowsArgs []interface{}
@@ -1266,15 +1270,15 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		}
 
 		for rows.Next() {
-			var reqID string
+			var requestIndex int
 			var name sql.NullString
 			task := &model.Task{}
-			if err := rows.Scan(&reqID, &task.UUID, &task.Namespace, &task.RunUUID, &name); err != nil {
+			if err := rows.Scan(&requestIndex, &task.UUID, &task.Namespace, &task.RunUUID, &name); err != nil {
 				rows.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
 			}
 			task.Name = name.String
-			tasksByID[reqID] = task
+			tasksByID[chunk[requestIndex]] = task
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
