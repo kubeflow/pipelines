@@ -66,8 +66,9 @@ var inlineValues = jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, v *structpb.
 })
 
 func marshalInlineDocument(v *structpb.Value) ([]byte, error) {
-	return jsonv2.Marshal(v, jsonv2.WithMarshalers(inlineValues), jsonv2.Deterministic(true),
+	data, err := jsonv2.Marshal(v, jsonv2.WithMarshalers(inlineValues), jsonv2.Deterministic(true),
 		jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	return template.EscapeYAMLControls(data), err
 }
 
 // Inline specs can be bare or wrapped with an optional platform spec.

@@ -88,5 +88,5 @@ func compactJSON(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(len(data))
 	err := json.Compact(&buf, data)
-	return buf.Bytes(), err
+	return EscapeYAMLControls(buf.Bytes()), err
 }

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -36,6 +37,32 @@ func loadYaml(t *testing.T, path string) string {
 	return string(res)
 }
 
+func TestInlineManifestLegacyYAMLReader(t *testing.T) {
+	spec, err := YamlStringToPipelineSpecStruct(loadYaml(t, "test/pipeline_with_volume.yaml"))
+	require.NoError(t, err)
+	info := spec.Fields["pipeline_spec"].GetStructValue().Fields["pipelineInfo"].GetStructValue()
+	descriptions := []string{"雪\u00a0☃", "literal\\u0085"}
+	for r := rune(0x7f); r <= 0x9f; r++ {
+		descriptions = append(descriptions, "a"+string(r)+"b")
+	}
+	for _, description := range descriptions {
+		info.Fields["description"] = structpb.NewStringValue(description)
+		manifest, err := pipelineSpecStructToManifest(spec)
+		require.NoError(t, err)
+		for _, override := range []*bool{nil, new(true), new(false)} {
+			got, err := template.ApplyCachingOverride([]byte(manifest), override)
+			require.NoError(t, err)
+			// Earlier servers read each stored document through YAML, even for JSON.
+			pipeline, _, _ := strings.Cut(string(got), "\n---\n")
+			data, err := yaml.YAMLToJSON([]byte(pipeline))
+			require.NoError(t, err)
+			var legacy structpb.Struct
+			require.NoError(t, protojson.Unmarshal(data, &legacy))
+			assert.Equal(t, description, legacy.Fields["pipelineInfo"].GetStructValue().Fields["description"].GetStringValue())
+		}
+	}
+}
+
 func TestInlineManifestMatchesProtobufJSON(t *testing.T) {
 	var spec structpb.Struct
 	require.NoError(t, protojson.Unmarshal([]byte(`{
@@ -47,7 +74,7 @@ func TestInlineManifestMatchesProtobufJSON(t *testing.T) {
 	require.NoError(t, err)
 	got, err := pipelineSpecStructToManifest(&spec)
 	require.NoError(t, err)
-	assert.Equal(t, string(want), got)
+	assert.Equal(t, strings.ReplaceAll(string(want), "\u0085", `\u0085`), got)
 
 	for _, invalid := range []*structpb.Value{
 		nil, {}, structpb.NewNumberValue(math.NaN()), structpb.NewNumberValue(math.Inf(1)),

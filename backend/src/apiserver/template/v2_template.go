@@ -22,6 +22,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -330,6 +331,30 @@ func (t *V2Spec) Bytes() []byte {
 		return nil
 	}
 	return manifest
+}
+
+// EscapeYAMLControls keeps compact JSON readable by older servers that
+// parse stored manifests as YAML. YAML folds U+0085 into a space and
+// rejects the other DEL and C1 characters even inside quoted strings.
+func EscapeYAMLControls(data []byte) []byte {
+	// In UTF-8 all C1 characters start with 0xc2.
+	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 {
+		return data
+	}
+	var out []byte
+	start := 0
+	for i, r := range string(data) {
+		if r < 0x7f || r > 0x9f {
+			continue
+		}
+		out = append(out, data[start:i]...)
+		out = fmt.Appendf(out, `\u%04x`, r)
+		start = i + utf8.RuneLen(r)
+	}
+	if start == 0 {
+		return data
+	}
+	return append(out, data[start:]...)
 }
 
 func (t *V2Spec) encodeManifest(format func([]byte) ([]byte, error)) ([]byte, error) {
