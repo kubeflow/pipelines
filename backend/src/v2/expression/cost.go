@@ -102,6 +102,10 @@ func size(v ref.Val) uint64 {
 	return 1
 }
 
+// maxComparedBytes is where comparedBytes stops scanning: past it the charge
+// already exceeds the whole budget.
+const maxComparedBytes = MaxEvaluationCost * stringCostDivisor
+
 // comparedBytes is how much string data an in check on a list can scan: for
 // each element of the same type and length as v, the leading bytes they share.
 // Go compares lengths first, so elements of other lengths are not scanned.
@@ -111,27 +115,34 @@ func comparedBytes(v, list ref.Val) uint64 {
 		return 0
 	}
 	var total uint64
-	for it := l.Iterator(); it.HasNext() == types.True; {
+	for it := l.Iterator(); it.HasNext() == types.True && total < maxComparedBytes; {
+		var n, length uint64
 		switch e := it.Next().(type) {
 		case types.String:
 			if s, ok := v.(types.String); ok && len(s) == len(e) {
-				total += sharedPrefix(s, e)
+				n, length = sharedPrefix(s, e, maxComparedBytes-total), uint64(len(s))
 			}
 		case types.Bytes:
 			if b, ok := v.(types.Bytes); ok && len(b) == len(e) {
-				total += sharedPrefix(b, e)
+				n, length = sharedPrefix(b, e, maxComparedBytes-total), uint64(len(b))
 			}
+		}
+		total += n
+		if length > 0 && n == length {
+			// in stops at the first match.
+			break
 		}
 	}
 	return total
 }
 
-func sharedPrefix[T ~string | ~[]byte](a, b T) uint64 {
-	n := 0
-	for n < len(a) && a[n] == b[n] {
+// sharedPrefix counts the leading bytes a and b share, up to limit.
+func sharedPrefix[T ~string | ~[]byte](a, b T, limit uint64) uint64 {
+	var n uint64
+	for n < uint64(len(a)) && n < limit && a[n] == b[n] {
 		n++
 	}
-	return uint64(n)
+	return n
 }
 
 func isText(v ref.Val) bool {

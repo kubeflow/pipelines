@@ -139,7 +139,7 @@ An oversized `parseJson` input is an ordinary evaluation error: the task fails u
 
 To stay within the limits, avoid nested loops over large lists in an expression, and do heavy processing in a component instead.
 
-The limits are not configurable. They bound repeated work, not every resource. CEL charges an operation after it runs, so a single expensive operation is not stopped: `parseJson` on an input just under its limit can still take seconds and several hundred MiB of memory, and comparing deeply nested lists with `==` can take far longer than its cost suggests. Cost also does not account for the size of a string used as a map index, or of strings held inside lists and maps that are compared with `==`.
+The limits are not configurable. They bound repeated work, not every resource. CEL charges an operation after it runs, so a single expensive operation is not stopped: `parseJson` on an input just under its limit can still take seconds and several hundred MiB of memory, and comparing deeply nested lists with `==` can take far longer than its cost suggests. Cost also does not account for the size of a string used as a map index, or of strings held inside lists and maps that are compared with `==` or `in`.
 
 ## Loops
 

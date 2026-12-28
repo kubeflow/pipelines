@@ -76,7 +76,14 @@ func TestListMembershipIsPricedBySharedPrefix(t *testing.T) {
 	// the same type and length.
 	require.Equal(t, uint64(2+(1<<20-1)/stringCostDivisor), cost(big, sameLength))
 	require.Equal(t, uint64(2+(1<<20-1)/stringCostDivisor), cost(types.Bytes(big), types.Bytes(sameLength)))
-	require.Equal(t, uint64(3+2*(1<<20)/stringCostDivisor), cost(big, big, big))
+	// in stops at the first match, so later elements are not scanned.
+	require.Equal(t, uint64(3+(1<<20)/stringCostDivisor), cost(big, big, big))
+	// The scan stops once the charge exceeds the whole budget.
+	many := make([]ref.Val, 20)
+	for i := range many {
+		many[i] = sameLength
+	}
+	require.Equal(t, uint64(1+20+MaxEvaluationCost), cost(big, many...))
 
 	// Go compares lengths first, so these are not scanned.
 	require.Equal(t, uint64(2), cost(big, shorter))
