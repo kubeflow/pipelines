@@ -15,9 +15,12 @@
 package main
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLeaderElectionEnabled(t *testing.T) {
@@ -42,5 +45,40 @@ func TestLeaderElectionEnabled(t *testing.T) {
 			assert.NoError(t, parseError)
 			assert.Equal(t, test.wantEnabled, enabled)
 		})
+	}
+}
+
+func TestGracePeriodFromSeconds(t *testing.T) {
+	flagNames := []string{
+		imagePullFailureGracePeriodInSecFlagName,
+		unschedulableGracePeriodInSecFlagName,
+	}
+	tests := []struct {
+		name    string
+		seconds int64
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "negative is rejected", seconds: -1, wantErr: true},
+		{name: "zero means immediate", seconds: 0, want: 0},
+		{name: "typical value", seconds: 300, want: 300 * time.Second},
+		{name: "largest whole-second duration", seconds: 9223372036, want: 9223372036 * time.Second},
+		{name: "one past the largest overflows", seconds: 9223372037, wantErr: true},
+		{name: "max int64 is rejected", seconds: 1<<63 - 1, wantErr: true},
+	}
+	for _, flagName := range flagNames {
+		for _, test := range tests {
+			t.Run(flagName+"/"+test.name, func(t *testing.T) {
+				got, err := gracePeriodFromSeconds(flagName, test.seconds)
+				if test.wantErr {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), fmt.Sprintf("--%s=%d", flagName, test.seconds))
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, test.want, got)
+				assert.GreaterOrEqual(t, int64(got), int64(0))
+			})
+		}
 	}
 }
