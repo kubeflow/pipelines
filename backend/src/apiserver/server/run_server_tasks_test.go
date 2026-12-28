@@ -632,8 +632,12 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 	assert.Equal(t, int32(1), artifactTasks.GetTotalSize())
 	assert.Equal(t, 1, len(artifactTasks.GetArtifactTasks()))
 
-	// Update task outputs to include an artifact reference in OutputArtifacts
-	_, err = runSrv.UpdateTask(ctxWithUser(),
+	// Both authorization and run-state checks need ownership only. The
+	// response must still include the artifact linked before the update.
+	counts := &countingTaskStore{TaskStoreInterface: clients.TaskStore()}
+	clients.SetTaskStore(counts)
+	runSrv = createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	updated, err := runSrv.UpdateTask(ctxWithUser(),
 		&apiv2.UpdateTaskRequest{
 			RunId:  run.UUID,
 			TaskId: created.GetTaskId(),
@@ -643,7 +647,14 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 				State:   apiv2.PipelineTask_SUCCEEDED,
 				Outputs: &apiv2.PipelineTask_InputOutputs{},
 			}})
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.Zero(t, counts.singleCalls)
+	require.Equal(t, []string{created.GetTaskId(), created.GetTaskId()}, counts.requestedIDs)
+	require.Len(t, updated.GetOutputs().GetArtifacts(), 1)
+	output := updated.GetOutputs().GetArtifacts()[0]
+	require.Equal(t, "some-parent-task-output", output.GetArtifactKey())
+	require.Len(t, output.GetArtifacts(), 1)
+	require.Equal(t, "gs://bucket/model", output.GetArtifacts()[0].GetUri())
 
 	// Now fetch the run and ensure tasks are hydrated with inputs/outputs
 	fullView := apiv2.GetRunRequest_FULL

@@ -2874,3 +2874,42 @@ func TestOwnershipSummariesProductionDatabases(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkedArtifactReuseProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			f := newProductionWriteFixture(t, dbs, d, "linked-run")
+			artifact := f.artifact("shared")
+			artifact.Metadata = model.JSONData{"kind": "model"}
+			stored, _, err := f.store(0).CreateArtifactWithTask(artifact, f.link("z"), "shared-output")
+			require.NoError(t, err)
+
+			// A second key links the same artifact. Only its payload is shared.
+			link := f.link("a")
+			link.ArtifactID = stored.UUID
+			_, err = NewArtifactTaskStore(dbs[1], util.NewUUIDGenerator(), d).CreateArtifactTask(link)
+			require.NoError(t, err)
+			clock := util.NewFakeTimeForEpoch()
+			tasks := NewTaskStore(dbs[2], clock, util.NewUUIDGenerator(), d)
+			updated, err := tasks.UpdateTask(&model.Task{UUID: f.task.UUID, State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)})
+			require.NoError(t, err)
+			check := func(task *model.Task) *model.Artifact {
+				t.Helper()
+				links := task.OutputArtifactsHydrated
+				require.Len(t, links, 2)
+				require.Equal(t, "a", links[0].Key)
+				require.Equal(t, "z", links[1].Key)
+				require.Same(t, links[0].Value, links[1].Value)
+				require.Equal(t, stored.UUID, links[0].Value.UUID)
+				require.Equal(t, artifact.Metadata, links[0].Value.Metadata)
+				return links[0].Value
+			}
+			first := check(updated)
+			run, err := NewRunStore(dbs[3], clock, d).GetRun(f.runID, true)
+			require.NoError(t, err)
+			require.Len(t, run.Tasks, 1)
+			require.NotSame(t, first, check(run.Tasks[0]), "independent reads must not share mutable data")
+		})
+	}
+}
