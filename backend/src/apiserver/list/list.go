@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -149,11 +150,16 @@ func (t *token) unmarshal(pageToken string) error {
 	}
 
 	if err = json.Unmarshal(b, t); err != nil {
+		// Older servers could round int64 limits through float64 when
+		// reissuing tokens. Restart with the original request's filter.
+		if envelope != orderingTokenPrefix(exactFilterVersion) && errors.Is(err, filter.ErrIntegerOutOfRange) {
+			return util.NewPaginationRestartRequiredError()
+		}
 		return errorF(err)
 	}
 
-	// The tie-break key identifies a single row. The sort value can be
-	// a JSON object or array for fields such as artifact metadata.
+	// The tie-break key identifies a single row. ValidateOrdering rejects
+	// structured sort values once the endpoint's model is known.
 	switch t.KeyFieldValue.(type) {
 	case []any, map[string]any:
 		return util.NewInvalidInputError("page token key must be a scalar")
@@ -351,13 +357,6 @@ func validateSortField(listable Listable, field string) error {
 	switch listable.GetFieldValue(field).(type) {
 	case model.JSONData, model.JSONSlice:
 		return util.NewInvalidInputError("cannot sort by JSON field %q", field)
-	}
-	// Task pods are JSON too, but have no GetFieldValue accessor.
-	switch listable.(type) {
-	case *model.Task, model.Task:
-		if field == "pods" {
-			return util.NewInvalidInputError("cannot sort by JSON field %q", field)
-		}
 	}
 	return nil
 }

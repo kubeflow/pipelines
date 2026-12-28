@@ -46,6 +46,43 @@ func (orderingV2Server) ListRuns(ctx context.Context, req *api2.ListRunsRequest)
 	return nil, util.ToGRPCError(util.Wrapf(util.Wrap(err, "list request"), "run listing pageToken=%s", req.GetPageToken()))
 }
 
+func requirePaginationRestart(t *testing.T, err error, token string) {
+	t.Helper()
+	st := status.Convert(err)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	require.Contains(t, st.Message(), "Clear page_token")
+	require.NotContains(t, st.Message(), token)
+	for _, detail := range st.Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok {
+			require.Equal(t, "PAGINATION_RESTART_REQUIRED", info.Reason)
+			require.Equal(t, "kubeflow.org", info.Domain)
+			return
+		}
+	}
+	t.Fatal("missing pagination restart error details")
+}
+
+func TestLegacyFilterIntegerOverflowRequiresRestart(t *testing.T) {
+	// Older servers rounded int64 limits through float64 when reissuing page tokens.
+	for _, raw := range []string{
+		`{"Filter":{"EQ":{"CreatedAtInSec":[9223372036854776000]}}}`,
+		`{"Filter":{"IN":{"CreatedAtInSec":[[-9223372036854776000]]}}}`,
+	} {
+		encoded := base64.StdEncoding.EncodeToString([]byte(raw))
+		for _, prefix := range []string{"", "kfp1:", "kfp2:"} {
+			token := prefix + encoded
+			_, err := validatedListOptions(&model.Run{}, token, 2, "", "")
+			requirePaginationRestart(t, util.ToGRPCError(err), token)
+		}
+		// Exact-filter tokens never rounded integers. An overflow is malformed.
+		_, err := validatedListOptions(&model.Run{}, "kfp3:"+encoded, 2, "", "")
+		require.Equal(t, codes.InvalidArgument, status.Code(util.ToGRPCError(err)))
+	}
+	token := base64.StdEncoding.EncodeToString([]byte(`{"Filter":{"EQ":{"CreatedAtInSec":[1e500]}}}`))
+	_, err := validatedListOptions(&model.Run{}, token, 2, "", "")
+	require.Equal(t, codes.InvalidArgument, status.Code(util.ToGRPCError(err)))
+}
+
 // The generated gateways use a real gRPC connection here, exercising Any detail
 // serialization and the same error wrapping used by server handlers.
 func TestPaginationRestartRequiredGRPCAndGateway(t *testing.T) {
@@ -82,16 +119,7 @@ func TestPaginationRestartRequiredGRPCAndGateway(t *testing.T) {
 					sortBy = "state asc"
 				}
 				_, err = api2.NewRunServiceClient(conn).ListRuns(ctx, &api2.ListRunsRequest{PageToken: legacy, SortBy: sortBy})
-				require.Equal(t, codes.FailedPrecondition, status.Code(err))
-				found := false
-				for _, detail := range status.Convert(err).Details() {
-					if info, ok := detail.(*errdetails.ErrorInfo); ok {
-						require.Equal(t, "PAGINATION_RESTART_REQUIRED", info.Reason)
-						require.Equal(t, "kubeflow.org", info.Domain)
-						found = true
-					}
-				}
-				require.True(t, found)
+				requirePaginationRestart(t, err, legacy)
 				query := url.Values{"page_token": {legacy}, "sort_by": {sortBy}}
 				recorder := httptest.NewRecorder()
 				mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/"+version+"/runs?"+query.Encode(), nil))
@@ -105,7 +133,7 @@ func TestPaginationRestartRequiredGRPCAndGateway(t *testing.T) {
 				require.Equal(t, 9, body.Code)
 				require.Contains(t, body.Message, "Clear page_token")
 				require.NotContains(t, body.Message, legacy)
-				found = false
+				found := false
 				for _, detail := range body.Details {
 					if detail["@type"] == "type.googleapis.com/google.rpc.ErrorInfo" {
 						require.Equal(t, "PAGINATION_RESTART_REQUIRED", detail["reason"])
