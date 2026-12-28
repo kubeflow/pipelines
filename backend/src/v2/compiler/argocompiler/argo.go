@@ -97,6 +97,14 @@ func Compile(jobArg *pipelinespec.PipelineJob, kubernetesSpecArg *pipelinespec.S
 	if spec.GetPipelineInfo().GetName() == "" {
 		return nil, fmt.Errorf("pipelineInfo.name is empty")
 	}
+	// These names are embedded directly in driver templates, where Argo
+	// would otherwise interpret user text as a parameter reference.
+	if strings.Contains(spec.GetPipelineInfo().GetName(), "{{") {
+		return nil, util.NewInvalidInputError("pipelineInfo.name must be literal. Remove '{{' from the pipeline name")
+	}
+	if strings.Contains(job.GetDisplayName(), "{{") {
+		return nil, util.NewInvalidInputError("run display name must be literal. Remove '{{' from the display name")
+	}
 	deploy, err := compiler.GetDeploymentConfig(spec)
 	if err != nil {
 		return nil, err
