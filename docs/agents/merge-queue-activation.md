@@ -96,7 +96,10 @@ errors are logged without blocking admission or removing a queued PR.
 Admission and recovery share a single writer with `queue: max` so an unrelated
 admission can wait alongside a pending recovery sweep. GitHub allows up to
 [100 pending jobs per group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-CI Check first groups repeated completions by event, source repository and SHA.
+CI Check groups repeated PR completions by source repository, SHA and PR
+number. When a fork has no PR link, the source branch replaces the PR number.
+Events with multiple links leave admission to scheduled recovery. Queue
+cleanup completions share a group per candidate SHA.
 GitHub can replace a pending duplicate in that outer group. A cancellation
 there does not describe a PR's eligibility. Use the per-PR diagnostic and
 native queue membership instead of a

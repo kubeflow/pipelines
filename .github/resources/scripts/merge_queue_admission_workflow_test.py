@@ -103,7 +103,15 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertNotIn('queue', concurrency)
         self.assertEqual(concurrency['cancel-in-progress'], 'false')
 
-        def group(run, event='workflow_run', sha='abc', repo='1'):
+        def group(
+            run,
+            event='workflow_run',
+            sha='abc',
+            repo='1',
+            origin='pull_request',
+            prs=('7',),
+            branch='topic',
+        ):
             return render(
                 concurrency['group'],
                 {
@@ -112,7 +120,9 @@ class AdmissionWorkflowTest(unittest.TestCase):
                         'run_id': run,
                         'event': {
                             'workflow_run': {
-                                'event': 'pull_request',
+                                'event': origin,
+                                'pull_requests': [{'number': n} for n in prs],
+                                'head_branch': branch,
                                 'head_repository': {'id': repo},
                                 'head_sha': sha,
                             }
@@ -125,6 +135,21 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertNotEqual(group('1'), 'merge-queue-admission')
         self.assertNotEqual(group('1'), group('2', sha='def'))
         self.assertNotEqual(group('1'), group('2', repo='2'))
+        self.assertNotEqual(group('1'), group('2', prs=('8',)))
+        self.assertNotEqual(group('1'), group('2', prs=('7', '8')))
+        self.assertNotEqual(group('1'), group('2', prs=()))
+        self.assertEqual(group('1', prs=()), group('2', prs=()))
+        self.assertNotEqual(
+            group('1', prs=()), group('2', prs=(), branch='other')
+        )
+        for origin in ('merge_group', 'workflow_dispatch'):
+            self.assertEqual(
+                group('1', origin=origin), group('2', origin=origin, prs=())
+            )
+        self.assertEqual(
+            group('1', origin='merge_group'),
+            group('2', origin='workflow_dispatch'),
+        )
         for event in ('schedule', 'pull_request_target'):
             self.assertNotEqual(group('1', event), group('2', event))
 
