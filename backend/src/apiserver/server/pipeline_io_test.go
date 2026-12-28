@@ -305,9 +305,30 @@ func TestPipelineDownloadWithQuery(t *testing.T) {
 	viper.Set(common.MultiUserMode, false)
 	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
 	viper.Set(common.PipelineURLValidationEnabled, false)
+	for _, tc := range []struct {
+		name, path, query, wantName string
+	}{
+		{"path filename", "/spec.yaml", "download=source-marker", "spec.yaml"},
+		{"query filename", "/download", "file=spec.yaml", "download"},
+		{"nested filename", "/items", "path=/private/pipeline.yml", "items"},
+		{"encoded filename", "/export", "file=private%2Fspec.json&signature=source-marker", "export"},
+		{"root path", "/", "file=spec.yaml", ""},
+		{"empty path", "", "file=spec.yaml", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testPipelineDownloadWithQuery(t, tc.path, tc.query, tc.wantName)
+		})
+	}
+}
+
+func testPipelineDownloadWithQuery(t *testing.T, sourcePath, query, wantName string) {
+	requestPath := sourcePath
+	if requestPath == "" {
+		requestPath = "/"
+	}
 	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("download") != "source-marker" {
-			http.Error(w, "missing query", http.StatusBadRequest)
+		if r.URL.Path != requestPath || r.URL.RawQuery != query {
+			http.Error(w, "unexpected pipeline source", http.StatusBadRequest)
 			return
 		}
 		_, _ = io.WriteString(w, testIRPipeline)
@@ -317,16 +338,23 @@ func TestPipelineDownloadWithQuery(t *testing.T) {
 	defer clients.Close()
 	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
 	server := createPipelineServer(manager, files.Client())
-	source := files.URL + "/spec.yaml"
-	pkg := &apiv2.Url{PipelineUrl: source + "?download=source-marker"}
+	source := files.URL + sourcePath
+	if wantName == "" {
+		base, err := url.Parse(files.URL)
+		require.NoError(t, err)
+		wantName = base.Hostname()
+	}
+	pkg := &apiv2.Url{PipelineUrl: source + "?" + query}
 	t.Run("pipeline and version", func(t *testing.T) {
 		parent, err := server.CreatePipelineAndVersion(t.Context(), &apiv2.CreatePipelineAndVersionRequest{
 			Pipeline: &apiv2.Pipeline{}, PipelineVersion: &apiv2.PipelineVersion{PackageUrl: pkg},
 		})
 		require.NoError(t, err)
-		require.Equal(t, "spec.yaml", parent.GetName())
+		require.Equal(t, wantName, parent.GetName())
+		require.Equal(t, wantName, parent.GetDisplayName())
 		stored, err := manager.GetDefaultPipelineVersion(parent.GetPipelineId())
 		require.NoError(t, err)
+		require.Equal(t, wantName, stored.Name)
 		require.Equal(t, source, string(stored.PipelineSpecURI))
 	})
 	t.Run("version", func(t *testing.T) {
@@ -339,6 +367,37 @@ func TestPipelineDownloadWithQuery(t *testing.T) {
 		require.NoError(t, err)
 		stored, err := manager.GetPipelineVersion(version.GetPipelineVersionId())
 		require.NoError(t, err)
+		require.Equal(t, "v1", stored.Name)
 		require.Equal(t, source, string(stored.PipelineSpecURI))
 	})
+}
+
+func TestPipelineDownloadQueryFormatFallback(t *testing.T) {
+	defer viper.Set(common.PipelineURLValidationEnabled, viper.Get(common.PipelineURLValidationEnabled))
+	viper.Set(common.PipelineURLValidationEnabled, false)
+	for _, tc := range []struct {
+		name, path, format string
+		wantErr            bool
+	}{
+		{"extensionless zip", "/download?file=spec.yaml", "zip", false},
+		{"extensionless tarball", "/download?file=spec.json", "tgz", false},
+		{"archive path", "/package.zip?file=spec.yaml", "plain", true},
+		{"unrecognized query", "/download?file=spec.yaml.txt#spec.yaml", "plain", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, err := url.Parse("https://source.example.test" + tc.path)
+			require.NoError(t, err)
+			packed := sizeLimitedPackage(t, tc.format, "pipeline.yaml", []byte(testIRPipeline))
+			response := &pipelineDownloadResponse{code: http.StatusOK, Reader: bytes.NewReader(packed)}
+			server := createPipelineServer(nil, &http.Client{Transport: response})
+			got, err := server.downloadPipelineFile(t.Context(), source)
+			require.True(t, response.closed)
+			if tc.wantErr {
+				require.Equal(t, codes.InvalidArgument, status.Code(util.ToGRPCError(err)))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, testIRPipeline, string(got))
+		})
+	}
 }

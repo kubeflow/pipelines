@@ -153,6 +153,9 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 		return nil, nil, err
 	}
 	pipelineFileName := path.Base(source.Path)
+	if pipelineFileName == "." || pipelineFileName == "/" {
+		pipelineFileName = source.Hostname()
+	}
 
 	pipeline.Name = buildPipelineName(pipeline.Name, pipeline.DisplayName, pipelineFileName)
 	if pipeline.DisplayName == "" {
@@ -193,6 +196,23 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 	return s.resourceManager.CreatePipelineAndPipelineVersion(pipeline, pipelineVersion)
 }
 
+// Some download endpoints put the filename in a query parameter. Use this
+// only as a format hint, never as the pipeline name or stored URI.
+func queryNamesPipelineSpec(source *url.URL) bool {
+	switch path.Ext(source.Path) {
+	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
+		return false
+	}
+	for _, values := range source.Query() {
+		for _, value := range values {
+			if isYamlFile(value) || isJSONFile(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Both create routes fetch a user-supplied package. A failure to retrieve
 // the bytes is distinct from a complete but invalid package.
 func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL) ([]byte, error) {
@@ -210,7 +230,7 @@ func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *u
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK:
-		return ReadPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body)
+		return readPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body, queryNamesPipelineSpec(source))
 	case resp.StatusCode == http.StatusServiceUnavailable:
 		return nil, util.NewUnavailableError("Pipeline source is unavailable. Retry later")
 	case resp.StatusCode == http.StatusGatewayTimeout:

@@ -204,20 +204,24 @@ func decompressPipelineZip(compressedFile []byte, maxFileLength int) ([]byte, er
 }
 
 func ReadPipelineFile(fileName string, fileReader io.Reader, MaxFileLength int) ([]byte, error) {
-	return readPipelineFile(fileName, fileReader, MaxFileLength, MaxFileLength)
+	return readPipelineFile(fileName, fileReader, MaxFileLength, MaxFileLength, false)
 }
 
 // ReadPipelineFileWithConfiguredLimits applies independent input and extracted
 // specification ceilings to file uploads, URL imports, and bootstrap pipelines.
 func ReadPipelineFileWithConfiguredLimits(fileName string, fileReader io.Reader) ([]byte, error) {
+	return readPipelineFileWithConfiguredLimits(fileName, fileReader, false)
+}
+
+func readPipelineFileWithConfiguredLimits(fileName string, fileReader io.Reader, queryNamesSpec bool) ([]byte, error) {
 	limits, err := common.GetPipelineSizeLimits()
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Invalid pipeline size limit configuration")
 	}
-	return readPipelineFile(fileName, fileReader, limits.UploadBytes, limits.SpecBytes)
+	return readPipelineFile(fileName, fileReader, limits.UploadBytes, limits.SpecBytes, queryNamesSpec)
 }
 
-func readPipelineFile(fileName string, fileReader io.Reader, inputLimit, specLimit int) ([]byte, error) {
+func readPipelineFile(fileName string, fileReader io.Reader, inputLimit, specLimit int, queryNamesSpec bool) ([]byte, error) {
 	// Read file into size limited byte array.
 	pipelineFileBytes, err := loadFile(fileReader, inputLimit)
 	if err != nil {
@@ -226,14 +230,15 @@ func readPipelineFile(fileName string, fileReader io.Reader, inputLimit, specLim
 
 	var processedFile []byte
 	switch {
-	case isYamlFile(fileName):
-		processedFile = pipelineFileBytes
-	case isJSONFile(fileName):
+	case isYamlFile(fileName) || isJSONFile(fileName):
 		processedFile = pipelineFileBytes
 	case isZipFile(pipelineFileBytes):
 		processedFile, err = decompressPipelineZip(pipelineFileBytes, specLimit)
 	case isCompressedTarballFile(pipelineFileBytes):
 		processedFile, err = decompressPipelineTarball(pipelineFileBytes, specLimit)
+	case queryNamesSpec:
+		// A query hint must not override an archive identified by its bytes.
+		processedFile = pipelineFileBytes
 	default:
 		return nil, util.NewInvalidInputError("Unexpected pipeline file format. Support .zip, .tar.gz, .json or YAML")
 	}
