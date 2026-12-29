@@ -20,6 +20,19 @@ func NewV2beta1RecurringRunStatus(value V2beta1RecurringRunStatus) *V2beta1Recur
 	return &value
 }
 
+var v2beta1RecurringRunStatusDefault V2beta1RecurringRunStatus
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STATUS_UNSPECIFIED"`), &v2beta1RecurringRunStatusDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2beta1RecurringRunStatus) Default() V2beta1RecurringRunStatus {
+	return v2beta1RecurringRunStatusDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2beta1RecurringRunStatus.
 func (m V2beta1RecurringRunStatus) Pointer() *V2beta1RecurringRunStatus {
 	return &m

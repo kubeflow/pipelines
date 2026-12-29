@@ -22,6 +22,19 @@ func NewJobMode(value JobMode) *JobMode {
 	return &value
 }
 
+var jobModeDefault JobMode
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNKNOWN_MODE"`), &jobModeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m JobMode) Default() JobMode {
+	return jobModeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated JobMode.
 func (m JobMode) Pointer() *JobMode {
 	return &m

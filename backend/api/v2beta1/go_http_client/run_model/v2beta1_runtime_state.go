@@ -32,6 +32,19 @@ func NewV2beta1RuntimeState(value V2beta1RuntimeState) *V2beta1RuntimeState {
 	return &value
 }
 
+var v2beta1RuntimeStateDefault V2beta1RuntimeState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"RUNTIME_STATE_UNSPECIFIED"`), &v2beta1RuntimeStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2beta1RuntimeState) Default() V2beta1RuntimeState {
+	return v2beta1RuntimeStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2beta1RuntimeState.
 func (m V2beta1RuntimeState) Pointer() *V2beta1RuntimeState {
 	return &m
