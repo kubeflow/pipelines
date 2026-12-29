@@ -21,6 +21,19 @@ func NewArtifactArtifactType(value ArtifactArtifactType) *ArtifactArtifactType {
 	return &value
 }
 
+var artifactArtifactTypeDefault ArtifactArtifactType
+
+func init() {
+	if err := json.Unmarshal([]byte(`"TYPE_UNSPECIFIED"`), &artifactArtifactTypeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m ArtifactArtifactType) Default() ArtifactArtifactType {
+	return artifactArtifactTypeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated ArtifactArtifactType.
 func (m ArtifactArtifactType) Pointer() *ArtifactArtifactType {
 	return &m
