@@ -154,3 +154,55 @@ test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML"
   $("section > span:not(:first-child)[hidden]").remove();
   assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
 });
+
+test("the integration lockfile excludes vulnerable parse5 and domutils releases", async () => {
+  const lock = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  for (const [entry, { version }] of Object.entries(lock.packages)) {
+    const domutils = entry.endsWith("/domutils-v4");
+    if (!domutils && !entry.endsWith("/parse5")) continue;
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    const [major, minor, patch] = version.split(".").map(Number);
+    assert.ok(
+      domutils
+        ? major > 4 || (major === 4 && minor >= 1)
+        : major > 8 || (major === 8 && (minor > 1 || (minor === 1 && patch >= 1))),
+      `${entry}@${version}`,
+    );
+  }
+});
+
+test("all domutils consumers resolve the local adapter and patched implementation", async () => {
+  const { packages } = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  const implementation = packages["node_modules/domutils-v4"];
+  assert.equal(
+    implementation?.name,
+    "domutils",
+    "expected patched domutils-v4 behind the Cheerio adapter",
+  );
+  for (const [entry, dependency] of Object.entries(packages)) {
+    if (entry.endsWith("/domutils")) {
+      assert.equal(
+        dependency.resolved,
+        "domutils-compat",
+        `${entry}@${dependency.version} must use the Cheerio adapter`,
+      );
+      assert.equal(dependency.link, true, entry);
+    }
+  }
+});
+
+test("Cheerio streams and serializes HTML with the CommonJS parser adapter", async () => {
+  const { stringStream } = createRequire(import.meta.url)("cheerio");
+  const $ = await new Promise((resolve, reject) => {
+    const stream = stringStream({}, (error, document) =>
+      error ? reject(error) : resolve(document),
+    );
+    stream.write("<section>one &amp;");
+    stream.end(" two</section>");
+  });
+  assert.equal($("section").html(), "one &amp; two");
+});
