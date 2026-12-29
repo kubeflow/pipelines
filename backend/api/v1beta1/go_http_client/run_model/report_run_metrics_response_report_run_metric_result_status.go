@@ -24,6 +24,19 @@ func NewReportRunMetricsResponseReportRunMetricResultStatus(value ReportRunMetri
 	return &value
 }
 
+var reportRunMetricsResponseReportRunMetricResultStatusDefault ReportRunMetricsResponseReportRunMetricResultStatus
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNSPECIFIED"`), &reportRunMetricsResponseReportRunMetricResultStatusDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m ReportRunMetricsResponseReportRunMetricResultStatus) Default() ReportRunMetricsResponseReportRunMetricResultStatus {
+	return reportRunMetricsResponseReportRunMetricResultStatusDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated ReportRunMetricsResponseReportRunMetricResultStatus.
 func (m ReportRunMetricsResponseReportRunMetricResultStatus) Pointer() *ReportRunMetricsResponseReportRunMetricResultStatus {
 	return &m

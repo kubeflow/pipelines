@@ -20,6 +20,19 @@ func NewAPIRelationship(value APIRelationship) *APIRelationship {
 	return &value
 }
 
+var apiRelationshipDefault APIRelationship
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNKNOWN_RELATIONSHIP"`), &apiRelationshipDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m APIRelationship) Default() APIRelationship {
+	return apiRelationshipDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated APIRelationship.
 func (m APIRelationship) Pointer() *APIRelationship {
 	return &m
