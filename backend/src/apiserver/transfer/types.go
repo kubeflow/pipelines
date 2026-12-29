@@ -18,6 +18,13 @@ package transfer
 // MaxArchiveBytes bounds metadata archives; artifact files are never included.
 const MaxArchiveBytes = 256 << 20
 
+// ArchiveReadError distinguishes an interrupted upload from a malformed
+// archive or a failure while applying it.
+type ArchiveReadError struct{ Err error }
+
+func (e *ArchiveReadError) Error() string { return "could not read the transfer archive" }
+func (e *ArchiveReadError) Unwrap() error { return e.Err }
+
 // ExportOptions limits completed history while retaining the full catalog.
 type ExportOptions struct {
 	CompletedAfter  int64 `json:"completed_after,omitempty"`
