@@ -34,6 +34,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -463,12 +464,69 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			wantErr:    true,
 			errMsg:     "only EQUALS operation is supported",
 		},
+		{
+			name:       "raw JSON tag predicate preserves plus sign",
+			filterSpec: `{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml+gpu"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "raw JSON tag predicate preserves literal percent",
+			filterSpec: `{"predicates":[{"key":"tags.note","operation":"EQUALS","string_value":"100%_done"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"note": "100%_done"},
+		},
+		{
+			name:       "raw JSON tag predicate preserves literal percent-hex",
+			filterSpec: `{"predicates":[{"key":"tags.note","operation":"EQUALS","string_value":"a%20b"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"note": "a%20b"},
+		},
+		{
+			name:       "raw JSON tag predicate supports legacy camelCase stringValue",
+			filterSpec: `{"predicates":[{"key":"tags.team","operation":"EQUALS","stringValue":"ml+gpu"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "pre-encoded JSON tag predicates decode special characters once",
+			filterSpec: makeFilter(tagPredicate("tags.team", "ml+gpu"), tagPredicate("tags.pct", "100%_done"), tagPredicate("tags.note", "a%20b")),
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu", "pct": "100%_done", "note": "a%20b"},
+		},
+		{
+			name:       "raw JSON mixed tag and non-tag preserves special characters",
+			filterSpec: `{"predicates":[{"key":"display_name","operation":"EQUALS","stringValue":"model+v2"},{"key":"description","operation":"EQUALS","stringValue":"100%_done"},{"key":"namespace","operation":"EQUALS","stringValue":"a%20b"},{"key":"tags.note","operation":"EQUALS","string_value":"a%20b"}]}`,
+			wantFilter: "non-empty",
+			wantTags:   map[string]string{"note": "a%20b"},
+		},
+		{
+			name:       "pre-encoded JSON mixed tag and non-tag preserves special characters",
+			filterSpec: makeFilter(`{"key":"display_name","operation":"EQUALS","stringValue":"model+v2"}`, `{"key":"description","operation":"EQUALS","stringValue":"100%_done"}`, `{"key":"namespace","operation":"EQUALS","stringValue":"a%20b"}`, tagPredicate("tags.team", "ml+gpu")),
+			wantFilter: "non-empty",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "invalid percent escape returns invalid input error",
+			filterSpec: "%zz",
+			wantErr:    true,
+			errMsg:     "failed to parse valid filter",
+		},
+		{
+			name:       "malformed JSON returns invalid input error",
+			filterSpec: `{"predicates":[`,
+			wantErr:    true,
+			errMsg:     "failed to parse valid filter",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			remainingFilter, tagFilters, err := extractTagFiltersFromFilterSpec(tt.filterSpec)
 			if tt.wantErr {
-				assert.NotNil(t, err)
+				require.Error(t, err)
+				var userErr *util.UserError
+				require.ErrorAs(t, err, &userErr)
+				assert.Equal(t, codes.InvalidArgument, userErr.ExternalStatusCode())
 				assert.Contains(t, err.Error(), tt.errMsg)
 				return
 			}
@@ -480,6 +538,14 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			}
 			if tt.wantFilter != "" {
 				assert.NotEmpty(t, remainingFilter)
+			}
+			if strings.Contains(tt.name, "mixed tag and non-tag preserves special characters") {
+				parsed, parseErr := parseAPIFilter(remainingFilter)
+				require.NoError(t, parseErr)
+				require.Len(t, parsed.GetPredicates(), 3)
+				assert.Equal(t, "model+v2", parsed.GetPredicates()[0].GetStringValue())
+				assert.Equal(t, "100%_done", parsed.GetPredicates()[1].GetStringValue())
+				assert.Equal(t, "a%20b", parsed.GetPredicates()[2].GetStringValue())
 			}
 			// For the "no tag predicates" case, the original filter should be returned unchanged
 			if tt.wantTags == nil && tt.filterSpec != "" {

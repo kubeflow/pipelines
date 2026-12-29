@@ -51,15 +51,19 @@ async function dispatchGroup(options) {
   }
 }
 
-// Reserve half of both hourly budgets for required checks and queue recovery.
+// Allow for one dispatch plus an hour of five-minute recovery and quarter-hourly
+// CI Check sweeps. These are planning estimates, not per-request charges.
+// See docs/agents/ci-passed.md for the observed workload.
+const sweepCount = 1 + 12 + 4;
+const dispatchMinimum = {core: 300 * sweepCount, graphql: 100 * sweepCount};
 async function hasDispatchBudget(github) {
   try {
     const {data: {resources}} = await github.rest.rateLimit.get();
-    return ['core', 'graphql'].every(name => {
+    return Object.entries(dispatchMinimum).every(([name, minimum]) => {
       const budget = resources[name];
       return Number.isSafeInteger(budget?.limit) && budget.limit > 0 &&
         Number.isSafeInteger(budget.remaining) && budget.remaining <= budget.limit &&
-        budget.remaining >= budget.limit / 2;
+        budget.remaining >= minimum;
     });
   } catch {
     return false;

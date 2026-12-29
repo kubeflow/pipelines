@@ -40,19 +40,19 @@ type ReportServer struct {
 
 // Reports a workflow.
 func (s *BaseReportServer) reportWorkflow(ctx context.Context, workflow string) (*emptypb.Empty, error) {
-	execSpec, err := validateReportWorkflowRequest(workflow)
-	if err != nil {
-		return nil, util.Wrap(err, "Report workflow failed")
-	}
-
-	executionName := (*execSpec).ExecutionName()
+	// Authorize before decoding the manifest: the access review does not depend
+	// on it, and an unauthorized caller must not get the server to unmarshal one.
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb:     common.RbacResourceVerbReport,
 		Resource: common.RbacResourceTypeWorkflows,
 	}
-
-	if err := s.canAccessWorkflow(ctx, executionName, resourceAttributes); err != nil {
+	if err := s.canAccessWorkflow(ctx, resourceAttributes); err != nil {
 		return nil, err
+	}
+
+	execSpec, err := validateReportWorkflowRequest(workflow)
+	if err != nil {
+		return nil, util.Wrap(err, "Report workflow failed")
 	}
 
 	_, err = s.resourceManager.ReportWorkflowResource(ctx, *execSpec)
@@ -71,17 +71,18 @@ func (s *ReportServer) ReportWorkflow(ctx context.Context,
 
 // Reports a scheduled workflow.
 func (s *BaseReportServer) reportScheduledWorkflow(ctx context.Context, swf string) (*emptypb.Empty, error) {
-	scheduledWorkflow, err := validateReportScheduledWorkflowRequest(swf)
-	if err != nil {
-		return nil, util.Wrap(err, "Report scheduled workflow failed")
-	}
+	// Authorize before decoding the manifest, see reportWorkflow.
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb:     common.RbacResourceVerbReport,
 		Resource: common.RbacResourceTypeScheduledWorkflows,
 	}
-	err = s.canAccessWorkflow(ctx, string(scheduledWorkflow.UID), resourceAttributes)
-	if err != nil {
+	if err := s.canAccessWorkflow(ctx, resourceAttributes); err != nil {
 		return nil, err
+	}
+
+	scheduledWorkflow, err := validateReportScheduledWorkflowRequest(swf)
+	if err != nil {
+		return nil, util.Wrap(err, "Report scheduled workflow failed")
 	}
 
 	err = s.resourceManager.ReportScheduledWorkflowResource(scheduledWorkflow)
@@ -134,12 +135,12 @@ func validateReportScheduledWorkflowRequest(swfManifest string) (*util.Scheduled
 	return swf, nil
 }
 
-func (s *BaseReportServer) canAccessWorkflow(ctx context.Context, executionName string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+func (s *BaseReportServer) canAccessWorkflow(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes) error {
 	resourceAttributes.Group = common.RbacPipelinesGroup
 	resourceAttributes.Version = common.RbacPipelinesVersion
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrapf(err, "Failed to report %s `%s` due to authorization error.", resourceAttributes.Resource, executionName)
+		return util.Wrapf(err, "Failed to report %s due to authorization error.", resourceAttributes.Resource)
 	}
 	return nil
 }

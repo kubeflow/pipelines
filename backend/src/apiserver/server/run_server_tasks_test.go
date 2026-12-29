@@ -496,6 +496,8 @@ func TestFindCachedTask_BoundRunNamespaceMismatchReturnsPermissionDenied(t *test
 	clients, _, run := initWithOneTimeRunV2(t)
 	defer clients.Close()
 	clients.SubjectAccessReviewClientFake = &taskRecordingSubjectAccessReviewClient{}
+	runs := &countingRunServerStore{RunStoreInterface: clients.RunStore()}
+	clients.SetRunStore(runs)
 	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false})
 	runSrv := createRunServer(manager)
 
@@ -511,6 +513,16 @@ func TestFindCachedTask_BoundRunNamespaceMismatchReturnsPermissionDenied(t *test
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.NotContains(t, status.Convert(err).Proto().String(), run.Namespace)
+	assert.NotContains(t, runs.hydrateTaskHistory, true, "namespace checks only need run ownership")
+
+	// A legacy run inherits its effective namespace from the experiment.
+	_, err = clients.DB().Exec(`UPDATE run_details SET Namespace = '' WHERE UUID = ?`, run.UUID)
+	require.NoError(t, err)
+	_, err = runSrv.FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{Namespace: run.Namespace, CacheFingerprint: "cache-fp"})
+	require.NoError(t, err)
+	require.Equal(t, 2, runs.getRunCalls)
+	require.Empty(t, runs.hydrateTaskHistory, "checking a bound namespace needs neither task counts nor payloads")
 }
 
 func TestCreateTask_CacheEntryStaysInAuthorizedRunNamespace(t *testing.T) {
@@ -526,6 +538,8 @@ func TestCreateTask_CacheEntryStaysInAuthorizedRunNamespace(t *testing.T) {
 
 	recorder := &taskRecordingSubjectAccessReviewClient{}
 	clients.SubjectAccessReviewClientFake = recorder
+	runs := &countingRunServerStore{RunStoreInterface: clients.RunStore()}
+	clients.SetRunStore(runs)
 	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false})
 	runSrv := createRunServer(manager)
 	ctx := ctxWithUser()
@@ -540,6 +554,7 @@ func TestCreateTask_CacheEntryStaysInAuthorizedRunNamespace(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	assert.Empty(t, runs.hydrateTaskHistory, "creating a task only needs the run owner and import status")
 	require.NotNil(t, recorder.lastReview)
 	require.Equal(t, run.Namespace, recorder.lastReview.Spec.ResourceAttributes.Namespace)
 
@@ -1505,4 +1520,64 @@ func TestListTasks_MutualExclusivity(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
+}
+
+func TestGetTaskDenialDoesNotHydrateTask(t *testing.T) {
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, false) })
+	clients, manager, run := initWithOneTimeRunV2(t)
+	defer clients.Close()
+	taskID := seedRunningTask(t, manager, run.UUID, "private")
+	tasks := &countingTaskStore{TaskStoreInterface: clients.TaskStore()}
+	clients.SetTaskStore(tasks)
+	clients.SubjectAccessReviewClientFake = &taskAccessReview{deny: true}
+	server := createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	response, err := server.GetTask(ctxWithUser(), &apiv2.GetTaskRequest{RunId: run.UUID, TaskId: taskID})
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	require.Nil(t, response)
+	require.Zero(t, tasks.singleCalls)
+}
+
+func TestUpdateTasksBulkAvoidsHydratingCommonParent(t *testing.T) {
+	clients, original, runID := seedOneRun(t)
+	defer clients.Close()
+	server := createRunServer(original)
+	parent := createRunningTaskForBulkTest(t, server, runID, "parent")
+	children := make(map[string]*apiv2.PipelineTask)
+	for _, name := range []string{"left", "right"} {
+		id := createRunningTaskForBulkTest(t, server, runID, name)
+		children[id] = &apiv2.PipelineTask{Name: name, State: apiv2.PipelineTask_SUCCEEDED, ParentTaskId: &parent}
+	}
+
+	counts := &countingTaskStore{TaskStoreInterface: clients.TaskStore()}
+	clients.SetTaskStore(counts)
+	server = createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	res, err := server.UpdateTasksBulk(context.Background(), &apiv2.UpdateTasksBulkRequest{RunId: runID, Tasks: children})
+	require.NoError(t, err)
+	require.Len(t, res.GetTasks(), 2)
+	require.Zero(t, counts.singleCalls, "ownership checks should not load task payloads")
+	parentReads := 0
+	for _, id := range counts.requestedIDs {
+		if id == parent {
+			parentReads++
+		}
+	}
+	require.Equal(t, 1, parentReads)
+}
+
+func TestGetRunDenialDoesNotHydrateTasks(t *testing.T) {
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, false) })
+	clients, _, run := initWithOneTimeRunV2(t)
+	defer clients.Close()
+	runs := &countingRunServerStore{RunStoreInterface: clients.RunStore()}
+	clients.SetRunStore(runs)
+	clients.SubjectAccessReviewClientFake = &taskAccessReview{deny: true}
+	server := createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	full := apiv2.GetRunRequest_FULL
+	response, err := server.GetRun(ctxWithUser(), &apiv2.GetRunRequest{RunId: run.UUID, View: &full})
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied), "%v", err)
+	require.Nil(t, response)
+	require.Equal(t, 1, runs.getRunCalls)
+	require.Empty(t, runs.hydrateTaskHistory)
 }

@@ -130,6 +130,13 @@
 
 ## Bug fixes and other changes
 
+* `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
+
+* `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
+  for `None`, lists, dicts, other unsupported types and strings with a trailing
+  newline. Previously `None` compiled and the accelerator setting was silently
+  omitted. To leave the limit unset, do not call the setter.
+
 * With local caching enabled, a malformed cache entry now causes the task to
   run again and replace the entry on success. Previously, reading the entry
   could stop the pipeline or return incomplete artifact outputs.
