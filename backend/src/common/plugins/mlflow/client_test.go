@@ -1476,3 +1476,100 @@ func TestCreateRunWithTaskIdentity_BodyReadErrorRecoversCommittedRun(t *testing.
 		})
 	}
 }
+
+func TestCreateRunWithTaskIdentity_EmptyRunIDResponseRecoversOrFailsClosed(t *testing.T) {
+	tests := []struct {
+		name          string
+		createBody    string
+		secondSearch  func(w http.ResponseWriter)
+		wantRunID     string
+		wantErrSubstr string
+	}{
+		{
+			name:       "empty object with one matching run recovers ID",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-recovered-1","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-recovered-1",
+		},
+		{
+			name:       "null body with one matching run recovers ID",
+			createBody: `null`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-recovered-2","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-recovered-2",
+		},
+		{
+			name:       "empty object with no matching run returns error",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[]}`))
+			},
+			wantErrSubstr: "received empty run_id and task identity lookup found no matching run",
+		},
+		{
+			name:       "null body with ambiguous matches returns error",
+			createBody: `null`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1"}},{"info":{"run_id":"r2"}}]}`))
+			},
+			wantErrSubstr: "matched 2 runs",
+		},
+		{
+			name:       "search failure after empty run_id returns error",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error_code":"INVALID_PARAMETER_VALUE","message":"bad filter"}`))
+			},
+			wantErrSubstr: "task identity lookup could not confirm the run's state",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var createCalls, searchCalls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/search":
+					n := atomic.AddInt32(&searchCalls, 1)
+					if n == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"runs":[]}`))
+						return
+					}
+					tc.secondSearch(w)
+				case "/api/2.0/mlflow/runs/create":
+					atomic.AddInt32(&createCalls, 1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.createBody))
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			got, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "train", "parent-1", "logical-key-1", nil)
+			assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "must not issue a second create request")
+			assert.Equal(t, int32(2), atomic.LoadInt32(&searchCalls), "must perform pre-create and recovery searches")
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				assert.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantRunID, got)
+			}
+		})
+	}
+}

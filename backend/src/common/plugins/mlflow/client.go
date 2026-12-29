@@ -438,7 +438,20 @@ func (c *Client) CreateRunWithTaskIdentity(
 		}
 		runID, err := c.createRunOnce(ctx, experimentID, runName, callTags)
 		if err == nil {
-			return runID, nil
+			if runID != "" {
+				return runID, nil
+			}
+			// A 2xx create response with an empty run.info.run_id (e.g. {} or null)
+			// is an uncertain outcome: recover via a single identity lookup and
+			// never issue another create.
+			recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+			if searchErr != nil {
+				return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup could not confirm the run's state: %w", experimentID, searchErr)
+			}
+			if recovered != "" {
+				return recovered, nil
+			}
+			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup found no matching run", experimentID)
 		}
 		if !isRetryableTransientError(err) {
 			var readErr *responseBodyReadError

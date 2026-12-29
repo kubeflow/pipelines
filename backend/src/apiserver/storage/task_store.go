@@ -17,10 +17,8 @@ package storage
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -615,7 +613,7 @@ func normalizedParentTaskUUID(parentTaskUUID *string) string {
 }
 
 func taskLogicalKey(task *model.Task) (*string, error) {
-	if task == nil {
+	if task == nil || task.RunUUID == "" || task.ScopePath == "" || task.Name == "" || task.Type == 0 {
 		return nil, nil
 	}
 	iterationIndex, err := taskIterationIndex(task.TypeAttrs)
