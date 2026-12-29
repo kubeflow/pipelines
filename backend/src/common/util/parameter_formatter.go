@@ -169,9 +169,9 @@ func formatTimeParameter(match, prefix string, epoch int64) string {
 	return value
 }
 
-// strftime.New joined a literal trailing underscore with the leading "_2"
-// in %e and %v. Go interprets "__2" as the space-padded day of year.
-// Preserve that output without compiling the entire layout.
+// strftime.New joined literal underscores with Go layouts starting in "_2"
+// (%e and %v) or "2006" (%Y and %F). Go reads the resulting "__2" as the
+// space-padded day of year, even when it consumes the first digit of a year.
 func preserveDayPadding(layout string, when time.Time) string {
 	if !strings.Contains(layout, "_%") {
 		return layout
@@ -193,16 +193,20 @@ func preserveDayPadding(layout string, when time.Time) string {
 		}
 		literal := layout[start:i]
 		start = spec + 1
-		if !strings.HasSuffix(literal, "_") {
-			continue
-		}
-		var replacement string
+		var underscores, replacement string
 		switch layout[i:start] {
 		case "%e":
-			replacement = "__2"
+			underscores, replacement = "_", "__2"
 		case "%v", "%-v", "%#v":
-			replacement = "__2-Jan-2006"
+			underscores, replacement = "_", "__2-Jan-2006"
+		case "%Y":
+			underscores, replacement = "__", "__2006"
+		case "%F", "%-F", "%#F":
+			underscores, replacement = "__", "__2006-01-02"
 		default:
+			continue
+		}
+		if !strings.HasSuffix(literal, underscores) {
 			continue
 		}
 		// The library kept literals containing Go layout tokens separate.
@@ -211,7 +215,7 @@ func preserveDayPadding(layout string, when time.Time) string {
 			strings.Contains(literal, "PM") || strings.Contains(literal, "pm") {
 			continue
 		}
-		result.WriteString(layout[copied : i-1])
+		result.WriteString(layout[copied : i-len(underscores)])
 		result.WriteString(when.Format(replacement))
 		copied = start
 	}
