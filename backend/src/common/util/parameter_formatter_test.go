@@ -261,3 +261,28 @@ func BenchmarkParameterFormatterStrftime(b *testing.B) {
 		})
 	}
 }
+
+func TestParameterFormatter_StrftimeDayPadding(t *testing.T) {
+	// Leap day and year end distinguish day of year from day of month.
+	formatter := NewSWFParameterFormatter("run", 1709164800, 1767139200, 0)
+	for _, tc := range []struct {
+		layout, scheduled, current string
+	}{
+		{"report_%e", "report 60", "report365"},
+		{"%Y_%e/%e", "2024 60/29", "2025365/31"},
+		{"_%v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%-v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%#v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%e_%e", " 60 60", "365365"},
+		{"v2_%e", "v2_29", "v2_31"},
+		{"Jan_%e", "Jan_29", "Jan_31"},
+		{"_%%e", "_%e", "_%e"},
+		{"%%_%e", "% 60", "%365"},
+		{"_%-e", "_29", "_31"},
+	} {
+		t.Run(tc.layout, func(t *testing.T) {
+			input := "{{$.scheduledTime.strftime('" + tc.layout + "')}}|{{$.currentTime.strftime('" + tc.layout + "')}}"
+			assert.Equal(t, tc.scheduled+"|"+tc.current, formatter.Format(input))
+		})
+	}
+}
