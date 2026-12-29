@@ -383,6 +383,8 @@ func readPipelineUpload(r *http.Request) (string, []byte, error) {
 		defer r.MultipartForm.RemoveAll()
 	}
 	if err != nil {
+		// FormFile can fail before loadFile gets a chance to log the cause.
+		logPipelineReadError(err)
 		return "", nil, err
 	}
 	defer file.Close()
