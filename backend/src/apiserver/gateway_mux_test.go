@@ -41,3 +41,26 @@ func TestGatewayPreservesHTTPMethod(t *testing.T) {
 		t.Fatalf("expected POST handler, got %q", got)
 	}
 }
+
+func TestGatewayRejectsMethodMismatch(t *testing.T) {
+	mux := newGatewayMux(runtime.DefaultHeaderMatcher, &runtime.JSONPb{})
+	err := mux.HandlePath(http.MethodGet, "/read", func(http.ResponseWriter, *http.Request, map[string]string) {
+		t.Error("unexpected GET handler invocation")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, override := range []string{"", http.MethodPatch} {
+		req := httptest.NewRequest(http.MethodPost, "/read", nil)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if override != "" {
+			req.Header.Set("X-HTTP-Method-Override", override)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != http.StatusNotImplemented {
+			t.Errorf("expected method mismatch rejection, got %d", response.Code)
+		}
+	}
+}
