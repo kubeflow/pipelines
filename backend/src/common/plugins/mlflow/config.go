@@ -48,17 +48,18 @@ const CredentialSecretName = "kfp-mlflow-credentials"
 
 // MLflowRuntimeConfig is the JSON payload marshaled into KFP_MLFLOW_CONFIG.
 type MLflowRuntimeConfig struct {
-	Endpoint            string                             `json:"endpoint"`
-	WorkspacesEnabled   bool                               `json:"workspacesEnabled,omitempty"`
-	Workspace           string                             `json:"workspace,omitempty"`
-	ParentRunID         string                             `json:"parentRunId"`
-	ExperimentID        string                             `json:"experimentId"`
-	AuthType            string                             `json:"authType"`
-	CredentialSecretRef *commonplugins.CredentialSecretRef `json:"credentialSecretRef,omitempty"`
-	Timeout             string                             `json:"timeout,omitempty"`
-	InsecureSkipVerify  bool                               `json:"insecureSkipVerify,omitempty"`
-	InjectUserEnvVars   bool                               `json:"injectUserEnvVars,omitempty"`
-	TLS                 *commonplugins.TLSConfig           `json:"tls,omitempty" mapstructure:"tls"`
+	Endpoint                 string                             `json:"endpoint"`
+	WorkspacesEnabled        bool                               `json:"workspacesEnabled,omitempty"`
+	Workspace                string                             `json:"workspace,omitempty"`
+	ParentRunID              string                             `json:"parentRunId"`
+	ExperimentID             string                             `json:"experimentId"`
+	AuthType                 string                             `json:"authType"`
+	CredentialSecretRef      *commonplugins.CredentialSecretRef `json:"credentialSecretRef,omitempty"`
+	Timeout                  string                             `json:"timeout,omitempty"`
+	InsecureSkipVerify       bool                               `json:"insecureSkipVerify,omitempty"`
+	InjectUserEnvVars        bool                               `json:"injectUserEnvVars,omitempty"`
+	SuppressAutomaticLogging bool                               `json:"suppressAutomaticLogging,omitempty"`
+	TLS                      *commonplugins.TLSConfig           `json:"tls,omitempty" mapstructure:"tls"`
 }
 
 // MLflowPluginConfig represents the MLflow plugin configuration.

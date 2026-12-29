@@ -721,7 +721,10 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     } else {
       await recordAcknowledgedAdmission();
       await report('Queued; awaiting merge-group checks.', 'success');
-      const head = enqueued?.enqueuePullRequest?.mergeQueueEntry?.headCommit?.oid;
+      // GitHub can prepare the candidate between enqueue and our follow-up
+      // snapshot. Dispatch still verifies the exact PR ref and current queue.
+      const head = enqueued.enqueuePullRequest.mergeQueueEntry.headCommit?.oid ??
+        afterQueue.entries[admittedIndex].headCommit?.oid;
       if (SHA.test(head || '')) return {number, baseRef:branch, head};
     }
   } catch (error) {

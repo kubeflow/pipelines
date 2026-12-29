@@ -577,12 +577,20 @@ reconciles their statuses. GitHub sets the build concurrency. Recovery visits di
 prepared commits in queue order and starts missing workflows without waiting
 for earlier tests to finish. It waits at gaps in the built queue prefix.
 The front candidate needs no budget probe. Before reserving missing workflows
-for each later candidate, recovery checks that both REST core and GraphQL
-have at least half their hourly quota remaining. Low or unavailable budgets
-defer those dispatches until a later sweep. Native and already dispatched
-workflows can still report results at every position. GitHub can delay the sweep.
-Enqueue and
-scheduled recovery own fallback dispatch. A completion on a live queue ref
+for each later candidate, recovery requires at least 5,100 REST core requests
+and 1,700 GraphQL points remaining. Low or unavailable budgets defer dispatch
+until a later sweep or until the candidate reaches the front. Native and
+already dispatched workflows can still report results at every position.
+
+The threshold allows for one dispatch plus an hour of scheduled work (12
+recovery sweeps and four CI Check sweeps). The [35-workflow recovery for
+#16768](https://github.com/kubeflow/pipelines/actions/runs/52388849285/job/162047934115)
+recorded 272 REST and 69 GraphQL attempts across the writer. We budget 300 REST
+requests and 100 GraphQL points per sweep as a planning estimate. GraphQL
+costs vary by query. Revisit these estimates if workflow counts, schedules
+or observed API costs change.
+
+Enqueue and scheduled recovery own fallback dispatch. A completion on a live queue ref
 updates CI. A completion on an obsolete
 ref can still trigger cleanup. Completion cleanup uses a separate concurrency
 group per candidate SHA, allowing pending scheduled recovery to retain its place

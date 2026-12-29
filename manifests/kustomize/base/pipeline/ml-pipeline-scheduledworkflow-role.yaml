@@ -22,6 +22,7 @@ rules:
   resources:
   - scheduledworkflows
   - scheduledworkflows/finalizers
+  - scheduledworkflows/status
   verbs:
   - create
   - get

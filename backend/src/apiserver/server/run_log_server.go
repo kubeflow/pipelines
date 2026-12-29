@@ -268,6 +268,9 @@ func (s *RunLogServer) authorize(r *http.Request, runID string, admit func(strin
 // only for a run that reached that check. Keep diagnostic details server-side.
 func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, denied string) {
 	switch {
+	case util.IsUserErrorCodeMatch(err, codes.Unauthenticated):
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeRunLogError(w, http.StatusUnauthorized, err, "authentication required. Sign in and retry")
 	case util.IsUserErrorCodeMatch(err, codes.Internal):
 		writeRunLogError(w, http.StatusInternalServerError, err, "failed to resolve run log access. Retry later")
 	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
@@ -283,7 +286,7 @@ func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err
 
 func writeRunLogError(w http.ResponseWriter, code int, cause error, publicMessage string) {
 	switch code {
-	case http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		// The cause may include caller identity, namespace or resource names.
 		// Keep routine diagnostics anonymous. These logs are not an audit trail.
 		var userErr *util.UserError

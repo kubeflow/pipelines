@@ -43,6 +43,16 @@ workflow is annotated with `pipelines.kubeflow.org/termination-reason: ImagePull
 and `pipelines.kubeflow.org/failed-image`. See the Kustomize manifests README for how to
 enable it.
 
+Pods that stay unschedulable can fail the run too, when unschedulable handling is enabled
+on the persistence agent. It is off by default and independent of image pull failure
+handling. A run whose pod stays unschedulable is terminated after a grace period (3600
+seconds by default, set `UNSCHEDULABLE_GRACE_PERIOD_SEC` to change it). Choose a grace period
+long enough for an autoscaler to add a node, since a pod waiting for a new node is also
+reported as unschedulable. The workflow is annotated with
+`pipelines.kubeflow.org/termination-reason: Unschedulable`. This needs extra permissions for
+the persistence agent. See the Kustomize manifests README for how to grant them and enable
+it without enabling image pull failure handling.
+
 Other categories are shown on the graph but do not stop the run by themselves.
 
 ## Getting more detail

@@ -51,7 +51,8 @@ class V2RecurringRun(object):
         'no_catchup': 'bool',
         'namespace': 'str',
         'experiment_id': 'str',
-        'plugins_input': 'dict(str, object)'
+        'plugins_input': 'dict(str, object)',
+        'reconciliation': 'RecurringRunReconciliation'
     }
 
     attribute_map = {
@@ -73,10 +74,11 @@ class V2RecurringRun(object):
         'no_catchup': 'no_catchup',
         'namespace': 'namespace',
         'experiment_id': 'experiment_id',
-        'plugins_input': 'plugins_input'
+        'plugins_input': 'plugins_input',
+        'reconciliation': 'reconciliation'
     }
 
-    def __init__(self, recurring_run_id=None, display_name=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, max_concurrency=None, trigger=None, mode=None, created_at=None, updated_at=None, status=None, error=None, no_catchup=None, namespace=None, experiment_id=None, plugins_input=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, recurring_run_id=None, display_name=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, max_concurrency=None, trigger=None, mode=None, created_at=None, updated_at=None, status=None, error=None, no_catchup=None, namespace=None, experiment_id=None, plugins_input=None, reconciliation=None, local_vars_configuration=None):  # noqa: E501
         """V2RecurringRun - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -101,6 +103,7 @@ class V2RecurringRun(object):
         self._namespace = None
         self._experiment_id = None
         self._plugins_input = None
+        self._reconciliation = None
         self.discriminator = None
 
         if recurring_run_id is not None:
@@ -141,6 +144,8 @@ class V2RecurringRun(object):
             self.experiment_id = experiment_id
         if plugins_input is not None:
             self.plugins_input = plugins_input
+        if reconciliation is not None:
+            self.reconciliation = reconciliation
 
     @property
     def recurring_run_id(self):
@@ -566,6 +571,27 @@ class V2RecurringRun(object):
         """
 
         self._plugins_input = plugins_input
+
+    @property
+    def reconciliation(self):
+        """Gets the reconciliation of this V2RecurringRun.  # noqa: E501
+
+
+        :return: The reconciliation of this V2RecurringRun.  # noqa: E501
+        :rtype: RecurringRunReconciliation
+        """
+        return self._reconciliation
+
+    @reconciliation.setter
+    def reconciliation(self, reconciliation):
+        """Sets the reconciliation of this V2RecurringRun.
+
+
+        :param reconciliation: The reconciliation of this V2RecurringRun.  # noqa: E501
+        :type reconciliation: RecurringRunReconciliation
+        """
+
+        self._reconciliation = reconciliation
 
     def to_dict(self):
         """Returns the model properties as a dict"""

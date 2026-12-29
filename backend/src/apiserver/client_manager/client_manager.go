@@ -134,6 +134,7 @@ type ClientManager struct {
 	time                      util.TimeInterface
 	uuid                      util.UUIDGeneratorInterface
 	authenticators            []auth.Authenticator
+	artifactAuthenticators    []auth.Authenticator
 	controllerClient          ctrlclient.Client
 	controllerClientNoCache   ctrlclient.Client
 	gcIndexChecker            func() bool
@@ -241,6 +242,11 @@ func (c *ClientManager) UUID() util.UUIDGeneratorInterface {
 
 func (c *ClientManager) Authenticators() []auth.Authenticator {
 	return c.authenticators
+}
+
+// ArtifactAuthenticators keeps artifact TokenReviews off the main API rate limiter.
+func (c *ClientManager) ArtifactAuthenticators() []auth.Authenticator {
+	return c.artifactAuthenticators
 }
 
 func (c *ClientManager) init(options *Options) error {
@@ -375,9 +381,11 @@ func (c *ClientManager) init(options *Options) error {
 	c.logArchive = initLogArchive()
 
 	if common.IsMultiUserMode() {
-		c.subjectAccessReviewClient = client.CreateSubjectAccessReviewClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
-		c.tokenReviewClient = client.CreateTokenReviewClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+		timeout := common.GetDurationConfig(initConnectionTimeout)
+		c.subjectAccessReviewClient = client.CreateSubjectAccessReviewClientOrFatal(timeout, clientParams)
+		c.tokenReviewClient = client.CreateTokenReviewClientOrFatal(timeout, clientParams)
 		c.authenticators = auth.GetAuthenticators(c.tokenReviewClient)
+		c.artifactAuthenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, clientParams))
 	}
 	glog.Infof("Client manager initialized successfully")
 
@@ -1032,7 +1040,7 @@ func autoMigrate(db *gorm.DB) error {
 		return err
 	}
 	reconcileDB := db.Session(&gorm.Session{})
-	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
+	reconcileDB.Dialector = reportStateColumnDialector{nativeCacheColumnDialector{db.Dialector}}
 	// The immutable history table uses its own create-only migration.
 	models := slices.DeleteFunc(model.AllModels(), func(entry any) bool {
 		_, history := entry.(*model.TaskLogHistory)
@@ -1054,6 +1062,9 @@ func autoMigrate(db *gorm.DB) error {
 	}
 	if err := reconcileDB.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
+	}
+	if err := reconcileReportStateColumns(db); err != nil {
+		return err
 	}
 	if err := reconcileNativeCacheColumn(db); err != nil {
 		if errors.Is(err, errIncompatibleCacheColumn) {
