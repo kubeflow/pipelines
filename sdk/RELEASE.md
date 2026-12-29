@@ -144,6 +144,14 @@
   dictionary outputs as artifacts. Tasks cached by an older SDK run once
   to populate the new cache. Existing files remain available for rollback.
 
+* When `dsl.ParallelFor` iterates over a pipeline input or task output
+  such as `List[dict]`, recompiling `[record.v]` now uses a placeholder
+  for an untyped field. This avoids rejecting list-valued fields as
+  non-scalar static list items. Local runs and the updated V2 launcher
+  preserve quotes in field text, including in nested lists and dictionaries.
+  To keep numbers typed, declare the field type, for example
+  `List[Dict[str, int]]`.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.

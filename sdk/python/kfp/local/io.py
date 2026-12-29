@@ -14,7 +14,15 @@
 """Object for storing task outputs in-memory during local execution."""
 
 import collections
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
+
+# Each authored input retains the channel values from its defining DAG.
+# An empty mapping means only the consuming task's context is needed.
+# Static lists can mix authored values with runtime items (None).
+ChannelBindings = Dict[str, Any]
+AuthoredInputs = Dict[
+    str, Union[ChannelBindings, List[Optional[ChannelBindings]]]
+]
 
 
 class IOStore:
@@ -31,7 +39,11 @@ class IOStore:
     mutates its parent's state.
     """
 
-    def __init__(self, parent: Optional['IOStore'] = None):
+    def __init__(
+        self,
+        parent: Optional['IOStore'] = None,
+    ):
+        self.authored_inputs: AuthoredInputs = {}
         self._task_output_data: Dict[str, Dict[str, Any]] = (
             collections.defaultdict(dict)
         )

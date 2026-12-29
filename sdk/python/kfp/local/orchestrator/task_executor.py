@@ -101,6 +101,15 @@ def execute_single_task(
     if executor_spec.WhichOneof('spec') == 'container':
         _warn_local_only_noops(task_name, task_spec, executor_spec.container)
 
+    runtime_inputs = {
+        name
+        for name, binding in task_spec.inputs.parameters.items()
+        if not binding.HasField('runtime_value')
+    }
+    forwarded_constants = OrchestratorUtils.forwarded_constants(
+        task_spec.inputs, io_store
+    )
+
     local_cache = cache_module.get_local_cache()
     cache_enabled_for_task = task_spec.caching_options.enable_cache
     cache_key = None
@@ -116,7 +125,13 @@ def execute_single_task(
             component_name=component_name,
             image=container.image,
             full_command=full_command,
-            arguments=task_arguments,
+            # Identical text can be a template or literal data. Include its
+            # source and any captured channel values in the cache identity.
+            arguments={
+                'arguments': task_arguments,
+                'runtime_inputs': sorted(runtime_inputs),
+                'forwarded_constants': forwarded_constants,
+            },
             env_vars=env_vars,
             custom_cache_key=(task_spec.caching_options.cache_key or None),
         )
@@ -165,6 +180,8 @@ def execute_single_task(
                     component_spec=component_spec,
                     executor_spec=executor_spec,
                     arguments=task_arguments,
+                    runtime_inputs=runtime_inputs,
+                    forwarded_constants=forwarded_constants,
                     pipeline_root=pipeline_root,
                     runner=runner,
                     raise_on_error=False,

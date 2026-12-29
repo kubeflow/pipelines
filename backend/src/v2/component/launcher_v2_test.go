@@ -1201,6 +1201,16 @@ func Test_prepareOutputFolders_CustomPath(t *testing.T) {
 	assert.Equal(t, filepath.Dir(customPath), mockFS.MkdirAllCalls[0].Path)
 }
 
+func constantBinding(name string, value *structpb.Value) *pipelinespec.TaskInputsSpec {
+	return &pipelinespec.TaskInputsSpec{Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+		name: {Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_RuntimeValue{
+			RuntimeValue: &pipelinespec.ValueOrRuntimeParameter{
+				Value: &pipelinespec.ValueOrRuntimeParameter_Constant{Constant: value},
+			},
+		}},
+	}}
+}
+
 func Test_executorInput_compileCmdAndArgs(t *testing.T) {
 	executorInputJSON := `{
 		"inputs": {
@@ -1243,7 +1253,8 @@ func Test_executorInput_compileCmdAndArgs(t *testing.T) {
 		"--executor_input", "{{$}}",
 		"--function_to_execute", "sayHello",
 	}
-	_, args, err = compileCmdAndArgs(executorInput, cmd, args)
+	bindings := constantBinding("config", executorInput.Inputs.ParameterValues["config"])
+	_, args, err = compileCmdAndArgs(executorInput, bindings, cmd, args)
 	assert.NoError(t, err)
 
 	var actualExecutorInput string
@@ -1290,7 +1301,7 @@ func Test_compileCmdAndArgs_ReplacesCommandAndComplexArgsPlaceholders(t *testing
 	}
 
 	cmd, args, err := compileCmdAndArgs(
-		executorInput,
+		executorInput, nil,
 		"{{$.inputs.parameters['entrypoint']}}",
 		[]string{
 			"--items={{$.inputs.parameters['list_arg']}}",
@@ -1303,6 +1314,45 @@ func Test_compileCmdAndArgs_ReplacesCommandAndComplexArgsPlaceholders(t *testing
 		`--items=["a","b"]`,
 		`--config={"alpha":"beta"}`,
 	}, args)
+}
+
+func Test_compileCmdAndArgs_LoopFieldJSON(t *testing.T) {
+	const ref = "{{$.inputs.parameters['pipelinechannel--records-loop-item-subvar-v']}}"
+	for _, field := range []any{"say \"hi\"\nC:\\tmp", []any{"first", "second"}, map[string]any{"key": "value"}} {
+		value, err := structpb.NewValue(field)
+		require.NoError(t, err)
+		items, err := structpb.NewValue([]any{ref, "x-" + ref, map[string]any{"nested": ref}})
+		require.NoError(t, err)
+		input := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{
+			ParameterValues: map[string]*structpb.Value{
+				"pipelinechannel--records-loop-item-subvar-v": value,
+				"items": items,
+				"raw":   items,
+			},
+		}}
+		bindings := constantBinding("items", items)
+		bindings.Parameters["raw"] = &pipelinespec.TaskInputsSpec_InputParameterSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ComponentInputParameter{ComponentInputParameter: "raw"},
+		}
+		_, args, err := compileCmdAndArgs(input, bindings, "python", []string{"{{$}}", "{{$.inputs.parameters['items']}}", ref})
+		require.NoError(t, err)
+
+		text, ok := field.(string)
+		if !ok {
+			encoded, err := json.Marshal(field)
+			require.NoError(t, err)
+			text = string(encoded)
+		}
+		expected := []any{text, "x-" + text, map[string]any{"nested": text}}
+		var parsed pipelinespec.ExecutorInput
+		require.NoError(t, protojson.Unmarshal([]byte(args[0]), &parsed))
+		assert.Equal(t, expected, parsed.Inputs.ParameterValues["items"].AsInterface())
+		assert.Equal(t, []any{ref, "x-" + ref, map[string]any{"nested": ref}}, parsed.Inputs.ParameterValues["raw"].AsInterface())
+		var direct []any
+		require.NoError(t, json.Unmarshal([]byte(args[1]), &direct))
+		assert.Equal(t, expected, direct)
+		assert.Equal(t, text, args[2])
+	}
 }
 
 func Test_compileCmdAndArgs_CollectedArtifacts(t *testing.T) {
@@ -1329,7 +1379,7 @@ func Test_compileCmdAndArgs_CollectedArtifacts(t *testing.T) {
 			input := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{
 				Artifacts: map[string]*pipelinespec.ArtifactList{"in_datasets": {Artifacts: tc.artifacts}},
 			}}
-			_, args, err := compileCmdAndArgs(input, "python", []string{
+			_, args, err := compileCmdAndArgs(input, nil, "python", []string{
 				`{{$.inputs.artifacts['in_datasets']}}`,
 				`{{$.inputs.artifacts['in_datasets'].uri}}`,
 				`{{$.inputs.artifacts['in_datasets'].path}}`,

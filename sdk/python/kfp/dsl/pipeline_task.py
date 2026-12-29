@@ -86,7 +86,11 @@ def _may_hold_collection(
     """
     if isinstance(member, for_loop.LoopArgumentVariable):
         records = member.items_or_pipeline_channel
-        return isinstance(records, list) and any(
+        if not isinstance(records, list):
+            # A dynamic record's undeclared fields may be collections even
+            # though LoopArgumentVariable defaults their type to String.
+            return _has_guessed_type(member)
+        return any(
             not isinstance(record, dict)
             or record.get(member.subvar_name) is None
             or isinstance(record[member.subvar_name], (list, dict))
@@ -125,10 +129,9 @@ def _is_static_parameter_member(
     A static item is either a scalar parameter channel compatible with
     the list element type or an ordinary value containing no channels.
     ``None`` is not a static item, since the backend rejects null items.
-    A loop item that may hold a list or a struct is never a static item. A
-    field of a loop item whose type is guessed is a static item only for an
-    untyped list, because its compatibility with the element type cannot be
-    checked.
+    A loop item that may hold a list or a struct is never a static item.
+    For fields without a declared type, only literal records can be checked
+    for scalar values, and only an untyped destination accepts them.
     """
     if not isinstance(member, pipeline_channel.PipelineChannel):
         return (

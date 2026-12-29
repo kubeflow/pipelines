@@ -499,7 +499,7 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	}
 
 	// Fill in placeholders with runtime values.
-	compiledCmd, compiledArgs, err := compileCmdAndArgs(executorInputWithDefault, l.command, l.args)
+	compiledCmd, compiledArgs, err := compileCmdAndArgs(executorInputWithDefault, l.options.TaskSpec.GetInputs(), l.command, l.args)
 	if err != nil {
 		return nil, err
 	}
@@ -1987,31 +1987,73 @@ func (l *LauncherV2) downloadArtifacts(ctx context.Context) error {
 	return nil
 }
 
-func compileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, cmd string, args []string) (string, []string, error) {
+// resolveCollectionChannels substitutes text before serialization, leaving JSON
+// escaping to the encoder. Only values can contain compiler-authored channels.
+func resolveCollectionChannels(value *structpb.Value, channels *strings.Replacer) {
+	switch v := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		v.StringValue = channels.Replace(v.StringValue)
+	case *structpb.Value_ListValue:
+		for _, item := range v.ListValue.GetValues() {
+			resolveCollectionChannels(item, channels)
+		}
+	case *structpb.Value_StructValue:
+		for _, field := range v.StructValue.GetFields() {
+			resolveCollectionChannels(field, channels)
+		}
+	}
+}
+
+func compileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, bindings *pipelinespec.TaskInputsSpec, cmd string, args []string) (string, []string, error) {
 	placeholders, err := getPlaceholders(executorInput)
 	if err != nil {
 		return "", nil, err
 	}
+
+	// A parent input or task output can contain literal placeholder text.
+	// Only resolve references in collection constants from the task spec.
+	var channels []string
+	for key, value := range placeholders {
+		if strings.HasPrefix(key, "{{$.inputs.parameters['pipelinechannel--") {
+			channels = append(channels, key, value)
+		}
+	}
+	if len(channels) > 0 {
+		resolver := strings.NewReplacer(channels...)
+		executorInput = proto.Clone(executorInput).(*pipelinespec.ExecutorInput)
+		for name, binding := range bindings.GetParameters() {
+			constant := binding.GetRuntimeValue().GetConstant()
+			if constant.GetListValue() == nil && constant.GetStructValue() == nil {
+				continue
+			}
+			value := executorInput.GetInputs().GetParameterValues()[name]
+			if value == nil {
+				continue
+			}
+			resolveCollectionChannels(value, resolver)
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return "", nil, fmt.Errorf("failed to encode input parameter %q: %w", name, err)
+			}
+			placeholders[fmt.Sprintf(`{{$.inputs.parameters['%s']}}`, name)] = string(encoded)
+		}
+	}
+
 	executorInputJSON, err := protojson.Marshal(executorInput)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to convert ExecutorInput into JSON: %w", err)
 	}
-	executorInputJSONKey := "{{$}}"
-	executorInputJSONString := string(executorInputJSON)
-
-	compiledCmd := strings.ReplaceAll(cmd, executorInputJSONKey, executorInputJSONString)
+	// Insert each value once, without rescanning serialized JSON or user data.
+	replacements := []string{"{{$}}", string(executorInputJSON)}
+	for key, value := range placeholders {
+		replacements = append(replacements, key, value)
+	}
+	resolve := strings.NewReplacer(replacements...)
 	compiledArgs := make([]string, 0, len(args))
-	for placeholder, replacement := range placeholders {
-		compiledCmd = strings.ReplaceAll(compiledCmd, placeholder, replacement)
-	}
 	for _, arg := range args {
-		compiledArgTemplate := strings.ReplaceAll(arg, executorInputJSONKey, executorInputJSONString)
-		for placeholder, replacement := range placeholders {
-			compiledArgTemplate = strings.ReplaceAll(compiledArgTemplate, placeholder, replacement)
-		}
-		compiledArgs = append(compiledArgs, compiledArgTemplate)
+		compiledArgs = append(compiledArgs, resolve.Replace(arg))
 	}
-	return compiledCmd, compiledArgs, nil
+	return resolve.Replace(cmd), compiledArgs, nil
 }
 
 // Add executor input placeholders to provided map.

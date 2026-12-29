@@ -22,8 +22,9 @@ from typing import List, Optional
 from absl.testing import parameterized
 from google.protobuf import json_format
 
+from kfp import dsl
 from kfp.dsl import constants as dsl_constants
-from kfp.local import placeholder_utils
+from kfp.local import config, placeholder_utils
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 executor_input = pipeline_spec_pb2.ExecutorInput()
@@ -409,6 +410,69 @@ class TestResolveStructPlaceholders(parameterized.TestCase):
 
 
 class TestResolveSelfReferencesInExecutorInput(unittest.TestCase):
+    def test_collection_context_without_channels(self) -> None:
+        parameters = {
+            'values': [
+                dsl.PIPELINE_JOB_ID_PLACEHOLDER,
+                {
+                    'path': dsl.PIPELINE_ROOT_PLACEHOLDER + '/output',
+                    'names': [
+                        dsl.PIPELINE_JOB_NAME_PLACEHOLDER,
+                        dsl.PIPELINE_TASK_NAME_PLACEHOLDER,
+                    ],
+                    'task': dsl.PIPELINE_TASK_ID_PLACEHOLDER,
+                },
+            ],
+        }
+        executor, task_id = placeholder_utils.replace_placeholders(
+            full_command=['{{$}}', dsl.PIPELINE_TASK_ID_PLACEHOLDER],
+            executor_input_dict={
+                'inputs': {'parameterValues': parameters},
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        self.assertEqual(
+            json.loads(executor)['inputs']['parameterValues']['values'],
+            [
+                '123',
+                {
+                    'path': '/tmp/root/output',
+                    'names': ['pipeline', 'task'],
+                    'task': task_id,
+                },
+            ],
+        )
+
+    def test_collection_context_preserves_runtime_data(self) -> None:
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+        channel = 'pipelinechannel--value'
+        reference = "{{$.inputs.parameters['pipelinechannel--value']}}"
+        parameters = {
+            channel: token,
+            'raw': [token, reference],
+            'authored': {'label': token + '/' + reference},
+        }
+        (executor,) = placeholder_utils.replace_placeholders(
+            full_command=['{{$}}'],
+            executor_input_dict={
+                'inputs': {'parameterValues': parameters},
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            runtime_inputs={channel, 'raw'},
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        values = json.loads(executor)['inputs']['parameterValues']
+        self.assertEqual(values['authored'], {'label': '123/' + token})
+        self.assertEqual(values['raw'], [token, reference])
+        self.assertEqual(values[channel], token)
+
     def test_simple(self):
         executor_input_dict = {
             'inputs': {
@@ -456,6 +520,63 @@ class TestWorkspacePlaceholderResolution(unittest.TestCase):
         self._workspace_prefix = os.path.join(
             tempfile.gettempdir(), 'kfp-workspace-'
         )
+
+    def test_declared_channel_prefix_expands_workspace_path(self) -> None:
+        command = placeholder_utils.replace_placeholders(
+            full_command=["{{$.inputs.parameters['pipelinechannel--path']}}"],
+            executor_input_dict={
+                'inputs': {
+                    'parameterValues': {
+                        'pipelinechannel--path': '{{$.workspace_path}}/file',
+                    }
+                },
+                'outputs': {'outputFile': '/tmp/output'},
+            },
+            pipeline_resource_name='pipeline',
+            task_resource_name='task',
+            pipeline_root='/tmp/root',
+            unique_pipeline_id='123',
+        )
+        self.assertEqual(
+            command,
+            [
+                os.path.join(
+                    config.LocalExecutionConfig.instance.workspace_root, 'file'
+                )
+            ],
+        )
+
+    def test_loop_field_preserves_runtime_workspace_path(self) -> None:
+        channel = 'pipelinechannel--records-loop-item-subvar-v'
+        reference = "{{$.inputs.parameters['pipelinechannel--records-loop-item-subvar-v']}}"
+        path = '{{$.workspace_path}}/file'
+        for channel_first in (True, False):
+            with self.subTest(channel_first=channel_first):
+                inputs = {'values': [reference], 'label': 'x-' + reference}
+                if channel_first:
+                    inputs = {channel: path, **inputs}
+                else:
+                    inputs[channel] = path
+                inputs['authored'] = path
+
+                command = placeholder_utils.replace_placeholders(
+                    runtime_inputs={channel},
+                    full_command=['{{$}}'],
+                    executor_input_dict={
+                        'inputs': {'parameterValues': inputs},
+                        'outputs': {'outputFile': '/tmp/output'},
+                    },
+                    pipeline_resource_name='pipeline',
+                    task_resource_name='task',
+                    pipeline_root='/tmp/root',
+                    unique_pipeline_id='123',
+                )
+                values = json.loads(command[0])['inputs']['parameterValues']
+                self.assertEqual(values['values'], [path])
+                self.assertEqual(values['label'], 'x-' + path)
+                self.assertTrue(
+                    values['authored'].startswith(self._workspace_prefix)
+                )
 
     def test_workspace_path_placeholder_resolution(self):
         """Test that workspace path placeholder is correctly resolved."""

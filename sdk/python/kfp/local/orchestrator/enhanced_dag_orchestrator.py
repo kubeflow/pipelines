@@ -21,7 +21,7 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -469,6 +469,9 @@ def _run_parallel_for_task(
         items_spec = param_iter.items
         if items_spec.HasField('input_parameter'):
             param_name = items_spec.input_parameter
+            item_channels = OrchestratorUtils.forwarded_constants(
+                task_spec.inputs, io_store
+            ).get(param_name)
             if param_name.startswith('pipelinechannel--'):
                 actual_param = param_name.replace(
                     'pipelinechannel--', ''
@@ -489,6 +492,7 @@ def _run_parallel_for_task(
             import json
 
             items = json.loads(items_spec.raw)
+            item_channels = {}
         else:
             logging.warning(f'Unknown items type for task {task_name}')
             return False
@@ -523,9 +527,18 @@ def _run_parallel_for_task(
             iteration_key = f'{artifact_item_input}-iteration-{i}'
             io_store.put_parent_input(iteration_key, item)
         else:
+            iteration_key = f'{iteration_task_name}-{param_iter.item_input}'
+            io_store.put_parent_input(iteration_key, item)
+            channels = (
+                item_channels[i]
+                if isinstance(item_channels, list)
+                else item_channels
+            )
+            if channels is not None:
+                io_store.authored_inputs[iteration_key] = channels
             iteration_task_spec = (
                 task_spec_utils.create_parameter_loop_iteration_task_spec(
-                    task_spec, item, task_name
+                    task_spec, iteration_key
                 )
             )
         loop_tasks.append((iteration_task_name, iteration_task_spec))
@@ -585,24 +598,19 @@ def run_enhanced_dag(
     unique_pipeline_id: str,
     fail_stack: List[str],
     parent_io_store: 'io.IOStore' = None,
+    task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
 ) -> Tuple[Outputs, status.Status]:
     """Enhanced DAG runner with support for dsl.Condition and dsl.ParallelFor.
 
     This is an enhanced version of dag_orchestrator.run_dag that
     supports control flow features like conditions and parallel loops.
     """
-    dag_arguments_with_defaults = (
-        OrchestratorUtils.join_user_inputs_and_defaults(
-            dag_arguments=dag_arguments,
-            dag_inputs_spec=dag_component_spec.input_definitions,
-        )
+    io_store = OrchestratorUtils.make_dag_io_store(
+        dag_arguments=dag_arguments,
+        dag_inputs_spec=dag_component_spec.input_definitions,
+        parent=parent_io_store,
+        task_inputs=task_inputs,
     )
-
-    # prepare IOStore for DAG, chained to the enclosing scope (if any) so
-    # nested references can walk up on miss
-    io_store = io.IOStore(parent=parent_io_store)
-    for k, v in dag_arguments_with_defaults.items():
-        io_store.put_parent_input(k, v)
 
     dag_spec = dag_component_spec.dag
 
@@ -868,6 +876,7 @@ def execute_task(
             unique_pipeline_id=unique_pipeline_id,
             fail_stack=fail_stack,
             parent_io_store=io_store,
+            task_inputs=task_spec.inputs,
         )
 
     else:

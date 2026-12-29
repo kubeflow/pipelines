@@ -18,14 +18,42 @@ import functools
 import json
 import random
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import AbstractSet, Any, Dict, Iterator, List, Optional, Union
 
 from google.protobuf import struct_pb2
 
 from kfp import dsl
 from kfp.dsl import constants as dsl_constants
-from kfp.local import config
+from kfp.local import config, io
 from kfp.pipeline_spec import pipeline_spec_pb2
+
+_CHANNEL_PATTERN = (
+    r"\{\{\$\.inputs\.parameters\['(pipelinechannel--[^']+)'\]\}\}"
+)
+_COLLECTION_PATTERN = re.compile(
+    r'\{\{\$\.pipeline_\w+\}\}|' + _CHANNEL_PATTERN
+)
+
+
+def _channel_names(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield from re.findall(_CHANNEL_PATTERN, value)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _channel_names(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _channel_names(key)
+            yield from _channel_names(item)
+
+
+def channel_bindings(value: Any, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Capture only references used by this constant in its defining DAG."""
+    return {
+        name: arguments[name]
+        for name in _channel_names(value)
+        if name in arguments
+    }
 
 
 def make_random_id() -> str:
@@ -40,6 +68,8 @@ def replace_placeholders(
     task_resource_name: str,
     pipeline_root: str,
     unique_pipeline_id: str,
+    runtime_inputs: AbstractSet[str] = frozenset(),
+    forwarded_constants: Optional[io.AuthoredInputs] = None,
 ) -> List[str]:
     """Iterates over each element in the command and replaces placeholders.
 
@@ -56,6 +86,8 @@ def replace_placeholders(
         pipeline_root=pipeline_root,
         pipeline_job_id=unique_pipeline_id,
         pipeline_task_id=unique_task_id,
+        runtime_inputs=runtime_inputs,
+        forwarded_constants=forwarded_constants,
     )
     provided_inputs = get_provided_inputs(executor_input_dict)
     full_command = [
@@ -90,6 +122,22 @@ def replace_placeholders(
     return resolved_command
 
 
+def _pipeline_context_placeholders(
+    pipeline_resource_name: str,
+    task_resource_name: str,
+    pipeline_root: str,
+    pipeline_job_id: str,
+    pipeline_task_id: str,
+) -> Dict[str, str]:
+    return {
+        dsl.PIPELINE_JOB_NAME_PLACEHOLDER: pipeline_resource_name,
+        dsl.PIPELINE_JOB_ID_PLACEHOLDER: pipeline_job_id,
+        dsl.PIPELINE_TASK_NAME_PLACEHOLDER: task_resource_name,
+        dsl.PIPELINE_TASK_ID_PLACEHOLDER: pipeline_task_id,
+        dsl.PIPELINE_ROOT_PLACEHOLDER: pipeline_root,
+    }
+
+
 def resolve_self_references_in_executor_input(
     executor_input_dict: Dict[str, Any],
     pipeline_resource_name: str,
@@ -97,6 +145,8 @@ def resolve_self_references_in_executor_input(
     pipeline_root: str,
     pipeline_job_id: str,
     pipeline_task_id: str,
+    runtime_inputs: AbstractSet[str] = frozenset(),
+    forwarded_constants: Optional[io.AuthoredInputs] = None,
 ) -> Dict[str, Any]:
     """Resolve parameter placeholders that point to other parameter
     placeholders in the same ExecutorInput message.
@@ -113,21 +163,74 @@ def resolve_self_references_in_executor_input(
 
     The placeholder "{{$.inputs.parameters['pipelinechannel--identity-Output']}}-bar" points to parameter 'pipelinechannel--identity-Output' with the value 'foo'. This function replaces "{{$.inputs.parameters['pipelinechannel--identity-Output']}}-bar" with 'foo'.
     """
-    for k, v in (
-        executor_input_dict.get('inputs', {}).get('parameterValues', {}).items()
-    ):
-        if isinstance(v, str):
-            executor_input_dict['inputs']['parameterValues'][k] = (
-                resolve_individual_placeholder(
-                    v,
-                    executor_input_dict=executor_input_dict,
-                    pipeline_resource_name=pipeline_resource_name,
-                    task_resource_name=task_resource_name,
-                    pipeline_root=pipeline_root,
-                    pipeline_job_id=pipeline_job_id,
-                    pipeline_task_id=pipeline_task_id,
+    parameters = executor_input_dict.get('inputs', {}).get(
+        'parameterValues', {}
+    )
+
+    # Inputs bound to parent parameters, task outputs or static lists are
+    # already data. Only authored constants and defaults need expansion.
+    context = _pipeline_context_placeholders(
+        pipeline_resource_name,
+        task_resource_name,
+        pipeline_root,
+        pipeline_job_id,
+        pipeline_task_id,
+    )
+
+    def resolve_collection(value: Any, channels: Dict[str, Any]) -> Any:
+        def replace(match: re.Match) -> str:
+            if match.lastindex is None:
+                return context.get(match[0], match[0])
+            if match[1] not in channels:
+                return match[0]
+            item = channels[match[1]]
+            return item if isinstance(item, str) else json.dumps(item)
+
+        if isinstance(value, list):
+            return [resolve_collection(item, channels) for item in value]
+        if isinstance(value, dict):
+            return {
+                resolve_collection(key, channels): resolve_collection(
+                    item, channels
                 )
+                for key, item in value.items()
+            }
+        if isinstance(value, str):
+            return _COLLECTION_PATTERN.sub(replace, value)
+        return value
+
+    # Use the original channels and the consuming task's context in one
+    # pass so placeholder-like text in an inserted value remains literal.
+    for name, channels in (forwarded_constants or {}).items():
+        if name not in parameters:
+            continue
+        if isinstance(channels, list):
+            for index, bindings in enumerate(channels):
+                if bindings is not None:
+                    parameters[name][index] = resolve_collection(
+                        parameters[name][index], bindings
+                    )
+        else:
+            parameters[name] = resolve_collection(parameters[name], channels)
+
+    local_channels = {
+        name: parameters[name] for name in runtime_inputs if name in parameters
+    }
+    for name, value in parameters.items():
+        if name in runtime_inputs:
+            continue
+        if isinstance(value, str):
+            parameters[name] = resolve_individual_placeholder(
+                value,
+                executor_input_dict=executor_input_dict,
+                pipeline_resource_name=pipeline_resource_name,
+                task_resource_name=task_resource_name,
+                pipeline_root=pipeline_root,
+                pipeline_job_id=pipeline_job_id,
+                pipeline_task_id=pipeline_task_id,
             )
+        elif isinstance(value, (list, dict)):
+            parameters[name] = resolve_collection(value, local_channels)
     return executor_input_dict
 
 
@@ -180,8 +283,15 @@ def _expand_workspace_paths(
         for item in value.list_value.values:
             _expand_workspace_paths(item, include_string=True)
     elif kind == 'struct_value':
-        for field in value.struct_value.fields.values():
-            _expand_workspace_paths(field, include_string=True)
+        fields = value.struct_value.fields
+        for key in list(fields):
+            _expand_workspace_paths(fields[key], include_string=True)
+            expanded = _replace_workspace_path(key)
+            if expanded != key:
+                if expanded in fields:
+                    raise ValueError(f'Duplicate workspace key: {expanded}')
+                fields[expanded].CopyFrom(fields[key])
+                del fields[key]
 
 
 def _replace_workspace_path(text: str) -> str:
@@ -332,14 +442,13 @@ def resolve_io_placeholders(
 
     executor_input should not contain any unresolved placeholders.
     """
-    placeholders = re.findall(r'\{\{\$\.(.*?)\}\}', command)
 
-    # e.g., placeholder = "inputs.parameters[''text'']"
-    for placeholder in placeholders:
-        # Authored workspace paths are already expanded, so this one is text in
-        # a runtime list or dict, which the backend passes on unchanged.
+    def replace(match: re.Match) -> str:
+        placeholder = match[1]
+        if placeholder is None:
+            return json.dumps(executor_input)
         if placeholder == 'workspace_path':
-            continue
+            return match[0]
 
         if 'json_escape' in placeholder:
             raise ValueError('JSON escape placeholders are not supported.')
@@ -359,9 +468,10 @@ def resolve_io_placeholders(
             # even if value is None, should json.dumps to null
             # and still resolve placeholder
             value = json.dumps(value)
-        command = command.replace('{{$.' + placeholder + '}}', value)
+        return value
 
-    return command
+    # Never scan the serialized executor input or inserted runtime data.
+    return re.sub(r'\{\{\$(?:\.(.*?))?\}\}', replace, command)
 
 
 def resolve_struct_placeholders(
@@ -454,12 +564,13 @@ def resolve_individual_placeholder(
         r'{{$.outputMetadataUri}}': executor_input_dict['outputs'][
             'outputFile'
         ],
-        r'{{$}}': json.dumps(executor_input_dict),
-        dsl.PIPELINE_JOB_NAME_PLACEHOLDER: pipeline_resource_name,
-        dsl.PIPELINE_JOB_ID_PLACEHOLDER: pipeline_job_id,
-        dsl.PIPELINE_TASK_NAME_PLACEHOLDER: task_resource_name,
-        dsl.PIPELINE_TASK_ID_PLACEHOLDER: pipeline_task_id,
-        dsl.PIPELINE_ROOT_PLACEHOLDER: pipeline_root,
+        **_pipeline_context_placeholders(
+            pipeline_resource_name,
+            task_resource_name,
+            pipeline_root,
+            pipeline_job_id,
+            pipeline_task_id,
+        ),
     }
     for placeholder, value in PLACEHOLDERS.items():
         element = element.replace(placeholder, value)
