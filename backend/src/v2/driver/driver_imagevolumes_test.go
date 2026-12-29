@@ -103,3 +103,16 @@ func Test_addImageVolumesToPodSpec_ignoresNonOCIArtifactsAndKeepsExistingVolumes
 	assert.Equal(t, []k8score.Volume{{Name: "existing"}}, podSpec.Volumes)
 	assert.Empty(t, podSpec.Containers[0].VolumeMounts)
 }
+
+func Test_addImageVolumesToPodSpec_rejectsCollidingMountPaths(t *testing.T) {
+	const firstURI = "oci://reg.io/a/b:v1"
+	const secondURI = "oci://reg.io/a_b:v1"
+	podSpec := newMainOnlyPodSpec()
+
+	err := addImageVolumesToPodSpec(imageVolumeArtifacts(firstURI, secondURI), podSpec)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), firstURI)
+	assert.Contains(t, err.Error(), secondURI)
+	assert.Contains(t, err.Error(), "/oci/reg.io_a_b:v1")
+}

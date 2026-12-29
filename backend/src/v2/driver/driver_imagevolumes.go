@@ -44,9 +44,10 @@ func addImageVolumesToPodSpec(
 	}
 	slices.Sort(names)
 
-	// One volume serves every input that references the same URI, because Kubernetes requires
-	// mount paths to be unique.
+	// One volume serves every input that references the same URI, and distinct URIs that map
+	// to the same mount path are rejected because Kubernetes requires mount paths to be unique.
 	seenURIs := map[string]bool{}
+	mountPaths := map[string]string{}
 	for _, name := range names {
 		for _, artifact := range artifacts[name].GetArtifacts() {
 			uri := artifact.GetUri()
@@ -60,6 +61,10 @@ func addImageVolumesToPodSpec(
 				return fmt.Errorf("failed to compute the image volume mount path for %q: %w", uri, err)
 			}
 			mountPath := strings.TrimSuffix(localPath, "/models")
+			if other, ok := mountPaths[mountPath]; ok {
+				return fmt.Errorf("image URIs %q and %q map to the same mount path %q", other, uri, mountPath)
+			}
+			mountPaths[mountPath] = uri
 			volumeName := fmt.Sprintf("oci-image-%d", len(seenURIs)-1)
 
 			podSpec.Volumes = append(podSpec.Volumes, k8score.Volume{
