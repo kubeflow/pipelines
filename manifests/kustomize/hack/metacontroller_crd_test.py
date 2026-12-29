@@ -66,7 +66,7 @@ class MetacontrollerCrdTest(unittest.TestCase):
 
     def test_vendored_crds_match_upstream(self) -> None:
         # SHA-256 of manifests/production/metacontroller-crds-v1.yaml from
-        # metacontroller/metacontroller v4.22.7. Verify against the release
+        # metacontroller/metacontroller v4.22.10. Verify against the release
         # file, not the local copy, when updating this digest.
         crd = BASE / 'crd.yaml'
         self.assertEqual(
