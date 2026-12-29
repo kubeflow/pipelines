@@ -81,7 +81,7 @@ class LocalCache:
         image: str,
         full_command: List[str],
         arguments: Dict[str, Any],
-        env_vars: Optional[Mapping[str, Any]] = None,
+        env_vars: Optional[Mapping[Any, Any]] = None,
         custom_cache_key: Optional[str] = None,
         docker_working_dir: Optional[str] = None,
     ) -> str:
@@ -117,8 +117,9 @@ class LocalCache:
             ).encode('utf-8')
         )
         h.update(b'\0')
+        # Docker formats names as text and only decodes byte values.
         environment = {
-            name: _environment_value(value)
+            str(name): _environment_value(value)
             for name, value in (env_vars or {}).items()
         }
         h.update(json.dumps(environment, sort_keys=True).encode('utf-8'))

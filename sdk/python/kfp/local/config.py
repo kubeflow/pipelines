@@ -250,6 +250,7 @@ class LocalExecutionConfig:
         self.pipeline_root = pipeline_root
         self._workspace_root = workspace_root
         self._temporary_workspace: Optional[tempfile.TemporaryDirectory] = None
+        self._standalone_tasks = 0
         self.raise_on_error = raise_on_error
         self.enable_caching = enable_caching
         self.cache_root = cache_root
@@ -257,17 +258,33 @@ class LocalExecutionConfig:
 
     @classmethod
     def current(cls) -> Optional['LocalExecutionConfig']:
-        """Use the active graph's settings even if local.init runs again."""
+        """Use the active run's settings even if local.init runs again."""
         return cls._active_run.get(cls.instance)
+
+    @contextlib.contextmanager
+    def standalone_task(self) -> Iterator['LocalExecutionConfig']:
+        """Keep the session and its workspace alive for a standalone task."""
+        with self._workspace_lock:
+            self._standalone_tasks += 1
+        token = self._active_run.set(self)
+        try:
+            yield self
+        finally:
+            self._active_run.reset(token)
+            with self._workspace_lock:
+                self._standalone_tasks -= 1
 
     @contextlib.contextmanager
     def pipeline_run(self) -> Iterator['LocalExecutionConfig']:
         """Give a graph and its worker tasks one private scratch directory."""
-        # Transfer any scratch directory requested before the run. Subsequent
-        # runs allocate their own, even while this graph is still executing.
         with self._workspace_lock:
             run = copy.copy(self)
-            self._temporary_workspace = None
+            # A graph can take ownership of a preallocated directory only
+            # when no standalone task is still using it.
+            if self._standalone_tasks:
+                run._temporary_workspace = None
+            else:
+                self._temporary_workspace = None
         token = self._active_run.set(run)
         try:
             yield run

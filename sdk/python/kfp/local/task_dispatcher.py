@@ -48,33 +48,36 @@ def run_single_task(
 ) -> Dict[str, Any]:
     """Runs a single component from its compiled PipelineSpec."""
     config.LocalExecutionConfig.validate()
-    pipeline_spec = placeholder_utils.expand_authored_workspace_paths(
-        pipeline_spec
-    )
-    component_name, component_spec = list(pipeline_spec.components.items())[0]
-    executor_spec = get_executor_spec(
-        pipeline_spec,
-        component_spec.executor_label,
-    )
-    executor_spec = utils.struct_to_executor_spec(executor_spec)
-    pipeline_resource_name = (
-        executor_input_utils.get_local_pipeline_resource_name(
-            pipeline_spec.pipeline_info.name
+    with config.LocalExecutionConfig.instance.standalone_task() as session:
+        pipeline_spec = placeholder_utils.expand_authored_workspace_paths(
+            pipeline_spec
         )
-    )
+        component_name, component_spec = list(pipeline_spec.components.items())[
+            0
+        ]
+        executor_spec = get_executor_spec(
+            pipeline_spec,
+            component_spec.executor_label,
+        )
+        executor_spec = utils.struct_to_executor_spec(executor_spec)
+        pipeline_resource_name = (
+            executor_input_utils.get_local_pipeline_resource_name(
+                pipeline_spec.pipeline_info.name
+            )
+        )
 
-    outputs, _ = run_single_task_implementation(
-        pipeline_resource_name=pipeline_resource_name,
-        component_name=component_name,
-        component_spec=component_spec,
-        executor_spec=executor_spec,
-        arguments=arguments,
-        pipeline_root=config.LocalExecutionConfig.instance.pipeline_root,
-        runner=config.LocalExecutionConfig.instance.runner,
-        raise_on_error=config.LocalExecutionConfig.instance.raise_on_error,
-        block_input_artifact=True,
-        unique_pipeline_id=placeholder_utils.make_random_id(),
-    )
+        outputs, _ = run_single_task_implementation(
+            pipeline_resource_name=pipeline_resource_name,
+            component_name=component_name,
+            component_spec=component_spec,
+            executor_spec=executor_spec,
+            arguments=arguments,
+            pipeline_root=session.pipeline_root,
+            runner=session.runner,
+            raise_on_error=session.raise_on_error,
+            block_input_artifact=True,
+            unique_pipeline_id=placeholder_utils.make_random_id(),
+        )
     return outputs
 
 

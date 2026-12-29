@@ -189,6 +189,25 @@ class TestLoadedPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(results, ['a', 'b', 'b'])
         self.assertEqual(run.call_count, 2)
 
+    def test_cache_normalizes_docker_environment_names(self) -> None:
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            return_value=({'Output': 'ok'}, status.Status.SUCCESS),
+        ) as run:
+            # Docker formats byte names with str(), unlike byte values.
+            for name, expected_runs in [
+                (b'MODE', 1),
+                ("b'MODE'", 1),
+                ('MODE', 2),
+            ]:
+                local.init(
+                    local.DockerRunner(environment={name: 'a'}),
+                    enable_caching=True,
+                    cache_root='cache',
+                )
+                self.assertEqual(self.loaded(text='ok').output, 'ok')
+                self.assertEqual(run.call_count, expected_runs)
+
     def test_cache_normalizes_docker_environment(self) -> None:
         with mock.patch(
             'kfp.local.task_dispatcher.run_single_task_implementation',
