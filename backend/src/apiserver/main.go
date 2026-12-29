@@ -544,9 +544,7 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, runLogServer *ser
 		pipelineStore = "database"
 	}
 
-	runtimeMux := runtime.NewServeMux(
-		runtime.WithIncomingHeaderMatcher(grpcCustomMatcher),
-		runtime.WithMarshalerOption(runtime.MIMEWildcard, common.CustomMarshaler()))
+	runtimeMux := newGatewayMux(grpcCustomMatcher, common.CustomMarshaler())
 	register := func(handler RegisterHttpHandlerFromEndpoint, serviceName string) {
 		if err := registerHTTPHandlerFromEndpoint(ctx, handler, serviceName, runtimeMux, tlsCfg); err != nil {
 			glog.Fatalf("%v", err)
