@@ -207,6 +207,22 @@ func TestValidatePipelineURL_HostnameNormalization(t *testing.T) {
 	assert.NoError(t, ValidatePipelineURL("https://Storage.GoogleAPIs.COM/bucket/file.yaml"))
 }
 
+func TestIsDomainAllowed_ConfiguredDomainNormalization(t *testing.T) {
+	viper.Reset()
+	viper.Set("PIPELINE_URL_ALLOWED_DOMAINS", "Artifacts.Example.COM, fqdn.example.org., *.Wild.Example.NET., .")
+	resetURLConfig()
+	initURLConfig()
+
+	// Normalized hostnames match mixed-case, trailing-dot, and wildcard config entries
+	assert.True(t, isDomainAllowed("artifacts.example.com"))
+	assert.True(t, isDomainAllowed("fqdn.example.org"))
+	assert.True(t, isDomainAllowed("sub.wild.example.net"))
+
+	// Empty / dot-only entry must not compile to an empty-host match, and unrelated hosts stay rejected
+	assert.False(t, isDomainAllowed(""))
+	assert.False(t, isDomainAllowed("evil.example.com"))
+}
+
 func TestSafePipelineHTTPClient_RedirectValidation(t *testing.T) {
 	viper.Reset()
 	resetURLConfig()

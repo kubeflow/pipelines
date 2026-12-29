@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -1535,6 +1536,35 @@ func TestWorkflow_CanRetry(t *testing.T) {
 	assert.Contains(t, err.Error(), "Cannot retry workflow with offloaded node status")
 }
 
+// The payloads of failed pods do not survive a retry. Copying them should
+// not make the retry cost proportional to the discarded outputs.
+func BenchmarkRetryDiscardedPodOutputs(b *testing.B) {
+	w := NewWorkflow(&workflowapi.Workflow{
+		ObjectMeta: metav1.ObjectMeta{Name: "wf", Labels: map[string]string{}},
+		Status: workflowapi.WorkflowStatus{
+			Phase: workflowapi.WorkflowFailed,
+			Nodes: workflowapi.Nodes{},
+		},
+	})
+	value := workflowapi.AnyString("value")
+	for i := range 1000 {
+		id := fmt.Sprintf("wf-%d", i)
+		output := &workflowapi.Outputs{Parameters: make([]workflowapi.Parameter, 32)}
+		for j := range output.Parameters {
+			output.Parameters[j].Value = &value
+		}
+		w.Status.Nodes[id] = workflowapi.NodeStatus{ID: id, Name: id, Type: workflowapi.NodeTypePod, Phase: workflowapi.NodeFailed, Outputs: output}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, pods, err := w.GenerateRetryExecution()
+		if err != nil || len(pods) != len(w.Status.Nodes) {
+			b.Fatalf("unexpected result: %d pods, %v", len(pods), err)
+		}
+	}
+}
+
 func TestWorkflow_GenerateRetryExecution_FailedWorkflow(t *testing.T) {
 	workflow := NewWorkflow(&workflowapi.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1658,11 +1688,21 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 			Phase: workflowapi.WorkflowFailed,
 			Nodes: map[string]workflowapi.NodeStatus{
 				"dag-node": {
-					ID:       "dag-node",
-					Name:     "my-wf.dag",
-					Phase:    workflowapi.NodeFailed,
-					Type:     workflowapi.NodeTypeDAG,
-					Children: []string{"child-node"},
+					ID:            "dag-node",
+					Name:          "my-wf.dag",
+					Phase:         workflowapi.NodeFailed,
+					Type:          workflowapi.NodeTypeDAG,
+					Children:      []string{"child-node", "done"},
+					OutboundNodes: []string{"child-node", "done"},
+				},
+				"done": {
+					ID:    "done",
+					Name:  "my-wf.dag.done",
+					Phase: workflowapi.NodeSucceeded,
+					Type:  workflowapi.NodeTypePod,
+					Outputs: &workflowapi.Outputs{Parameters: []workflowapi.Parameter{
+						{Name: "result", Value: workflowapi.AnyStringPtr("kept")},
+					}},
 				},
 				"child-node": {
 					ID:           "child-node",
@@ -1675,7 +1715,9 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 		},
 	})
 
+	original := workflow.DeepCopy()
 	retryExec, podsToDelete, err := workflow.GenerateRetryExecution()
+	assert.Equal(t, original, workflow.Workflow)
 	assert.Nil(t, err)
 	assert.NotNil(t, retryExec)
 
@@ -1685,9 +1727,12 @@ func TestWorkflow_GenerateRetryExecution_WithDAGNode(t *testing.T) {
 	assert.True(t, exists)
 	assert.Equal(t, workflowapi.NodeRunning, dagNode.Phase)
 	assert.Equal(t, "", dagNode.Message)
+	assert.Equal(t, []string{"done"}, dagNode.Children)
+	assert.Equal(t, []string{"done"}, dagNode.OutboundNodes)
+	assert.Equal(t, original.Status.Nodes["done"], retryWorkflow.Status.Nodes["done"])
 
 	// Pod node should be deleted
-	assert.Contains(t, podsToDelete, "my-wf-step1-node")
+	assert.Equal(t, []string{"my-wf-step1-node"}, podsToDelete)
 }
 
 func TestWorkflow_GenerateRetryExecution_RunningNode(t *testing.T) {
@@ -2052,6 +2097,30 @@ func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_NodeNotFound(t *testing.T) {
 		},
 	})
 	assert.Equal(t, "", workflow.FindObjectStoreArtifactKeyOrEmpty("node1", "artifact1"))
+}
+
+func TestArtifactLookupSkipsRepeatedChildren(t *testing.T) {
+	nodes := workflowapi.Nodes{
+		"root":  {Children: []string{"retry", "retry"}},
+		"retry": {Children: []string{"pod", "pod"}},
+		"pod":   {},
+	}
+	w := NewWorkflow(&workflowapi.Workflow{Status: workflowapi.WorkflowStatus{Nodes: nodes}})
+	searched := map[string]int{}
+	require.Empty(t, w.findArtifactKeyRecursive(nodes["root"], "logs", 2, searched))
+	require.Equal(t, map[string]int{"retry": 1, "pod": 0}, searched)
+
+	// Make a repeated visit observable without timing the traversal. A second
+	// path with the same depth must skip the child even when it is a leaf.
+	nodes["pod"] = workflowapi.NodeStatus{Outputs: &workflowapi.Outputs{
+		Artifacts: workflowapi.Artifacts{{
+			Name:             "logs",
+			ArtifactLocation: workflowapi.ArtifactLocation{S3: &workflowapi.S3Artifact{Key: "visited"}},
+		}},
+	}}
+	require.Empty(t, w.findArtifactKeyRecursive(nodes["retry"], "logs", 1, searched))
+	// A shorter path leaves more depth, so it must revisit the child.
+	require.Equal(t, "visited", w.findArtifactKeyRecursive(nodes["retry"], "logs", 2, searched))
 }
 
 func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_RetryParentNode(t *testing.T) {
@@ -2806,6 +2875,67 @@ func TestWorkflow_ServiceAccountsRejectsExternalTemplateReferences(t *testing.T)
 			require.Error(t, err)
 			assert.Nil(t, accounts)
 			assert.Contains(t, err.Error(), "external workflow template references")
+		})
+	}
+}
+
+func TestWorkflow_FindObjectStoreArtifactKeyOrEmpty_SharedChildReachedAtDepthLimitFirst(t *testing.T) {
+	// "shared-node" is first reached through the long path, where the depth limit stops the
+	// search before its child. It must still be searched when reached again as a direct child.
+	workflow := NewWorkflow(&workflowapi.Workflow{
+		Status: workflowapi.WorkflowStatus{
+			Nodes: map[string]workflowapi.NodeStatus{
+				"root-node": {
+					ID:       "root-node",
+					Children: []string{"long-path-1", "shared-node"},
+				},
+				"long-path-1": {
+					ID:       "long-path-1",
+					Children: []string{"long-path-2"},
+				},
+				"long-path-2": {
+					ID:       "long-path-2",
+					Children: []string{"shared-node"},
+				},
+				"shared-node": {
+					ID:       "shared-node",
+					Children: []string{"pod-node"},
+				},
+				"pod-node": {
+					ID:   "pod-node",
+					Type: workflowapi.NodeTypePod,
+					Outputs: &workflowapi.Outputs{
+						Artifacts: workflowapi.Artifacts{
+							{
+								Name: "artifact1",
+								ArtifactLocation: workflowapi.ArtifactLocation{
+									S3: &workflowapi.S3Artifact{
+										Key: "bucket/artifacts/shared-child-key",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+	assert.Equal(t, "bucket/artifacts/shared-child-key",
+		workflow.FindObjectStoreArtifactKeyOrEmpty("root-node", "artifact1"))
+}
+
+func BenchmarkArtifactKeyRepeatedChildren(b *testing.B) {
+	for _, count := range []int{4, 16, 32} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			workflow := NewWorkflow(&workflowapi.Workflow{Status: workflowapi.WorkflowStatus{Nodes: workflowapi.Nodes{
+				"root":    {Children: slices.Repeat([]string{"retry"}, count)},
+				"retry":   {Children: slices.Repeat([]string{"attempt"}, count)},
+				"attempt": {Children: slices.Repeat([]string{"pod"}, count)},
+				"pod":     {},
+			}}})
+			for b.Loop() {
+				workflow.FindObjectStoreArtifactKeyOrEmpty("root", "logs")
+			}
 		})
 	}
 }

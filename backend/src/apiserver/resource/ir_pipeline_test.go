@@ -16,6 +16,8 @@ package resource
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -142,5 +144,49 @@ func TestRetryRun_RejectsLegacyBeforeClaimOrExecution(t *testing.T) {
 		require.Equal(t, model.RuntimeStateFailed, stored.State)
 		require.Zero(t, clients.ExecClientFake.GetWorkflowCount())
 		require.NoError(t, clients.Close())
+	}
+}
+
+func TestCreateRunWithLargeCompiledDAG(t *testing.T) {
+	clients, manager, experiment := initWithExperiment(t)
+	defer clients.Close()
+	ctx := context.Background()
+
+	// A chain of 500 operations produces 1,000 tasks in the root DAG alone.
+	var spec strings.Builder
+	spec.WriteString(`pipelineInfo: {name: large-run}
+schemaVersion: 2.1.0
+components:
+  comp-echo: {executorLabel: echo}
+deploymentSpec:
+  executors:
+    echo: {container: {image: busybox}}
+root:
+  dag:
+    tasks:
+`)
+	for i := range 500 {
+		fmt.Fprintf(&spec, "      echo-%03d:\n        componentRef: {name: comp-echo}\n", i)
+		if i > 0 {
+			fmt.Fprintf(&spec, "        dependentTasks: [echo-%03d]\n", i-1)
+		}
+	}
+	run, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "large run", ExperimentId: experiment.UUID,
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(spec.String())},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, clients.ExecClientFake.GetWorkflowCount())
+	stored, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	live, err := clients.ExecClientFake.Execution(run.Namespace).Get(ctx, run.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	for _, manifest := range []string{string(stored.PipelineRuntimeManifest), live.ToStringForStore()} {
+		wf, err := util.NewWorkflowFromBytesJSON([]byte(manifest))
+		require.NoError(t, err)
+		root := wf.GetTemplateByName("root")
+		require.NotNil(t, root)
+		require.Len(t, root.DAG.Tasks, 1000)
+		require.Equal(t, "echo-498.Succeeded", root.DAG.Tasks[998].Depends)
 	}
 }

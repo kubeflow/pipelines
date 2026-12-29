@@ -439,15 +439,22 @@ class QueueRecoveryTest(unittest.TestCase):
             candidate_ref(prefix + 'replaced', HEAD),
             candidate_ref('heads/gh-readonly-queue/master/pr-70-other', OTHER),
         ]
-        for materialized, available in [
-            (False, False),
-            (True, False),
-            (True, True),
+        for materialized, snapshot, available in [
+            (False, False, False),
+            (False, True, False),
+            (False, True, True),
+            (True, True, False),
+            (True, True, True),
         ]:
+            snapshot_head = {'oid': OTHER} if snapshot else None
             refs = list(other_refs)
             if available:
                 refs.append(candidate_ref(prefix + 'abcdef', OTHER))
-            with self.subTest(materialized=materialized, available=available):
+            with self.subTest(
+                materialized=materialized,
+                snapshot=snapshot,
+                available=available,
+            ):
                 result = dispatch(
                     method='reconcileQueue',
                     eventName='pull_request_target',
@@ -456,7 +463,7 @@ class QueueRecoveryTest(unittest.TestCase):
                     queues=[
                         queue(),  # Initial admission snapshot.
                         queue(),  # Revalidate predecessors before enqueue.
-                        queue([entry(headCommit={'oid': OTHER})]),
+                        queue([entry(headCommit=snapshot_head)]),
                     ],
                     matchingRefs=refs,
                     refs={prefix + 'abcdef': [OTHER]},
@@ -482,7 +489,7 @@ class QueueRecoveryTest(unittest.TestCase):
                     for r in result['requests']
                     if r['route'] == 'matchingRefs'
                 ]
-                self.assertEqual(queries, [prefix] if materialized else [])
+                self.assertEqual(queries, [prefix] if snapshot else [])
                 self.assertEqual(
                     [
                         d['inputs']['queue_head_sha']
@@ -792,9 +799,10 @@ class QueueRecoveryTest(unittest.TestCase):
             for n, sha in zip(numbers, heads)
         ]
         entries.append(entry(12, position=6, headCommit=None))
-        half = {'limit': 10000, 'remaining': 5000}
-        healthy = {'core': half, 'graphql': half}
-        low = {'core': half, 'graphql': dict(half, remaining=4999)}
+        rest = {'limit': 15000, 'remaining': 5100}
+        graphql = {'limit': 10000, 'remaining': 1700}
+        healthy = {'core': rest, 'graphql': graphql}
+        low = dict(healthy, graphql=dict(graphql, remaining=1699))
         for budgets, expected in [
             ([healthy], refs),
             ([healthy, low], refs[:2]),
@@ -892,12 +900,22 @@ class QueueRecoveryTest(unittest.TestCase):
     def test_sweep_dispatches_prepared_candidates_with_budget(self):
         front, later, options = self.two_candidate_sweep()
         healthy = {'limit': 15000, 'remaining': 12000}
-        low = {'limit': 15000, 'remaining': 7499}
+        core = dict(healthy, remaining=5100)
+        gql = {'limit': 10000, 'remaining': 1700}
         for native, rest, graphql, error, expected in [
             (False, healthy, healthy, False, [front, later]),
             (True, healthy, healthy, False, [front]),
-            (False, low, healthy, False, [front]),
-            (False, healthy, low, False, [front]),
+            (
+                False,
+                dict(healthy, remaining=6694),
+                dict(gql, remaining=9749),
+                False,
+                [front, later],
+            ),
+            (False, core, gql, False, [front, later]),
+            (False, dict(core, remaining=5099), healthy, False, [front]),
+            (False, healthy, dict(gql, remaining=1699), False, [front]),
+            (False, dict(core, remaining=15001), healthy, False, [front]),
             (False, healthy, None, False, [front]),
             (False, healthy, healthy, True, [front]),
         ]:

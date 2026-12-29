@@ -17,14 +17,6 @@ import * as k8sHelper from '../k8s-helper.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 
-function decodePodQueryParams(podname: unknown, podnamespace: unknown): [string, string] | null {
-  try {
-    return [decodeURIComponent(podname as string), decodeURIComponent(podnamespace as string)];
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Get pod info handlers.
  */
@@ -36,8 +28,16 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
       res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
+    if (typeof podname !== 'string') {
+      res.status(400).type('text/plain').send('podname argument must be a single string');
+      return;
+    }
     if (!podnamespace) {
       res.status(422).type('text/plain').send('podnamespace argument is required');
+      return;
+    }
+    if (typeof podnamespace !== 'string') {
+      res.status(400).type('text/plain').send('podnamespace argument must be a single string');
       return;
     }
 
@@ -47,7 +47,7 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
         {
           verb: AuthorizeVerbEnum.GET,
           resources: AuthorizeResourcesEnum.VIEWERS,
-          namespace: podnamespace as string,
+          namespace: podnamespace,
         },
         req,
       );
@@ -61,14 +61,7 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
       return;
     }
 
-    const decoded = decodePodQueryParams(podname, podnamespace);
-    if (!decoded) {
-      res.status(400).type('text/plain').send('Invalid URL-encoded podname or podnamespace');
-      return;
-    }
-    const [podName, podNamespace] = decoded;
-
-    const [pod, err] = await k8sHelper.getPod(podName, podNamespace);
+    const [pod, err] = await k8sHelper.getPod(podname, podnamespace);
     if (err) {
       const { message, additionalInfo } = err;
       console.error(message, additionalInfo);
@@ -84,8 +77,16 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
       res.status(422).type('text/plain').send('podname argument is required');
       return;
     }
+    if (typeof podname !== 'string') {
+      res.status(400).type('text/plain').send('podname argument must be a single string');
+      return;
+    }
     if (!podnamespace) {
       res.status(422).type('text/plain').send('podnamespace argument is required');
+      return;
+    }
+    if (typeof podnamespace !== 'string') {
+      res.status(400).type('text/plain').send('podnamespace argument must be a single string');
       return;
     }
 
@@ -95,7 +96,7 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
         {
           verb: AuthorizeVerbEnum.GET,
           resources: AuthorizeResourcesEnum.VIEWERS,
-          namespace: podnamespace as string,
+          namespace: podnamespace,
         },
         req,
       );
@@ -109,14 +110,7 @@ export function getPodInfoHandlers(authorizeFn: AuthorizeFn) {
       return;
     }
 
-    const decoded = decodePodQueryParams(podname, podnamespace);
-    if (!decoded) {
-      res.status(400).type('text/plain').send('Invalid URL-encoded podname or podnamespace');
-      return;
-    }
-    const [podName, podNamespace] = decoded;
-
-    const [eventList, err] = await k8sHelper.listPodEvents(podName, podNamespace);
+    const [eventList, err] = await k8sHelper.listPodEvents(podname, podnamespace);
     if (err) {
       const { message, additionalInfo } = err;
       console.error(message, additionalInfo);
