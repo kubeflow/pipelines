@@ -431,6 +431,17 @@ func (c *Client) CreateRunWithTaskIdentity(
 		Tag{Key: CreateRequestTagKey, Value: requestID},
 	)
 
+	recoverRun := func(createErr error) (string, error) {
+		recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+		if searchErr != nil {
+			if createErr == nil {
+				return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup could not confirm the run's state: %w", experimentID, searchErr)
+			}
+			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, createErr, searchErr)
+		}
+		return recovered, nil
+	}
+
 	var lastErr error
 	for attempt := 0; attempt < MaxIdempotentAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -444,9 +455,9 @@ func (c *Client) CreateRunWithTaskIdentity(
 			// A 2xx create response with an empty run.info.run_id (e.g. {} or null)
 			// is an uncertain outcome: recover via a single identity lookup and
 			// never issue another create.
-			recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
-			if searchErr != nil {
-				return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup could not confirm the run's state: %w", experimentID, searchErr)
+			recovered, recErr := recoverRun(nil)
+			if recErr != nil {
+				return "", recErr
 			}
 			if recovered != "" {
 				return recovered, nil
@@ -456,9 +467,9 @@ func (c *Client) CreateRunWithTaskIdentity(
 		if !isRetryableTransientError(err) {
 			var readErr *responseBodyReadError
 			if errors.As(err, &readErr) && strings.HasSuffix(readErr.path, pathRunsCreate) {
-				recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
-				if searchErr != nil {
-					return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, err, searchErr)
+				recovered, recErr := recoverRun(err)
+				if recErr != nil {
+					return "", recErr
 				}
 				if recovered != "" {
 					return recovered, nil
@@ -467,9 +478,9 @@ func (c *Client) CreateRunWithTaskIdentity(
 			return "", err
 		}
 		lastErr = err
-		recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
-		if searchErr != nil {
-			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, lastErr, searchErr)
+		recovered, recErr := recoverRun(lastErr)
+		if recErr != nil {
+			return "", recErr
 		}
 		if recovered != "" {
 			return recovered, nil
