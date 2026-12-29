@@ -121,7 +121,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if authErr != nil {
-		defer interruptLogWrites(ctx, w)()
+		defer interruptResponseWrites(ctx, w)()
 		s.writeLogAccessError(w, authErr, "failed to authorize the request. Check if you have access to namespace logs")
 		return
 	}
@@ -140,7 +140,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		if expired() {
 			return
 		}
-		defer interruptLogWrites(ctx, w)()
+		defer interruptResponseWrites(ctx, w)()
 		if errors.Is(err, resource.ErrLogCapacity) {
 			reject()
 			return
@@ -176,7 +176,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		if expired() {
 			return
 		}
-		defer interruptLogWrites(ctx, w)()
+		defer interruptResponseWrites(ctx, w)()
 	}
 	if err != nil {
 		if dst.written {
@@ -200,7 +200,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 // A canceled context stops upstream reads, but cannot unblock a write to
 // a stalled client. Wait for any in-flight callback before returning the
 // ResponseWriter to net/http. Normal completion stops the callback first.
-func interruptLogWrites(ctx context.Context, w http.ResponseWriter) func() {
+func interruptResponseWrites(ctx context.Context, w http.ResponseWriter) func() {
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(done)
@@ -230,7 +230,7 @@ func (w *runLogResponseWriter) Write(data []byte) (int, error) {
 		if err := w.ctx.Err(); err != nil {
 			return 0, err
 		}
-		w.stop = interruptLogWrites(w.ctx, w.ResponseWriter)
+		w.stop = interruptResponseWrites(w.ctx, w.ResponseWriter)
 	}
 	n, err := w.ResponseWriter.Write(data)
 	if n > 0 {
