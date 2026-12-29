@@ -257,3 +257,40 @@ func TestRunScopedTokenCannotWriteAnotherRunsTasks(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the read paths through TokenReview authentication, rather than
+// supplying a preauthenticated user identity.
+func TestOwnershipReadsWithProjectedTokenReview(t *testing.T) {
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, false) })
+	clients, manager, run := initWithOneTimeRunV2(t)
+	defer clients.Close()
+	taskID := seedRunningTask(t, manager, run.UUID, "readable")
+	clients.AuthenticatorsFake = auth.GetAuthenticators(runAudienceReview{})
+	runs := &countingRunServerStore{RunStoreInterface: clients.RunStore()}
+	clients.SetRunStore(runs)
+	server := createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	for _, operation := range []string{"full run", "task", "bound cache"} {
+		t.Run(operation, func(t *testing.T) {
+			runs.getRunCalls = 0
+			runs.hydrateTaskHistory = nil
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer run:"+run.UUID, auth.BoundRunIDMetadataKey, run.UUID))
+			switch operation {
+			case "full run":
+				full := apiv2.GetRunRequest_FULL
+				response, err := server.GetRun(ctx, &apiv2.GetRunRequest{RunId: run.UUID, View: &full})
+				require.NoError(t, err)
+				require.NotEmpty(t, response.GetTasks())
+			case "task":
+				response, err := server.GetTask(ctx, &apiv2.GetTaskRequest{RunId: run.UUID, TaskId: taskID})
+				require.NoError(t, err)
+				require.Equal(t, taskID, response.GetTaskId())
+			case "bound cache":
+				_, err := server.FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{Namespace: run.Namespace, CacheFingerprint: "absent"})
+				require.NoError(t, err)
+				require.Empty(t, runs.hydrateTaskHistory)
+			}
+			require.Equal(t, 1, runs.getRunCalls)
+		})
+	}
+}

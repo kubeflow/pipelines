@@ -91,7 +91,8 @@ type ListArtifactsParams struct {
 	// SortBy.
 	//
 	// Sorting order in form of "field_name", "field_name asc" or "field_name desc".
-	// Ascending by default.
+	// Ascending by default. Sorting by JSON-valued fields such as metadata
+	// is not supported.
 	SortBy *string
 
 	HTTPClient *http.Client

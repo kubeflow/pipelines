@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
+
 * With `@dsl.component(use_venv=True)`, user packages now install inside
   the component's virtual environment, including when
   `install_kfp_package=False`. Recompile existing pipelines to update the

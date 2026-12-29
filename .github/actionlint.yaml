@@ -16,6 +16,14 @@ paths:
     ignore:
       # Keep pending recovery nominations until actionlint supports GitHub's queue field.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/merge-queue-admission.yml:
+    ignore:
+      # Keep pending queue writers until actionlint supports GitHub's queue field.
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/merge-queue-recovery.yml:
+    ignore:
+      # Keep pending queue writers until actionlint supports GitHub's queue field.
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
   .github/workflows/upgrade-test.yml:
     ignore:
       # This deliberate checked-in pause is required until #14029 is delivered.

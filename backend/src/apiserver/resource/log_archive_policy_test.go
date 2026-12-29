@@ -449,3 +449,19 @@ func TestLogPoolBudget(t *testing.T) {
 		r.releaseLogLookup()
 	}
 }
+
+func TestArtifactReadIndependentOfLogCapacity(t *testing.T) {
+	clients, manager, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	setMultiUserMode(t, true)
+	ctx := multiUserContext()
+
+	// Hold the only log lookup permit. An artifact read should still reach
+	// its own access review.
+	manager.SetLogPoolBudget(2)
+	require.True(t, manager.acquireLogLookup())
+	defer manager.releaseLogLookup()
+	_, err := manager.AuthorizeRunLog(ctx, run.UUID, func(string) bool { return true })
+	require.ErrorIs(t, err, ErrLogCapacity)
+	require.NoError(t, manager.AuthorizeRunArtifact(ctx, run.UUID))
+}
