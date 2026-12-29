@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	commonmlflow "github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
@@ -526,7 +527,24 @@ func TestOnTaskStartAndRetrieveEnvVars_SuppressAutomaticLogging(t *testing.T) {
 	startResult, err := handler.OnTaskStart(context.Background(), taskInfoStart)
 	require.NoError(t, err)
 	require.Equal(t, &MLflowStartResult{RunID: "nested-run-1"}, startResult)
-	assert.Equal(t, []interface{}{map[string]interface{}{"key": commonmlflow.ParentRunTagKey, "value": "test-parent-run-id"}}, createBody["tags"])
+	rawTags, ok := createBody["tags"].([]interface{})
+	require.True(t, ok, "expected tags array in create request")
+	require.Len(t, rawTags, 3, "expected only parent run, idempotency, and create request tags")
+	gotTags := make(map[string]string, len(rawTags))
+	for _, item := range rawTags {
+		entry, ok := item.(map[string]interface{})
+		require.True(t, ok)
+		k, _ := entry["key"].(string)
+		v, _ := entry["value"].(string)
+		gotTags[k] = v
+	}
+	assert.Equal(t, "test-parent-run-id", gotTags[commonmlflow.ParentRunTagKey])
+	idempotencyUUID, err := uuid.Parse(gotTags[commonmlflow.IdempotencyTagKey])
+	require.NoError(t, err, "idempotency key must be a valid UUID")
+	assert.Equal(t, uuid.Version(4), idempotencyUUID.Version())
+	createReqUUID, err := uuid.Parse(gotTags[commonmlflow.CreateRequestTagKey])
+	require.NoError(t, err, "create request ID must be a valid UUID")
+	assert.Equal(t, uuid.Version(4), createReqUUID.Version())
 
 	envVars, err := handler.RetrieveUserContainerEnvVars()
 	require.NoError(t, err)
