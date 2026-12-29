@@ -20,6 +20,19 @@ func NewV2beta1DeletePropagationPolicy(value V2beta1DeletePropagationPolicy) *V2
 	return &value
 }
 
+var v2beta1DeletePropagationPolicyDefault V2beta1DeletePropagationPolicy
+
+func init() {
+	if err := json.Unmarshal([]byte(`"DELETE_PROPAGATION_POLICY_UNSPECIFIED"`), &v2beta1DeletePropagationPolicyDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2beta1DeletePropagationPolicy) Default() V2beta1DeletePropagationPolicy {
+	return v2beta1DeletePropagationPolicyDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2beta1DeletePropagationPolicy.
 func (m V2beta1DeletePropagationPolicy) Pointer() *V2beta1DeletePropagationPolicy {
 	return &m

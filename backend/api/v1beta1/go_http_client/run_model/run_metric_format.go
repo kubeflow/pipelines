@@ -22,6 +22,19 @@ func NewRunMetricFormat(value RunMetricFormat) *RunMetricFormat {
 	return &value
 }
 
+var runMetricFormatDefault RunMetricFormat
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNSPECIFIED"`), &runMetricFormatDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m RunMetricFormat) Default() RunMetricFormat {
+	return runMetricFormatDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated RunMetricFormat.
 func (m RunMetricFormat) Pointer() *RunMetricFormat {
 	return &m
