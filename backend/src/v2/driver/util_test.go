@@ -324,6 +324,36 @@ func Test_getItems(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "string value with empty string",
+			value:   structpb.NewStringValue(``),
+			wantErr: true,
+		},
+		{
+			name:    "string value with JSON null",
+			value:   structpb.NewStringValue(`null`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with JSON number",
+			value:   structpb.NewStringValue(`42`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with JSON object",
+			value:   structpb.NewStringValue(`{"a":1}`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with JSON boolean",
+			value:   structpb.NewStringValue(`true`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with JSON string",
+			value:   structpb.NewStringValue(`"hello"`),
+			wantErr: true,
+		},
+		{
 			name:    "number value returns error",
 			value:   structpb.NewNumberValue(42),
 			wantErr: true,

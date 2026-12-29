@@ -33,7 +33,8 @@ spec:
             x-kubernetes-map-type: atomic
         required:
         - spec
-        - status
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}

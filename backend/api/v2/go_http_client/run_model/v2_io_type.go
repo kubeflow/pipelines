@@ -63,6 +63,19 @@ func NewV2IOType(value V2IOType) *V2IOType {
 	return &value
 }
 
+var v2IOTypeDefault V2IOType
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNSPECIFIED"`), &v2IOTypeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2IOType) Default() V2IOType {
+	return v2IOTypeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2IOType.
 func (m V2IOType) Pointer() *V2IOType {
 	return &m

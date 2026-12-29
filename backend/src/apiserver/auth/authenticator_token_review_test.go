@@ -17,15 +17,21 @@ package auth
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
 	"sync/atomic"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	authv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -168,7 +174,7 @@ func TestTokenReviewAuthenticator_TransportErrorDoesNotRetry(t *testing.T) {
 	ctx := metadata.NewIncomingContext(context.Background(), md)
 	ctx = WithRequestedRunID(ctx, "run-123")
 
-	fakeClient := &audienceAwareFakeTokenReviewClient{failCreate: true}
+	fakeClient := &audienceAwareFakeTokenReviewClient{createErr: fmt.Errorf("tokenreview unavailable")}
 	authenticator := NewTokenReviewAuthenticator(
 		common.AuthorizationBearerTokenHeader,
 		common.AuthorizationBearerTokenPrefix,
@@ -178,8 +184,34 @@ func TestTokenReviewAuthenticator_TransportErrorDoesNotRetry(t *testing.T) {
 
 	_, err := authenticator.GetUserIdentity(ctx)
 	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
 	assert.Contains(t, err.Error(), "Failed to review the token provided")
+	assert.NotContains(t, err.Error(), "tokenreview unavailable")
 	assert.Equal(t, int64(1), fakeClient.calls.Load())
+}
+
+func TestTokenReviewFailureDiagnostics(t *testing.T) {
+	// Capture glog in a subprocess without changing the package's log settings.
+	if os.Getenv("KFP_TEST_REVIEW_LOG") == "1" {
+		for _, cause := range []error{
+			&apierrors.StatusError{ErrStatus: v1.Status{Code: 403, Message: "private response"}},
+			&url.Error{Op: "POST", URL: "https://private.example.test", Err: context.DeadlineExceeded},
+		} {
+			client := &audienceAwareFakeTokenReviewClient{createErr: cause}
+			authenticator := NewTokenReviewAuthenticator("authorization", "Bearer ", nil, client)
+			_, _, err := authenticator.doTokenReview(t.Context(), "private-token", nil)
+			require.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+			require.NotContains(t, err.Error(), "private")
+		}
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTokenReviewFailureDiagnostics$", "-logtostderr")
+	cmd.Env = append(os.Environ(), "KFP_TEST_REVIEW_LOG=1")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.NotContains(t, string(output), "private")
+	assert.Contains(t, string(output), "TokenReview failed with HTTP status 403")
+	assert.Contains(t, string(output), "TokenReview timed out")
 }
 
 func TestEnforceAuthenticatedRunScope(t *testing.T) {
@@ -220,7 +252,7 @@ func TestEnforceAuthenticatedRunScope(t *testing.T) {
 
 type audienceAwareFakeTokenReviewClient struct {
 	tokenAudiences []string
-	failCreate     bool
+	createErr      error
 	calls          atomic.Int64
 	lastRequested  []string
 }
@@ -228,8 +260,8 @@ type audienceAwareFakeTokenReviewClient struct {
 func (f *audienceAwareFakeTokenReviewClient) Create(_ context.Context, review *authv1.TokenReview, _ v1.CreateOptions) (*authv1.TokenReview, error) {
 	f.calls.Add(1)
 	f.lastRequested = append([]string(nil), review.Spec.Audiences...)
-	if f.failCreate {
-		return nil, fmt.Errorf("tokenreview unavailable")
+	if f.createErr != nil {
+		return nil, f.createErr
 	}
 	requested := review.Spec.Audiences
 	matched := make([]string, 0, len(requested))
@@ -269,6 +301,7 @@ func TestTokenReviewAuthenticatorUnauthenticated(t *testing.T) {
 	_, err := authenticator.GetUserIdentity(ctx)
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "Failed to authenticate token review")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
 }
 
 func TestTokenReviewAuthenticatorError(t *testing.T) {
@@ -284,7 +317,9 @@ func TestTokenReviewAuthenticatorError(t *testing.T) {
 
 	_, err := authenticator.GetUserIdentity(ctx)
 	assert.NotNil(t, err)
-	assert.Contains(t, err.Error(), "Request header error: Failed to review the token provided")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+	assert.Contains(t, err.Error(), "Failed to review the token provided")
+	assert.NotContains(t, err.Error(), "failed to create token review")
 }
 
 func TestTokenReviewAuthenticator_ensureAudience(t *testing.T) {

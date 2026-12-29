@@ -43,8 +43,10 @@ best-effort notification. A cancelled notification on a merged PR is checked
 against the upstream workflow and tested head, and release qualification still
 requires independent CI evidence.
 
-A newly verified PR success wakes admission for that exact head. When enqueue
-returns a built candidate, the controller can start its missing CI immediately.
+A newly verified PR success wakes admission for that exact head. The controller can
+start missing CI immediately if the enqueue response or the subsequent queue
+snapshot provides a candidate SHA. It verifies the current queue and exact
+PR ref before dispatch.
 A queue workflow completion reconciles only the reported queue ref and SHA.
 The per-SHA publisher verifies the aggregate result. Scheduled recovery
 discovers candidates that GitHub built or replaced later, checks current
@@ -91,9 +93,16 @@ sweeps; the diagnostic is not a live guarantee and does not promise a start time
 so requiring it before enqueue would create a dependency cycle. Status publication
 errors are logged without blocking admission or removing a queued PR.
 
-Shared `queue_admission` job cancellations can be expected when GitHub replaces
-pending requests in the concurrency group. They do not describe an individual PR's
-eligibility. Use the per-PR diagnostic and native queue membership instead of a
+Admission and recovery share a single writer with `queue: max` so an unrelated
+admission can wait alongside a pending recovery sweep. GitHub allows up to
+[100 pending jobs per group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+CI Check groups repeated PR completions by source repository, SHA and PR
+number. When a fork has no PR link, the source branch replaces the PR number.
+Events with multiple links leave admission to scheduled recovery. Queue
+cleanup completions share a group per candidate SHA.
+GitHub can replace a pending duplicate in that outer group. A cancellation
+there does not describe a PR's eligibility. Use the per-PR diagnostic and
+native queue membership instead of a
 Tide summary of those jobs. Native-queue branches must remain excluded from Tide's
 merge queries as described below; this diagnostic does not deploy external Tide
 configuration changes.

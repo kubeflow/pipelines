@@ -258,6 +258,10 @@ func (f *FakeClientManager) Authenticators() []auth.Authenticator {
 	return f.AuthenticatorsFake
 }
 
+func (f *FakeClientManager) ArtifactAuthenticators() []auth.Authenticator {
+	return f.AuthenticatorsFake
+}
+
 func (f *FakeClientManager) Close() error {
 	return f.db.Close()
 }

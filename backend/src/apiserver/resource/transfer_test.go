@@ -263,7 +263,8 @@ func TestTransferStoredSpecsAfterUpgrade(t *testing.T) {
 			require.NoError(t, json.Unmarshal(archive, &b))
 			job := &b.Schedules[0]
 			if tc.inline {
-				job.PipelineId, job.PipelineVersionId = "", ""
+				// Deleted versions can leave a display name alongside the saved spec.
+				job.PipelineId, job.PipelineVersionId, job.PipelineName = "", "", "v1"
 				job.PipelineSpecManifest = model.LargeText(tc.manifest)
 			} else {
 				for i := range b.Versions {
@@ -287,6 +288,9 @@ func TestTransferStoredSpecsAfterUpgrade(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, repeat.Imported)
 			require.Equal(t, applied.Imported, repeat.Skipped)
+			if tc.inline {
+				require.NoError(t, r.ReconcileSwfCrs(ctx))
+			}
 			db, err := r.transferDB()
 			require.NoError(t, err)
 			var jobs []model.Job
@@ -321,6 +325,43 @@ func TestSameTransferSpecAfterUpgrade(t *testing.T) {
 	changed := model.LargeText(strings.Replace(v2SpecHelloWorld, "name: hello-world", "name: different", 1))
 	require.False(t, sameTransferSpec(archived, changed))
 	require.False(t, sameTransferSpec(saved, "invalid"))
+}
+
+func TestTransferInlineScheduleReconcilesAfterImport(t *testing.T) {
+	previousMode, previousNamespace := viper.Get("MULTIUSER"), viper.Get("POD_NAMESPACE")
+	viper.Set("MULTIUSER", false)
+	viper.Set("POD_NAMESPACE", "team")
+	t.Cleanup(func() {
+		viper.Set("MULTIUSER", previousMode)
+		viper.Set("POD_NAMESPACE", previousNamespace)
+	})
+	var b history.NamespaceBundle
+	require.NoError(t, json.Unmarshal(transferTestArchive(t), &b))
+	// A deleted catalog version leaves an inline manifest and a display name.
+	job := &b.Schedules[0]
+	job.PipelineId, job.PipelineVersionId, job.PipelineName = "", "", "v1"
+	job.PipelineSpecManifest = model.LargeText(v2SpecHelloWorld)
+	archive, err := json.Marshal(b)
+	require.NoError(t, err)
+	r, cs := transferTestManager(t)
+	ctx := context.Background()
+	_, err = r.ImportTransfer(ctx, "team", archive, transfer.ImportOptions{})
+	require.NoError(t, err)
+
+	// A restart must rebuild the imported schedule without a catalog lookup.
+	cs.ClearActions()
+	require.NoError(t, r.ReconcileSwfCrs(ctx))
+	require.NotEmpty(t, cs.Actions(), "reconciliation must visit the imported schedule")
+	db, err := r.transferDB()
+	require.NoError(t, err)
+	var saved model.Job
+	require.NoError(t, db.Take(&saved).Error)
+	require.Equal(t, "nightly", saved.DisplayName)
+	swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, saved.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.False(t, swf.Spec.Enabled)
+	require.NotNil(t, swf.Spec.Workflow)
+	require.NotNil(t, swf.Spec.Workflow.Spec)
 }
 
 func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
@@ -452,4 +493,55 @@ func TestTransferCatalogBudgetStopsKubernetesPagination(t *testing.T) {
 	pipelines, _, err = r.exportTransferCatalog(ctx, "team", transfer.NewExportBudget(transfer.MaxArchiveBytes))
 	require.NoError(t, err)
 	require.Equal(t, "c", pipelines[0].DefaultVersionId, "an unpinned pipeline uses its newest owned version")
+}
+
+func TestTransferScheduleUsesOnlyArchivedSpec(t *testing.T) {
+	old := viper.Get("MULTIUSER")
+	viper.Set("MULTIUSER", false)
+	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	archive := transferTestArchive(t)
+	for _, tc := range []struct{ name, stored string }{
+		{"v1", "v1"},
+		{"pipelines/source-pipeline/versions/source-version", ""},
+		{"versions/source-version", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b history.NamespaceBundle
+			require.NoError(t, json.Unmarshal(archive, &b))
+			b.Schedules[0].PipelineName = tc.name
+			data, err := json.Marshal(b)
+			require.NoError(t, err)
+			r, cs := transferTestManager(t)
+			ctx := context.Background()
+			_, err = r.ImportTransfer(ctx, "team", data, transfer.ImportOptions{})
+			require.NoError(t, err)
+			db, err := r.transferDB()
+			require.NoError(t, err)
+			var job model.Job
+			require.NoError(t, db.Take(&job).Error)
+			require.Equal(t, tc.stored, job.PipelineName)
+			require.NotEmpty(t, job.PipelineVersionId)
+			require.NotEqual(t, "source-version", job.PipelineVersionId)
+			swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, job.K8SName, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, "v1", swf.Spec.PipelineVersionName)
+			require.Equal(t, job.PipelineVersionId, swf.Spec.PipelineVersionId)
+		})
+	}
+}
+
+func TestTransferCatalogStopsWhenCanceled(t *testing.T) {
+	r, _ := transferTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := r.exportTransferCatalogScope(ctx, "team", "team", transfer.NewExportBudget(transfer.MaxArchiveBytes))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestTransferEnforcesRunLimitWhileReading(t *testing.T) {
+	// The first row beyond the limit must not even be decoded.
+	data := []byte(`{"Entries":[` + strings.Repeat("{},", history.MaxTransferRuns) + `{"unknown":1}]}`)
+	r, _ := transferTestManager(t)
+	_, err := r.ImportTransfer(context.Background(), "team", data, transfer.ImportOptions{DryRun: true})
+	require.ErrorContains(t, err, "completed runs")
 }

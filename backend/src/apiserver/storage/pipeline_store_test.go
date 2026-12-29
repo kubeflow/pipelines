@@ -16,9 +16,11 @@ package storage
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	sq "github.com/Masterminds/squirrel"
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
@@ -2219,6 +2221,93 @@ func TestGetAnyPipelineVersionID_IgnoresDeletedVersions(t *testing.T) {
 	assert.Empty(t, pipelineVersionID)
 }
 
+func TestPipelineVersionParentGuardProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			var version string
+			require.NoError(t, dbs[0].QueryRow("SELECT VERSION()").Scan(&version))
+			t.Logf("Pipeline parent lock test on %s", version)
+			engine := driver
+			if strings.Contains(version, "MariaDB") {
+				engine = "mariadb"
+			}
+
+			writer := NewPipelineStore(dbs[1], util.NewRealTime(), util.NewUUIDGenerator(), d)
+			deleter := NewPipelineStore(dbs[2], util.NewRealTime(), util.NewUUIDGenerator(), d)
+			sessionQuery := "SELECT CONNECTION_ID()"
+			if driver == "pgx" {
+				sessionQuery = "SELECT pg_backend_pid()"
+			}
+			var writerID, deleterID int64
+			require.NoError(t, dbs[1].QueryRow(sessionQuery).Scan(&writerID))
+			require.NoError(t, dbs[2].QueryRow(sessionQuery).Scan(&deleterID))
+
+			raceDelete := func(t *testing.T, cascade bool) {
+				parent, err := writer.CreatePipeline(createPipeline(t.Name(), "", ""))
+				require.NoError(t, err)
+				remove := deleter.DeletePipelineIfEmpty
+				var existing *model.PipelineVersion
+				if cascade {
+					remove = deleter.DeletePipelineAndVersions
+					existing, err = writer.CreatePipelineVersionReady(createPipelineVersion(parent.UUID, "existing", "", "", "", ""))
+					require.NoError(t, err)
+				}
+
+				tx, err := dbs[0].Begin()
+				require.NoError(t, err)
+				defer tx.Rollback()
+				lockRow := func(table, id string) {
+					t.Helper()
+					q := d.QuoteIdentifier
+					query, args, err := d.QueryBuilder().Select(q("UUID")).From(q(table)).Where(sq.Eq{q("UUID"): id}).ToSql()
+					require.NoError(t, err)
+					var locked string
+					require.NoError(t, tx.QueryRow(d.SelectForUpdate(query)+" NOWAIT", args...).Scan(&locked), table)
+					require.Equal(t, id, locked)
+				}
+
+				// Hold the parent until both sessions are waiting on a database lock.
+				lockRow("pipelines", parent.UUID)
+				writeResult, deleteResult := make(chan error, 1), make(chan error, 1)
+				go func() {
+					_, err := writer.CreatePipelineVersionReady(createPipelineVersion(parent.UUID, "new", "", "", "", ""))
+					writeResult <- err
+				}()
+				go func() { deleteResult <- remove(parent.UUID) }()
+				recurringWaitForLock(t, dbs[3], engine, writerID)
+				recurringWaitForLock(t, dbs[3], engine, deleterID)
+				if cascade {
+					// A child-first DELETE would already hold this row while waiting
+					// for the parent. NOWAIT catches that inversion before release.
+					lockRow("pipeline_versions", existing.UUID)
+				}
+				require.NoError(t, tx.Commit())
+
+				writeErr, deleteErr := <-writeResult, <-deleteResult
+				if writeErr == nil && !cascade {
+					require.True(t, util.IsUserErrorCodeMatch(deleteErr, codes.InvalidArgument), "delete returned %v", deleteErr)
+					saved, err := writer.GetDefaultPipelineVersion(parent.UUID)
+					require.NoError(t, err)
+					require.Equal(t, "new", saved.Name)
+					return
+				}
+				require.NoError(t, deleteErr)
+				if writeErr != nil {
+					require.True(t, util.IsUserErrorCodeMatch(writeErr, codes.InvalidArgument), "write returned %v", writeErr)
+				}
+				_, err = writer.GetPipeline(parent.UUID)
+				require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "lookup returned %v", err)
+				id, err := writer.GetAnyPipelineVersionID(parent.UUID)
+				require.NoError(t, err)
+				require.Empty(t, id)
+			}
+			t.Run("non-cascade", func(t *testing.T) { raceDelete(t, false) })
+			t.Run("cascade", func(t *testing.T) { raceDelete(t, true) })
+		})
+	}
+}
+
 func TestDeletePipelineAndVersions(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()
@@ -2314,6 +2403,21 @@ func TestDeletePipelineAndVersions(t *testing.T) {
 	assert.Equal(t, otherVersionTags, survivedVersionTags, "Other version's tags must survive")
 }
 
+func TestDeletePipelineAndVersions_UnfinishedPipeline(t *testing.T) {
+	db, d := NewFakeDBOrFatal()
+	defer db.Close()
+	store := NewPipelineStore(db, util.NewRealTime(), util.NewUUIDGenerator(), d)
+	parent, version, err := store.CreatePipelineAndPipelineVersion(
+		createPipeline("incomplete", "", ""), createPipelineVersion("", "initial", "", "", "", ""))
+	require.NoError(t, err)
+	require.Equal(t, model.PipelineCreating, parent.Status)
+	require.NoError(t, store.DeletePipelineAndVersions(parent.UUID))
+	_, err = store.GetPipelineWithStatus(parent.UUID, model.PipelineCreating)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+	_, err = store.GetPipelineVersionWithStatus(version.UUID, model.PipelineVersionCreating)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+}
+
 func TestDeletePipelineAndVersions_NoPipeline(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()
@@ -2350,15 +2454,13 @@ func TestDeletePipelineAndVersions_RollbackOnPipelineDeleteFailure(t *testing.T)
 	err = pipelineStore.UpdatePipelineVersionFields(DefaultFakePipelineIdTwo, "", versionTags)
 	require.Nil(t, err)
 
-	// Rename pipelines table so the pipeline DELETE fails mid-transaction.
-	_, err = db.Exec(`ALTER TABLE "pipelines" RENAME TO "pipelines_hidden"`)
-	require.Nil(t, err)
+	// Fail only the final DELETE, after the parent lock and version deletion.
+	_, err = db.Exec(`CREATE TRIGGER fail_pipeline_delete BEFORE DELETE ON pipelines
+		BEGIN SELECT RAISE(ABORT, 'simulated pipeline delete failure'); END`)
+	require.NoError(t, err)
 
 	err = pipelineStore.DeletePipelineAndVersions(pipeline.UUID)
-	assert.NotNil(t, err, "Expected an error when the pipeline DELETE fails")
-
-	_, err = db.Exec(`ALTER TABLE "pipelines_hidden" RENAME TO "pipelines"`)
-	require.Nil(t, err)
+	require.ErrorContains(t, err, "simulated pipeline delete failure")
 
 	survivedPipeline, err := pipelineStore.GetPipelineWithStatus(pipeline.UUID, model.PipelineReady)
 	require.Nil(t, err, "Pipeline row should survive because the transaction was rolled back")
