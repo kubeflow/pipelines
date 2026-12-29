@@ -22,7 +22,7 @@ from unittest import mock
 
 from kfp import dsl, local
 from kfp.dsl import Dataset, Input, Model, Output, pipeline_task
-from kfp.local import status, testing_utilities
+from kfp.local import placeholder_utils, status, testing_utilities
 
 ROOT_FOR_TESTING = './testing_root'
 
@@ -82,6 +82,92 @@ class TestLoadedPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             self.loaded(text='ok')
         self.assertTrue(replacement.is_dir())
         self.assertFalse(original.exists())
+
+    def test_overlapping_runs_keep_their_own_workspace(self) -> None:
+        local.init(local.SubprocessRunner())
+        workspaces = []
+
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            path = Path(placeholder_utils._get_workspace_path())
+            workspaces.append(path)
+            value = kwargs['arguments']['value']
+            if value == 'outer':
+                sentinel = path / 'keep'
+                sentinel.write_text('outer')
+                self.loaded(text='inner')
+                self.assertTrue(sentinel.is_file())
+            return {'Output': value}, status.Status.SUCCESS
+
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ):
+            self.loaded(text='outer')
+        self.assertLen(set(workspaces), 2)
+        self.assertFalse(any(path.exists() for path in workspaces))
+
+    def test_parallel_tasks_survive_reinitialization(self) -> None:
+        local.init(local.SubprocessRunner(), workspace_root='original')
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline(name='echo')
+        def pipeline() -> List[str]:
+            with dsl.ParallelFor(['a', 'b'], parallelism=1) as item:
+                task = echo(value=item)
+            return dsl.Collected(task.output)
+
+        loaded = testing_utilities.compile_and_load_component(pipeline)
+
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            local.init(
+                local.SubprocessRunner(),
+                workspace_root='replacement',
+                enable_caching=True,
+                cache_root='replacement-cache',
+            )
+            return {
+                'Output': placeholder_utils._get_workspace_path()
+            }, status.Status.SUCCESS
+
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ):
+            result = loaded().output
+        self.assertFalse(Path('replacement-cache').exists())
+        self.assertEqual(result, ['original', 'original'])
+        self.assertEqual(placeholder_utils._get_workspace_path(), 'replacement')
+
+    def test_cache_respects_docker_working_directory(self) -> None:
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            runner = kwargs['runner']
+            directory = 'host'
+            if isinstance(runner, local.DockerRunner):
+                directory = runner.container_run_args.get(
+                    'working_dir', 'image'
+                )
+            return {'Output': directory}, status.Status.SUCCESS
+
+        runners = [
+            local.SubprocessRunner(),
+            local.DockerRunner(),
+            local.DockerRunner(working_dir='/a'),
+            local.DockerRunner(working_dir='/b'),
+            local.DockerRunner(working_dir='/b'),
+        ]
+        results = []
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ) as run:
+            for runner in runners:
+                local.init(runner, enable_caching=True, cache_root='cache')
+                results.append(self.loaded(text='ok').output)
+        self.assertEqual(results, ['host', 'image', '/a', '/b', '/b'])
+        self.assertEqual(run.call_count, 4)
 
     def test_cache_respects_docker_environment(self) -> None:
         def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:

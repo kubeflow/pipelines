@@ -33,7 +33,7 @@ Outputs = Dict[str, Any]
 
 
 def _get_workspace_root() -> str:
-    cfg = config.LocalExecutionConfig.instance
+    cfg = config.LocalExecutionConfig.current()
     if cfg is None or not cfg.workspace_root:
         raise RuntimeError(
             'Workspace not configured. Initialize with workspace_root parameter:\n'
@@ -159,7 +159,7 @@ def run_importer(
                     workspace_root, '.artifacts'
                 )
                 os.makedirs(workspace_artifacts_root, exist_ok=True)
-                cfg = config.LocalExecutionConfig.instance
+                cfg = config.LocalExecutionConfig.current()
                 host_path = _copy_local_artifact_to_workspace(
                     source_path, workspace_artifacts_root, component_name
                 )

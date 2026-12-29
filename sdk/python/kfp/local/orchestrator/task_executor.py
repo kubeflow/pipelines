@@ -120,6 +120,11 @@ def execute_single_task(
             full_command=full_command,
             arguments=task_arguments,
             env_vars=env_vars,
+            docker_working_dir=(
+                str(runner.container_run_args.get('working_dir') or '')
+                if isinstance(runner, config.DockerRunner)
+                else None
+            ),
             custom_cache_key=(task_spec.caching_options.cache_key or None),
         )
         cached_outputs = local_cache.get(cache_key)

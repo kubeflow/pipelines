@@ -156,8 +156,11 @@
   pipeline could silently run only the matching task or reject valid inputs.
 
 * Local pipeline runs preserve caller-provided workspace directories and
-  clean up only temporary workspaces created by the SDK. The default local
-  cache key now accounts for Docker runner environment overrides.
+  clean up only their own temporary workspaces. Running tasks keep their
+  workspace and cache settings across subsequent `local.init` calls.
+  Automatic cache keys now include the runner, Docker environment overrides
+  and working directory. Previously cached tasks run once to refresh their
+  entries. Explicit cache keys keep their existing behavior.
 
 * Local execution passes whole numbers inside `List` and `Dict` parameters
   and outputs as ints, as the remote backend does, instead of floats.

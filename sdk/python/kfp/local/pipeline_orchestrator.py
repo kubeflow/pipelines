@@ -38,9 +38,7 @@ def run_local_pipeline(
     config.LocalExecutionConfig.validate()
     session = config.LocalExecutionConfig.instance
     return _run_local_pipeline_implementation(
-        pipeline_spec=placeholder_utils.expand_authored_workspace_paths(
-            pipeline_spec
-        ),
+        pipeline_spec=pipeline_spec,
         arguments=arguments,
         session=session,
     )
@@ -63,24 +61,31 @@ def _run_local_pipeline_implementation(
     """
     from kfp.local import executor_input_utils
 
-    pipeline_name = pipeline_spec.pipeline_info.name
-    pipeline_resource_name = (
-        executor_input_utils.get_local_pipeline_resource_name(pipeline_name)
-    )
-    pipeline_name_with_color = logging_utils.format_pipeline_name(pipeline_name)
+    with session.pipeline_run() as run:
+        pipeline_spec = placeholder_utils.expand_authored_workspace_paths(
+            pipeline_spec
+        )
+        pipeline_name = pipeline_spec.pipeline_info.name
+        pipeline_resource_name = (
+            executor_input_utils.get_local_pipeline_resource_name(pipeline_name)
+        )
+        pipeline_name_with_color = logging_utils.format_pipeline_name(
+            pipeline_name
+        )
 
-    with logging_utils.local_logger_context():
-        logging.info(f'Running pipeline: {pipeline_name_with_color}')
-        logging_utils.print_horizontal_line()
+        with logging_utils.local_logger_context():
+            logging.info(f'Running pipeline: {pipeline_name_with_color}')
+            logging_utils.print_horizontal_line()
 
-    executors = {
-        name: utils.struct_to_executor_spec(executor)
-        for name, executor in pipeline_spec.deployment_spec['executors'].items()
-    }
-    # convert to dict for consistency with executors
-    components = dict(pipeline_spec.components.items())
-    fail_stack: List[str] = []
-    try:
+        executors = {
+            name: utils.struct_to_executor_spec(executor)
+            for name, executor in pipeline_spec.deployment_spec[
+                'executors'
+            ].items()
+        }
+        # convert to dict for consistency with executors
+        components = dict(pipeline_spec.components.items())
+        fail_stack: List[str] = []
         dag_component_spec = pipeline_spec.root
         dag_spec = dag_component_spec.dag
         has_control_flow = any(
@@ -126,8 +131,8 @@ def _run_local_pipeline_implementation(
                 executors=executors,
                 components=components,
                 dag_arguments=arguments,
-                pipeline_root=session.pipeline_root,
-                runner=session.runner,
+                pipeline_root=run.pipeline_root,
+                runner=run.runner,
                 unique_pipeline_id=placeholder_utils.make_random_id(),
                 fail_stack=fail_stack,
             )
@@ -140,8 +145,8 @@ def _run_local_pipeline_implementation(
                 executors=executors,
                 components=components,
                 dag_arguments=arguments,
-                pipeline_root=session.pipeline_root,
-                runner=session.runner,
+                pipeline_root=run.pipeline_root,
+                runner=run.runner,
                 unique_pipeline_id=placeholder_utils.make_random_id(),
                 fail_stack=fail_stack,
             )
@@ -158,13 +163,11 @@ def _run_local_pipeline_implementation(
             log_and_maybe_raise_for_failure(
                 pipeline_name=pipeline_name,
                 fail_stack=fail_stack,
-                raise_on_error=session.raise_on_error,
+                raise_on_error=run.raise_on_error,
             )
             return {}
         else:
             raise ValueError(f'Got unknown task status {dag_status.name}')
-    finally:
-        session.cleanup_temporary_workspace()
 
 
 def log_and_maybe_raise_for_failure(

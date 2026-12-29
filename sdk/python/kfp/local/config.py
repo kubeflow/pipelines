@@ -14,11 +14,14 @@
 """Objects for configuring local execution."""
 
 import abc
+import contextlib
+import contextvars
+import copy
 import dataclasses
 import os
 import tempfile
 import threading
-from typing import Optional, Union
+from typing import Iterator, Optional, Union
 
 from kfp import local
 
@@ -219,18 +222,9 @@ class LocalExecutionConfig:
     instance = None
     _workspace_lock = threading.Lock()
 
-    def __new__(
-        cls,
-        runner: SubprocessRunner,
-        pipeline_root: str,
-        workspace_root: Optional[str],
-        raise_on_error: bool,
-        enable_caching: bool = False,
-        cache_root: Optional[str] = None,
-    ) -> 'LocalExecutionConfig':
-        # singleton pattern
-        cls.instance = super(LocalExecutionConfig, cls).__new__(cls)
-        return cls.instance
+    _active_run: contextvars.ContextVar['LocalExecutionConfig'] = (
+        contextvars.ContextVar('kfp_local_run')
+    )
 
     def __init__(
         self,
@@ -259,6 +253,27 @@ class LocalExecutionConfig:
         self.raise_on_error = raise_on_error
         self.enable_caching = enable_caching
         self.cache_root = cache_root
+        type(self).instance = self
+
+    @classmethod
+    def current(cls) -> Optional['LocalExecutionConfig']:
+        """Use the active graph's settings even if local.init runs again."""
+        return cls._active_run.get(cls.instance)
+
+    @contextlib.contextmanager
+    def pipeline_run(self) -> Iterator['LocalExecutionConfig']:
+        """Give a graph and its worker tasks one private scratch directory."""
+        # Transfer any scratch directory requested before the run. Subsequent
+        # runs allocate their own, even while this graph is still executing.
+        with self._workspace_lock:
+            run = copy.copy(self)
+            self._temporary_workspace = None
+        token = self._active_run.set(run)
+        try:
+            yield run
+        finally:
+            self._active_run.reset(token)
+            run.cleanup_temporary_workspace()
 
     @property
     def workspace_root(self) -> str:

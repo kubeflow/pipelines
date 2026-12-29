@@ -202,19 +202,15 @@ def _replace_workspace_path(text: str) -> str:
 def _get_workspace_path() -> str:
     """Returns the workspace path that a task sees with the current runner."""
     # Ensure local config and workspace are available
-    if not (
-        config.LocalExecutionConfig.instance
-        and config.LocalExecutionConfig.instance.workspace_root
-    ):
+    session = config.LocalExecutionConfig.current()
+    if not (session and session.workspace_root):
         _raise_workspace_not_configured()
 
     # For DockerRunner, use the standardized in-container mount path.
     # For SubprocessRunner (or others), use the host workspace path.
-    if isinstance(
-        config.LocalExecutionConfig.instance.runner, config.DockerRunner
-    ):
+    if isinstance(session.runner, config.DockerRunner):
         return dsl_constants.WORKSPACE_MOUNT_PATH
-    return config.LocalExecutionConfig.instance.workspace_root
+    return session.workspace_root
 
 
 def recursively_resolve_json_dict_placeholders(

@@ -62,11 +62,9 @@ class DockerTaskHandler(task_handler_interface.ITaskHandler):
             }
         }
         # Add workspace volume mount if workspace is configured
-        if (
-            config.LocalExecutionConfig.instance
-            and config.LocalExecutionConfig.instance.workspace_root
-        ):
-            workspace_root = config.LocalExecutionConfig.instance.workspace_root
+        session = config.LocalExecutionConfig.current()
+        if session and session.workspace_root:
+            workspace_root = session.workspace_root
             if not os.path.isabs(workspace_root):
                 workspace_root = os.path.abspath(workspace_root)
             # Mount workspace to the standard KFP workspace path
