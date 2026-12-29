@@ -1511,8 +1511,8 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	}
 
 	if err := util.DecompressExecution(ctx, execSpec); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
 		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}

@@ -92,7 +92,7 @@ func TestWorkflowDecompressMatchesArgo(t *testing.T) {
 	}
 	w := compressedRetryWorkflow("ignored")
 	w.Status.Nodes = workflowapi.Nodes{"inline": {ID: "inline"}}
-	before := w.Workflow.DeepCopy()
+	before := w.DeepCopy()
 	require.NoError(t, w.Decompress())
 	require.Equal(t, before, w.Workflow)
 }
