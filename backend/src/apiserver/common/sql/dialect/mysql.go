@@ -117,5 +117,6 @@ func (mysqlDialect) SelectForUpdate(query string) string {
 }
 
 func (mysqlDialect) SelectForShare(query string) string {
-	return query + " FOR SHARE"
+	// MySQL and MariaDB both support this shared locking read. MariaDB 10.11 rejects FOR SHARE.
+	return query + " LOCK IN SHARE MODE"
 }
