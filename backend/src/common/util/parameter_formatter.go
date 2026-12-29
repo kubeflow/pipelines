@@ -16,7 +16,6 @@ package util
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -86,22 +85,49 @@ func (p *ParameterFormatter) FormatWorkflowParameters(
 	return result
 }
 
-// Format substitutes special strings in the provided string.
+// Format substitutes special strings in the provided string. A special string
+// is [[...]] or {{$....}}: it ends at the first closing brackets after its
+// opening brackets and does not span lines.
+//
+// Parameter values come from API requests and can be large, so the string is
+// scanned once and the result is built along the way. Substituting the special
+// strings one at a time in the whole string, or searching the rest of the line
+// for the closing brackets of each opening that has none, is quadratic.
 func (p *ParameterFormatter) Format(s string) string {
-	re := regexp.MustCompile(`\[\[(.*?)\]\]|\{\{\$\.(.*?)\}\}`)
-	matches := re.FindAllString(s, -1)
-	if matches == nil {
+	if !strings.Contains(s, "[[") && !strings.Contains(s, "{{$.") {
 		return s
 	}
+	var result strings.Builder
+	result.Grow(len(s))
 
-	result := s
+	for line := range strings.SplitAfterSeq(s, "\n") {
+		// An opening is closed only if it precedes the last closing of the line.
+		lastSquare := strings.LastIndex(line, "]]")
+		lastCurly := strings.LastIndex(line, "}}")
 
-	for _, match := range matches {
-		substitute := p.createSubstitutes(match)
-		result = strings.Replace(result, match, substitute, 1)
+		copied := 0
+		for i := 0; i < len(line); {
+			var body int
+			var closing string
+			switch {
+			case strings.HasPrefix(line[i:], "[[") && i+len("[[") <= lastSquare:
+				body, closing = i+len("[["), "]]"
+			case strings.HasPrefix(line[i:], "{{$.") && i+len("{{$.") <= lastCurly:
+				body, closing = i+len("{{$."), "}}"
+			default:
+				i++
+				continue
+			}
+			end := body + strings.Index(line[body:], closing) + len(closing)
+
+			result.WriteString(line[copied:i])
+			result.WriteString(p.createSubstitutes(line[i:end]))
+			copied, i = end, end
+		}
+		result.WriteString(line[copied:])
 	}
 
-	return result
+	return result.String()
 }
 
 func (p *ParameterFormatter) createSubstitutes(match string) string {

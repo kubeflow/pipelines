@@ -86,6 +86,7 @@ func (f *fakeRunStore) GetRunWithoutTasks(context.Context, string) (*model.Run, 
 func (f *fakeRunStore) GetRunLogScope(context.Context, string) (string, string, error) {
 	return "", "", nil
 }
+func (f *fakeRunStore) LoadRunTasks(*model.Run, bool) error         { return nil }
 func (f *fakeRunStore) GetRun(_ string, _ bool) (*model.Run, error) { return nil, nil }
 func (f *fakeRunStore) ListRuns(_ *model.FilterContext, _ *list.Options, _ bool) ([]*model.Run, int, string, error) {
 	return nil, 0, "", nil
