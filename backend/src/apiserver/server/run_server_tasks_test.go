@@ -1648,3 +1648,64 @@ func TestGetRunDenialDoesNotHydrateTasks(t *testing.T) {
 	require.Equal(t, 1, runs.getRunCalls)
 	require.Empty(t, runs.hydrateTaskHistory)
 }
+
+func TestUpdateTasksBulkSharesUnchangedArtifacts(t *testing.T) {
+	clients, manager, runID := seedOneRun(t)
+	defer clients.Close()
+	srv := createRunServer(manager)
+	artifact, err := clients.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: proto.String("s3://bucket/model"),
+		Metadata: model.JSONData{"note": strings.Repeat("x", 16<<10)},
+	})
+	require.NoError(t, err)
+	updates := make(map[string]*apiv2.PipelineTask)
+	for _, name := range []string{"left", "right"} {
+		id := createRunningTaskForBulkTest(t, srv, runID, name)
+		_, err := clients.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+			ArtifactID: artifact.UUID, TaskID: id, RunUUID: runID, ArtifactKey: name, Type: model.IOType(apiv2.IOType_COMPONENT_INPUT),
+		})
+		require.NoError(t, err)
+		updates[id] = &apiv2.PipelineTask{Name: name, State: apiv2.PipelineTask_SUCCEEDED}
+	}
+	response, err := srv.UpdateTasksBulk(context.Background(), &apiv2.UpdateTasksBulkRequest{RunId: runID, Tasks: updates})
+	require.NoError(t, err)
+	require.Len(t, response.Tasks, len(updates))
+	var first *apiv2.Artifact
+	for id, update := range updates {
+		links := response.Tasks[id].GetInputs().GetArtifacts()
+		require.Len(t, links, 1)
+		require.Equal(t, update.Name, links[0].ArtifactKey)
+		require.Len(t, links[0].Artifacts, 1)
+		value := links[0].Artifacts[0]
+		require.Equal(t, artifact.UUID, value.ArtifactId)
+		require.Equal(t, artifact.Metadata["note"], value.Metadata["note"].GetStringValue())
+		if first == nil {
+			first = value
+		}
+		require.Same(t, first, value, "retain one copy of unchanged metadata across task updates")
+	}
+	wire, err := proto.Marshal(response)
+	require.NoError(t, err)
+	var decoded apiv2.UpdateTasksBulkResponse
+	require.NoError(t, proto.Unmarshal(wire, &decoded))
+	require.True(t, proto.Equal(response, &decoded))
+}
+
+func TestBulkArtifactSnapshots(t *testing.T) {
+	artifactsByID := make(map[string]*apiv2.Artifact)
+	convert := func(id, note string) *apiv2.Artifact {
+		t.Helper()
+		cache := newTaskArtifactCache(artifactsByID)
+		artifact, err := cache.linkedArtifact(&model.Artifact{UUID: id, Metadata: model.JSONData{"note": note}})
+		require.NoError(t, err)
+		return artifact
+	}
+	first := convert("shared", "initial")
+	require.Same(t, first, convert("shared", "initial"))
+	changed := convert("shared", "updated")
+	require.NotSame(t, first, changed)
+	require.Equal(t, "initial", first.Metadata["note"].GetStringValue())
+	require.Equal(t, "updated", changed.Metadata["note"].GetStringValue())
+	require.Same(t, changed, convert("shared", "updated"))
+	require.NotSame(t, changed, convert("other", "updated"))
+}

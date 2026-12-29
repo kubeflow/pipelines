@@ -647,6 +647,7 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 		Tasks: make(map[string]*apiv2.PipelineTask),
 	}
 
+	artifactsByID := make(map[string]*apiv2.Artifact)
 	for _, taskID := range taskIDs {
 		task := request.GetTasks()[taskID]
 		modelTask, err := toModelTask(task)
@@ -670,7 +671,8 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 		}
 		taskChildren = filterTaskChildrenByRun(taskChildren, updatedTask.RunUUID)
 
-		apiTask, err := toAPITask(updatedTask, taskChildren)
+		cache := newTaskArtifactCache(artifactsByID)
+		apiTask, err := cache.toAPITask(updatedTask, taskChildren)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to convert task to API for task %s", taskID)
 		}
@@ -759,7 +761,7 @@ func (s *RunServer) ListTasks(ctx context.Context, request *apiv2.ListTasksReque
 		return nil, util.Wrap(err, "Failed to get task children")
 	}
 
-	cache := make(taskArtifactCache)
+	cache := newTaskArtifactCache(nil)
 	apiTasks := make([]*apiv2.PipelineTask, len(tasks))
 	for i, task := range tasks {
 		taskChildren := childTasksByParent[task.UUID]

@@ -22,8 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -33,6 +31,8 @@ import (
 	swapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -758,7 +758,7 @@ func toAPIRun(r *model.Run) *apiv2.Run {
 // reference is also present. Runtime clients authenticate with run-scoped
 // tokens and cannot call GetPipelineVersion.
 func toAPIRunWithPipelineSourcePreference(r *model.Run, preferEmbeddedPipelineSpec bool) *apiv2.Run {
-	return make(taskArtifactCache).toAPIRun(r, preferEmbeddedPipelineSpec)
+	return newTaskArtifactCache(nil).toAPIRun(r, preferEmbeddedPipelineSpec)
 }
 
 func (cache taskArtifactCache) toAPIRun(r *model.Run, preferEmbeddedPipelineSpec bool) *apiv2.Run {
@@ -931,7 +931,7 @@ func (cache taskArtifactCache) generateAPITasks(tasks []*model.Task) ([]*apiv2.P
 // Converts an array of internal pipeline version representations to an array of API pipeline versions.
 // Supports v2 API.
 func toAPIRuns(runs []*model.Run) []*apiv2.Run {
-	cache := make(taskArtifactCache)
+	cache := newTaskArtifactCache(nil)
 	apiRuns := make([]*apiv2.Run, 0, len(runs))
 	for _, run := range runs {
 		apiRuns = append(apiRuns, cache.toAPIRun(run, false))
@@ -1899,19 +1899,34 @@ func toModelTask(apiTask *apiv2.PipelineTask) (*model.Task, error) {
 	return task, nil
 }
 
-// Share read-only values within one response. Key by the hydrated pointer
-// so different snapshots of the same artifact ID remain independent.
-type taskArtifactCache map[*model.Artifact]*apiv2.Artifact
+// A read snapshot shares model pointers. Bulk updates read each task in
+// a separate snapshot, so only the converted values can be reused across tasks.
+type taskArtifactCache struct {
+	byPointer map[*model.Artifact]*apiv2.Artifact
+	byID      map[string]*apiv2.Artifact
+}
+
+func newTaskArtifactCache(byID map[string]*apiv2.Artifact) taskArtifactCache {
+	return taskArtifactCache{byPointer: make(map[*model.Artifact]*apiv2.Artifact), byID: byID}
+}
 
 func (cache taskArtifactCache) linkedArtifact(artifact *model.Artifact) (*apiv2.Artifact, error) {
-	if converted := cache[artifact]; converted != nil {
+	if converted := cache.byPointer[artifact]; converted != nil {
 		return converted, nil
 	}
 	converted, err := toAPIArtifact(artifact)
 	if err != nil {
 		return nil, err
 	}
-	cache[artifact] = converted
+	if cache.byID != nil && artifact.UUID != "" {
+		// The same ID can have different metadata between two updates.
+		if previous := cache.byID[artifact.UUID]; previous != nil && proto.Equal(previous, converted) {
+			converted = previous
+		} else {
+			cache.byID[artifact.UUID] = converted
+		}
+	}
+	cache.byPointer[artifact] = converted
 	return converted, nil
 }
 
@@ -1922,7 +1937,7 @@ func (cache taskArtifactCache) linkedArtifact(artifact *model.Artifact) (*apiv2.
 // InputArtifactsHydrated/OutputArtifactsHydrated, so callers that need
 // Inputs.Artifacts or Outputs.Artifacts populated must hydrate artifact links first.
 func toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.PipelineTask, error) {
-	return make(taskArtifactCache).toAPITask(modelTask, childTasks)
+	return newTaskArtifactCache(nil).toAPITask(modelTask, childTasks)
 }
 
 func (cache taskArtifactCache) toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.PipelineTask, error) {
