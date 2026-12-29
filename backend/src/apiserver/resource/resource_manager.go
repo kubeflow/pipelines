@@ -1510,7 +1510,10 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
+	if err := util.DecompressExecution(ctx, execSpec); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
