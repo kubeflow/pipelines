@@ -374,7 +374,7 @@ class ClassificationMetrics(Artifact):
 
         if col_category not in self._categories:
             raise ValueError(
-                f'Invalid category: {row_category} passed. Expected one of: {self._categories}'
+                f'Invalid category: {col_category} passed. Expected one of: {self._categories}'
             )
 
         self._matrix[self._categories.index(row_category)]['row'][
