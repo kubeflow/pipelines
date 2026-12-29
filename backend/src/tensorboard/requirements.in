@@ -2,7 +2,7 @@
 # fsspec/gcsfs for GCS; installing TensorFlow would replace those readers.
 tensorboard==2.21.0
 boto3==1.45.8
-gcsfs==2026.10.1
+gcsfs==2026.12.0
 
 # Retain runtime dependencies in the hashed image lock across compiler upgrades.
 setuptools>=84.2.1
