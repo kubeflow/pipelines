@@ -76,6 +76,7 @@ func TestTransferDownloadPreservesArchiveAndIdentity(t *testing.T) {
 	w := httptest.NewRecorder()
 	NewTransferServer(service).Export(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.True(t, w.Flushed, "flush buffered archive bytes before returning")
 	require.Equal(t, archive, w.Body.Bytes())
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
@@ -349,6 +350,46 @@ func TestTransferInterruptedExport(t *testing.T) {
 				status := preview()
 				<-done
 				require.Equal(t, http.StatusOK, status, "interrupted export should release the slot")
+			})
+		})
+	}
+}
+
+type stalledTransferFlusher struct {
+	*stalledResponseWriter
+}
+
+func (w *stalledTransferFlusher) FlushError() error {
+	select {
+	case <-w.expired:
+		return context.DeadlineExceeded
+	case <-time.After(10 * time.Minute):
+		return io.ErrClosedPipe
+	}
+}
+
+func TestTransferExportFinalFlush(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cancelAfter time.Duration
+		wantElapsed time.Duration
+	}{
+		{"canceled", time.Second, time.Second},
+		{"stalled", 0, 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelAfter > 0 {
+					defer time.AfterFunc(tc.cancelAfter, cancel).Stop()
+				}
+				w := &stalledTransferFlusher{&stalledResponseWriter{httptest.NewRecorder(), make(chan struct{})}}
+				start := time.Now()
+				err := writeTransferArchive(ctx, w, []byte("{}"))
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, tc.wantElapsed, time.Since(start))
+				require.Equal(t, "{}", w.Body.String())
 			})
 		})
 	}

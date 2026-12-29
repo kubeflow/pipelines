@@ -177,7 +177,8 @@ func writeTransferArchive(ctx context.Context, w http.ResponseWriter, data []byt
 		data = data[n:]
 		timer.Reset(writeTimeout)
 	}
-	return nil
+	// Flush buffered bytes while cancellation and the write timeout can still interrupt the socket write.
+	return http.NewResponseController(w).Flush()
 }
 
 // Import validates by default. Publication requires the explicit dry_run=false
