@@ -781,7 +781,11 @@ func getItems(value *structpb.Value) (items []*structpb.Value, err error) {
 		if err = listValue.UnmarshalJSON([]byte(v.StringValue)); err != nil {
 			return nil, err
 		}
-		return listValue.GetListValue().GetValues(), nil
+		lv, ok := listValue.GetKind().(*structpb.Value_ListValue)
+		if !ok {
+			return nil, fmt.Errorf("value of type %T cannot be iterated", listValue.GetKind())
+		}
+		return lv.ListValue.GetValues(), nil
 	default:
 		return nil, fmt.Errorf("value of type %T cannot be iterated", v)
 	}

@@ -109,6 +109,7 @@
           },
           {
             "name": "sort_by",
+            "description": "Sort by a scalar field. Sorting by the JSON-valued producer field\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"
@@ -232,7 +233,7 @@
           },
           {
             "name": "sort_by",
-            "description": "Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\".\nAscending by default.",
+            "description": "Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\".\nAscending by default. Sorting by JSON-valued fields such as metadata\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"

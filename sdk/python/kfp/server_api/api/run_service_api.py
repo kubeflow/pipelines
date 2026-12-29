@@ -588,7 +588,7 @@ class RunServiceApi(object):
         :type page_token: str
         :param filter:
         :type filter: str
-        :param order_by:
+        :param order_by: Sort by a scalar task field. Sorting by JSON-valued fields (inputs, outputs, pods, state_history, status_metadata and type_attributes) is not supported.
         :type order_by: str
         :param async_req: Whether to execute the request asynchronously.
         :type async_req: bool, optional
@@ -626,7 +626,7 @@ class RunServiceApi(object):
         :type page_token: str
         :param filter:
         :type filter: str
-        :param order_by:
+        :param order_by: Sort by a scalar task field. Sorting by JSON-valued fields (inputs, outputs, pods, state_history, status_metadata and type_attributes) is not supported.
         :type order_by: str
         :param async_req: Whether to execute the request asynchronously.
         :type async_req: bool, optional

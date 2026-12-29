@@ -282,6 +282,99 @@ period. When a run is failed this way, the workflow is annotated with
 `pipelines.kubeflow.org/termination-reason: ImagePullFailure` and
 `pipelines.kubeflow.org/failed-image: <image>`.
 
+## Unschedulable pod handling (opt-in)
+
+A pod whose resource requests no node can satisfy (for example more CPU, memory
+or accelerators than any node has) stays `Pending` forever, and so does the run
+behind it. The persistence agent can instead detect pods that the scheduler
+reports as unschedulable and fail the run after a grace period. This is off by
+default and independent of image pull failure handling.
+
+It is controlled by two settings on the persistence agent deployment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UNSCHEDULABLE_HANDLING_ENABLED` | `false` | Turns the check on. |
+| `UNSCHEDULABLE_GRACE_PERIOD_SEC` | `3600` | How long a pod may stay unschedulable, counted from when the agent first sees it, before the run is failed. Use a value long enough to cover node provisioning if the cluster has an autoscaler. |
+
+When a run is failed this way, the workflow is annotated with
+`pipelines.kubeflow.org/termination-reason: Unschedulable`.
+
+Like image pull failure handling, this needs permissions that the base
+persistence agent Role / ClusterRole does not carry: `get`, `list` and `watch`
+on pods, and `patch` on Argo Workflows. Each one fails differently when it is
+missing, which tells you what to check:
+
+| Missing permission | Effect | What you see in the persistence agent log |
+|---|---|---|
+| `list` on pods | The pod cache never syncs, so the agent exits after the initialization timeout (two minutes by default) and reports no workflows. | `Timed out ... waiting for the pod informer to sync` |
+| `watch` on pods | The agent starts, but the pod cache stops updating, so grace periods are judged against stale pod state. | Repeated watch errors from the pod informer. |
+| `get` on pods | Before terminating, the agent confirms the failure by reading the pod directly. That read fails, so no workflow is terminated. Reporting continues. | Warning `error checking for stuck pods: failed to confirm ... forbidden` |
+| `patch` on Argo Workflows | The agent decides to terminate a workflow but cannot. Reporting continues. | Warning `error checking for stuck pods: failed to patch workflow ... forbidden` |
+
+The wording of the watch errors comes from client-go and varies by version.
+Do not set `UNSCHEDULABLE_HANDLING_ENABLED=true` before granting all four.
+
+The `image-pull-failure-handling` components grant exactly these permissions,
+but they also turn image pull handling on. To enable unschedulable handling
+alone, grant the permissions yourself and set only the unschedulable variable.
+Add this to your kustomization (standalone installations):
+
+```yaml
+resources:
+- unschedulable-role.yaml
+
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ml-pipeline-persistenceagent
+    spec:
+      template:
+        spec:
+          containers:
+          - name: ml-pipeline-persistenceagent
+            env:
+            - name: UNSCHEDULABLE_HANDLING_ENABLED
+              value: "true"
+```
+
+with `unschedulable-role.yaml` next to it:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ml-pipeline-persistenceagent-unschedulable-role
+rules:
+- apiGroups: ["argoproj.io"]
+  resources: ["workflows"]
+  verbs: ["patch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-pipeline-persistenceagent-unschedulable-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ml-pipeline-persistenceagent-unschedulable-role
+subjects:
+- kind: ServiceAccount
+  name: ml-pipeline-persistenceagent
+```
+
+Multi-user installations, whose persistence agent watches every namespace,
+need a `ClusterRole` and `ClusterRoleBinding` with the same rules instead of
+the `Role` and `RoleBinding`. The role and binding names above differ from the
+image pull components' names, so both can be installed together. If you
+already include an `image-pull-failure-handling` component, the permissions are
+already granted and you only need to set the two variables.
+
 ## Artifact download responses
 
 Artifact download routes return S3 and MinIO objects without extracting archive

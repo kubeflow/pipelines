@@ -1104,3 +1104,89 @@ func TestResolveParameters_DefaultReplacesWorkspacePath(t *testing.T) {
 		})
 	}
 }
+
+func Test_getItems(t *testing.T) {
+	tests := []struct {
+		name           string
+		value          *structpb.Value
+		wantCount      int
+		wantErr        bool
+		wantErrContain string
+	}{
+		{
+			name: "list value returns items directly",
+			value: structpb.NewListValue(&structpb.ListValue{
+				Values: []*structpb.Value{
+					structpb.NewStringValue("a"),
+					structpb.NewStringValue("b"),
+				},
+			}),
+			wantCount: 2,
+		},
+		{
+			name:      "string value with valid JSON array",
+			value:     structpb.NewStringValue(`["x","y"]`),
+			wantCount: 2,
+		},
+		{
+			name:      "string value with empty JSON array",
+			value:     structpb.NewStringValue(`[]`),
+			wantCount: 0,
+		},
+		{
+			name:    "string value with invalid JSON",
+			value:   structpb.NewStringValue(`not-json`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with empty string",
+			value:   structpb.NewStringValue(``),
+			wantErr: true,
+		},
+		{
+			name:           "string value with JSON null",
+			value:          structpb.NewStringValue(`null`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON number",
+			value:          structpb.NewStringValue(`42`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON object",
+			value:          structpb.NewStringValue(`{"a":1}`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON boolean",
+			value:          structpb.NewStringValue(`true`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON string",
+			value:          structpb.NewStringValue(`"hello"`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items, err := getItems(test.value)
+			if test.wantErr {
+				require.Error(t, err)
+				if test.wantErrContain != "" {
+					assert.ErrorContains(t, err, test.wantErrContain)
+				}
+			} else {
+				require.NoError(t, err)
+				assert.Len(t, items, test.wantCount)
+			}
+		})
+	}
+}
