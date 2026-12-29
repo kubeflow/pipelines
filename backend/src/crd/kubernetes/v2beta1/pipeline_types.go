@@ -73,14 +73,9 @@ func FromPipelineModel(pipeline model.Pipeline) Pipeline {
 func (p *Pipeline) ToModel() *model.Pipeline {
 	pipelineStatus := model.PipelineCreating
 
-	displayName := p.Spec.DisplayName
-	if displayName == "" {
-		displayName = p.Name
-	}
-
 	return &model.Pipeline{
 		Name:           p.Name,
-		DisplayName:    displayName,
+		DisplayName:    p.effectiveDisplayName(),
 		Description:    model.LargeText(p.Spec.Description),
 		Namespace:      p.Namespace,
 		UUID:           string(p.UID),
@@ -88,6 +83,13 @@ func (p *Pipeline) ToModel() *model.Pipeline {
 		Status:         pipelineStatus,
 		Tags:           p.Spec.Tags,
 	}
+}
+
+func (p *Pipeline) effectiveDisplayName() string {
+	if p.Spec.DisplayName != "" {
+		return p.Spec.DisplayName
+	}
+	return p.Name
 }
 
 func (p *Pipeline) GetField(name string) interface{} {
@@ -99,7 +101,7 @@ func (p *Pipeline) GetField(name string) interface{} {
 	case "pipelines.Name":
 		return p.Name
 	case "pipelines.DisplayName":
-		return p.Spec.DisplayName
+		return p.effectiveDisplayName()
 	case "pipelines.CreatedAtInSec":
 		return p.CreationTimestamp.Unix()
 	case "pipelines.Description":
