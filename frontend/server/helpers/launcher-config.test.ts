@@ -1586,4 +1586,189 @@ s3:
       getLauncherProviderInfo({ source: 's3', bucket: 'bucket', key: 'artifact' }, 'kubeflow'),
     ).rejects.toThrow('credentials are missing secretRef');
   });
+
+  it('preserves allowUnmanagedProviderQueries: false when parsed from YAML', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      {
+        data: {
+          defaultPipelineRoot: 's3://root-bucket/pipelines',
+          providers: `
+s3:
+  allowUnmanagedProviderQueries: false
+`,
+        },
+      },
+      undefined,
+    ]);
+
+    await expect(
+      getLauncherProviderInfo(
+        {
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'model',
+          artifactUriQuery: 'endpoint=https%3A%2F%2Fs3.us-west-2.amazonaws.com',
+        },
+        'kubeflow',
+      ),
+    ).rejects.toThrow('allowUnmanagedProviderQueries is disabled');
+  });
+
+  it('rejects non-boolean allowUnmanagedProviderQueries in providers YAML', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      {
+        data: {
+          providers: `
+s3:
+  allowUnmanagedProviderQueries: "false"
+`,
+        },
+      },
+      undefined,
+    ]);
+
+    await expect(
+      getLauncherProviderInfo(
+        {
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'model',
+          artifactUriQuery: 'endpoint=https%3A%2F%2Fs3.us-west-2.amazonaws.com',
+        },
+        'kubeflow',
+      ),
+    ).rejects.toThrow('providers.s3.allowUnmanagedProviderQueries must be a boolean');
+  });
+
+  it('preserves accepted query endpoint and region when provider config is policy-only', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      {
+        data: {
+          defaultPipelineRoot: 's3://root-bucket/pipelines',
+          providers: `
+s3:
+  allowUnmanagedProviderQueries: true
+`,
+        },
+      },
+      undefined,
+    ]);
+
+    const result = await getLauncherProviderInfo(
+      {
+        source: 's3',
+        bucket: 'external-bucket',
+        key: 'model',
+        artifactUriQuery: 'endpoint=https%3A%2F%2Fceph.example%3A9443&region=ceph',
+      },
+      'kubeflow',
+    );
+
+    expect(JSON.parse(result || '')).toEqual({
+      Provider: 's3',
+      Params: {
+        endpoint: 'https://ceph.example:9443',
+        fromEnv: 'true',
+        nativeQuery: 'true',
+        region: 'ceph',
+      },
+    });
+  });
+
+  it('exempts queries inherited from defaultPipelineRoot from unmanaged SSRF/gate checks', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      {
+        data: {
+          defaultPipelineRoot:
+            's3://root-bucket/pipelines?endpoint=https%3A%2F%2F10.0.0.5%3A9000&region=minio&disable_https=true',
+          providers: `
+s3:
+  allowUnmanagedProviderQueries: false
+`,
+        },
+      },
+      undefined,
+    ]);
+
+    const result = await getLauncherProviderInfo(
+      {
+        source: 's3',
+        bucket: 'root-bucket',
+        key: 'pipelines/run-1/model',
+      },
+      'kubeflow',
+    );
+
+    expect(JSON.parse(result || '')).toEqual({
+      Provider: 's3',
+      Params: {
+        disable_https: 'true',
+        endpoint: 'https://10.0.0.5:9000',
+        fromEnv: 'true',
+        nativeQuery: 'true',
+        region: 'minio',
+      },
+    });
+  });
+
+  it('rejects private IP and disable_https on explicit artifact query outside defaultPipelineRoot', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      { data: { defaultPipelineRoot: 's3://root-bucket/pipelines' } },
+      undefined,
+    ]);
+
+    await expect(
+      getLauncherProviderInfo(
+        {
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'model',
+          artifactUriQuery: 'endpoint=https%3A%2F%2F10.0.0.5%3A9000',
+        },
+        'kubeflow',
+      ),
+    ).rejects.toThrow('loopback/link-local/private');
+
+    await expect(
+      getLauncherProviderInfo(
+        {
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'model',
+          artifactUriQuery: 'endpoint=https%3A%2F%2Fs3.us-west-2.amazonaws.com&disable_https=true',
+        },
+        'kubeflow',
+      ),
+    ).rejects.toThrow('disable_https');
+  });
+
+  it('treats an overrides-only S3 config as authoritative even with an artifact query', async () => {
+    mockedGetConfigMap.mockResolvedValue([
+      {
+        data: {
+          defaultPipelineRoot: 's3://root-bucket/pipelines',
+          providers: `
+s3:
+  Overrides:
+    - bucketName: another-bucket
+      credentials:
+        fromEnv: true
+`,
+        },
+      },
+      undefined,
+    ]);
+
+    await expect(
+      getLauncherProviderInfo(
+        {
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'model',
+          artifactUriQuery: 'endpoint=https%3A%2F%2Fs3.us-west-2.amazonaws.com',
+        },
+        'kubeflow',
+      ),
+    ).rejects.toThrow('provider is missing default credentials');
+  });
 });

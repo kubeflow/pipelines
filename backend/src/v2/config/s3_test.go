@@ -108,12 +108,17 @@ func TestS3ProvideSessionInfoMaxRetries(t *testing.T) {
 				},
 			}
 
-			sessionInfo, err := providerConfig.ProvideSessionInfo(path)
+			sessionInfo, err := providerConfig.ProvideSessionInfo(path, false)
 			require.NoError(t, err)
 			assert.Equal(t, tc.expectedMaxRetries, sessionInfo.Params["maxRetries"])
 		})
 	}
 }
+
+// The override-bypass regression cases (override/default winning over a
+// hostile query, the allowUnmanagedProviderQueries gate, and the SSRF/
+// disableSSL guardrails) live in provider_policy_conformance_test.go,
+// shared with the frontend's mirror implementation. See kubeflow/pipelines#14046.
 
 func TestS3ProvideSessionInfoOverrideKeepsRemainingParams(t *testing.T) {
 	providerConfig := S3ProviderConfig{
@@ -135,7 +140,7 @@ func TestS3ProvideSessionInfoOverrideKeepsRemainingParams(t *testing.T) {
 		},
 	}
 
-	sessionInfo, err := providerConfig.ProvideSessionInfo("s3://team-bucket/team-a/model")
+	sessionInfo, err := providerConfig.ProvideSessionInfo("s3://team-bucket/team-a/model", false)
 	require.NoError(t, err)
 	assert.Equal(t, objectstore.SessionInfo{
 		Provider: "s3",
@@ -148,4 +153,20 @@ func TestS3ProvideSessionInfoOverrideKeepsRemainingParams(t *testing.T) {
 			"fromEnv":        "true",
 		},
 	}, sessionInfo)
+}
+
+func TestS3ProvideSessionInfoTrustedQueryBypassesUnmanagedGuardrails(t *testing.T) {
+	disabled := false
+	providerConfig := S3ProviderConfig{
+		AllowUnmanagedProviderQueries: &disabled,
+	}
+
+	sessionInfo, err := providerConfig.ProvideSessionInfo(
+		"s3://root-bucket/artifacts?endpoint=https%3A%2F%2F10.0.0.5%3A9000&disable_https=true",
+		true,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "true", sessionInfo.Params["fromEnv"])
+	assert.Equal(t, "https://10.0.0.5:9000", sessionInfo.Params["endpoint"])
+	assert.Equal(t, "true", sessionInfo.Params["disableSSL"])
 }

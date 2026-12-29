@@ -293,8 +293,12 @@ func (r *driverRunner) prepareLogStorage(ctx context.Context, args driverapi.Dri
 		var launcherConfig *config.Config
 		launcherConfig, err = load(ctx, namespace)
 		if err == nil {
+			// Only launcher-configured defaultPipelineRoot queries are trusted;
+			// submitter-supplied RuntimeConfig.PipelineRoot must go through the
+			// unmanaged-query policy while still honoring S3 Default/Overrides.
+			isTrustedQuery := run == nil || run.RuntimeConfig == nil || run.RuntimeConfig.PipelineRoot == ""
 			var session objectstore.SessionInfo
-			session, err = launcherConfig.GetStoreSessionInfo(pipelineRoot)
+			session, err = launcherConfig.GetStoreSessionInfo(pipelineRoot, isTrustedQuery)
 			if err == nil {
 				var sessionJSON []byte
 				sessionJSON, err = json.Marshal(session)
