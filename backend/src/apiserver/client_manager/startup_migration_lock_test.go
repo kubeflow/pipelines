@@ -162,6 +162,16 @@ func startupMigrationLockIsFree(t *testing.T, database migrationLockDatabase) bo
 	return true
 }
 
+// migrateLockedSession runs the startup migrations of replica on lockedSession,
+// which holds its lock.
+func migrateLockedSession(replica *gorm.DB, database migrationLockDatabase, lockedSession *gorm.DB) error {
+	pool, poolError := replica.DB()
+	if poolError != nil {
+		return poolError
+	}
+	return runStartupMigrations(context.Background(), lockedSession, pool, database.dialect.Name(), database.dialect, false)
+}
+
 // runStartupMigrationsConcurrently starts replicas API servers at once and
 // returns each one's error.
 func runStartupMigrationsConcurrently(t *testing.T, database migrationLockDatabase, replicas int) []error {
@@ -179,7 +189,7 @@ func runStartupMigrationsConcurrently(t *testing.T, database migrationLockDataba
 			defer running.Done()
 			<-start
 			replicaErrors[index] = withStartupMigrationLock(pool, database.dialect, time.Minute, func(lockedSession *gorm.DB) error {
-				return runStartupMigrations(lockedSession, database.dialect)
+				return migrateLockedSession(pool, database, lockedSession)
 			})
 		}()
 	}
@@ -227,8 +237,9 @@ func schemaSnapshot(t *testing.T, database migrationLockDatabase) []string {
 // migrateOnce migrates database with a single API server, for comparison.
 func migrateOnce(t *testing.T, database migrationLockDatabase) {
 	t.Helper()
-	require.NoError(t, withStartupMigrationLock(database.open(t), database.dialect, 0, func(lockedSession *gorm.DB) error {
-		return runStartupMigrations(lockedSession, database.dialect)
+	replica := database.open(t)
+	require.NoError(t, withStartupMigrationLock(replica, database.dialect, 0, func(lockedSession *gorm.DB) error {
+		return migrateLockedSession(replica, database, lockedSession)
 	}))
 }
 
@@ -258,8 +269,8 @@ func TestStartupMigrationLock_ConcurrentFreshInstall(t *testing.T) {
 
 func TestStartupMigrationLock_ConcurrentUpgrade(t *testing.T) {
 	forEachMigrationLockEngine(t, func(t *testing.T, database migrationLockDatabase) {
+		migrateOnce(t, database)
 		previousRelease := database.open(t)
-		require.NoError(t, runStartupMigrations(previousRelease, database.dialect))
 		// The new release adds a table and an index.
 		dropIndex := "DROP INDEX idx_task_type ON tasks"
 		if database.dialect.Name() == "pgx" {
@@ -304,9 +315,10 @@ func TestStartupMigrationLock_ConcurrentRestartWithCurrentSchema(t *testing.T) {
 		}
 		// Every migration statement runs on the locked session, so that
 		// session's statement counters show any DDL.
-		require.NoError(t, withStartupMigrationLock(database.open(t), database.dialect, 0, func(lockedSession *gorm.DB) error {
+		replica := database.open(t)
+		require.NoError(t, withStartupMigrationLock(replica, database.dialect, 0, func(lockedSession *gorm.DB) error {
 			ddlBefore := mysqlSessionDDLCount(t, lockedSession)
-			if migrationError := runStartupMigrations(lockedSession, database.dialect); migrationError != nil {
+			if migrationError := migrateLockedSession(replica, database, lockedSession); migrationError != nil {
 				return migrationError
 			}
 			assert.Zero(t, mysqlSessionDDLCount(t, lockedSession)-ddlBefore, "a restart with a current schema must not run DDL")
@@ -315,7 +327,7 @@ func TestStartupMigrationLock_ConcurrentRestartWithCurrentSchema(t *testing.T) {
 	})
 }
 
-// On the non-legacy path, a replica that stops partway through the migrations
+// During a fresh install, a replica that stops partway through the migrations
 // releases the lock, and the next replicas finish them with the same result as
 // an uninterrupted run. For the legacy upgrade, see
 // TestStartupMigrationLock_LegacyUpgradeStoppedBeforePipelineUUIDShrink.
@@ -323,6 +335,8 @@ func TestStartupMigrationLock_NextReplicaFinishesInterruptedMigration(t *testing
 	forEachMigrationLockEngine(t, func(t *testing.T, database migrationLockDatabase) {
 		stopped := errors.New("replica stopped")
 		lockError := withStartupMigrationLock(database.open(t), database.dialect, 0, func(lockedSession *gorm.DB) error {
+			// The native bootstrap creates its marker before the first model table.
+			require.NoError(t, lockedSession.Exec("CREATE TABLE "+nativeBootstrapMarker+" (id integer PRIMARY KEY)").Error)
 			require.NoError(t, lockedSession.AutoMigrate(model.AllModels()[:3]...))
 			return stopped
 		})
@@ -342,8 +356,8 @@ func TestStartupMigrationLock_NextReplicaFinishesInterruptedMigration(t *testing
 // run-without-experiment has no ExperimentUUID but references its experiment.
 func seedLegacySchema(t *testing.T, database migrationLockDatabase) {
 	t.Helper()
+	migrateOnce(t, database)
 	previousRelease := database.open(t)
-	require.NoError(t, runStartupMigrations(previousRelease, database.dialect))
 	require.NoError(t, previousRelease.Create(&model.Pipeline{
 		UUID: "pipeline-legacy", Name: "pipeline-legacy", DisplayName: "pipeline-legacy", Namespace: "ns",
 		Status: model.PipelineReady,
@@ -616,7 +630,7 @@ func runStartupMigrationsOnOneConnection(t *testing.T, database migrationLockDat
 	finished := make(chan error, 1)
 	go func() {
 		finished <- withStartupMigrationLock(replica, database.dialect, 0, func(lockedSession *gorm.DB) error {
-			return runStartupMigrations(lockedSession, database.dialect)
+			return migrateLockedSession(replica, database, lockedSession)
 		})
 	}()
 	select {
@@ -630,6 +644,33 @@ func runStartupMigrationsOnOneConnection(t *testing.T, database migrationLockDat
 func TestStartupMigrationLock_FreshInstallUsesOnlyLockedSession(t *testing.T) {
 	forEachMigrationLockEngine(t, func(t *testing.T, database migrationLockDatabase) {
 		runStartupMigrationsOnOneConnection(t, database)
+	})
+}
+
+// An upgrade adds the cached task column on the locked session, and leaves that
+// session's settings and lock as they were.
+func TestStartupMigrationLock_UpgradeAddsCachedTaskColumn(t *testing.T) {
+	forEachMigrationLockEngine(t, func(t *testing.T, database migrationLockDatabase) {
+		migrateOnce(t, database)
+		previousRelease := database.open(t)
+		require.NoError(t, previousRelease.Migrator().DropColumn(&model.Task{}, cachedTaskColumn))
+		require.False(t, previousRelease.Migrator().HasColumn(&model.Task{}, cachedTaskColumn))
+
+		sessionSetting := "SHOW lock_timeout"
+		if database.dialect.Name() == "mysql" {
+			sessionSetting = "SELECT @@SESSION.lock_wait_timeout"
+		}
+		replica := database.open(t)
+		require.NoError(t, withStartupMigrationLock(replica, database.dialect, 0, func(lockedSession *gorm.DB) error {
+			var before, after string
+			require.NoError(t, lockedSession.Raw(sessionSetting).Row().Scan(&before))
+			require.NoError(t, migrateLockedSession(replica, database, lockedSession))
+			require.NoError(t, lockedSession.Raw(sessionSetting).Row().Scan(&after))
+			assert.Equal(t, before, after, "the lock timeout of the locked session changed")
+			assert.False(t, startupMigrationLockIsFree(t, database), "the upgrade released the startup migration lock")
+			return nil
+		}))
+		assert.True(t, database.open(t).Migrator().HasColumn(&model.Task{}, cachedTaskColumn))
 	})
 }
 

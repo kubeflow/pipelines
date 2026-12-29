@@ -55,82 +55,82 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// PipelineServiceCreatePipeline creates a pipeline.
+	// PipelineServiceCreatePipeline creates a pipeline dot.
 	PipelineServiceCreatePipeline(params *PipelineServiceCreatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineOK, error)
 
-	// PipelineServiceCreatePipelineContext creates a pipeline.
+	// PipelineServiceCreatePipelineContext creates a pipeline dot.
 	PipelineServiceCreatePipelineContext(ctx context.Context, params *PipelineServiceCreatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineOK, error)
 
-	// PipelineServiceCreatePipelineAndVersion creates a new pipeline and a new pipeline version in a single transaction.
+	// PipelineServiceCreatePipelineAndVersion creates a new pipeline and a new pipeline version in a single transaction dot.
 	PipelineServiceCreatePipelineAndVersion(params *PipelineServiceCreatePipelineAndVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineAndVersionOK, error)
 
-	// PipelineServiceCreatePipelineAndVersionContext creates a new pipeline and a new pipeline version in a single transaction.
+	// PipelineServiceCreatePipelineAndVersionContext creates a new pipeline and a new pipeline version in a single transaction dot.
 	PipelineServiceCreatePipelineAndVersionContext(ctx context.Context, params *PipelineServiceCreatePipelineAndVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineAndVersionOK, error)
 
-	// PipelineServiceCreatePipelineVersion adds a pipeline version to the specified pipeline ID.
+	// PipelineServiceCreatePipelineVersion adds a pipeline version to the specified pipeline ID dot.
 	PipelineServiceCreatePipelineVersion(params *PipelineServiceCreatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionOK, error)
 
-	// PipelineServiceCreatePipelineVersionContext adds a pipeline version to the specified pipeline ID.
+	// PipelineServiceCreatePipelineVersionContext adds a pipeline version to the specified pipeline ID dot.
 	PipelineServiceCreatePipelineVersionContext(ctx context.Context, params *PipelineServiceCreatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionOK, error)
 
-	// PipelineServiceDeletePipeline deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions.
+	// PipelineServiceDeletePipeline deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions dot.
 	PipelineServiceDeletePipeline(params *PipelineServiceDeletePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineOK, error)
 
-	// PipelineServiceDeletePipelineContext deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions.
+	// PipelineServiceDeletePipelineContext deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions dot.
 	PipelineServiceDeletePipelineContext(ctx context.Context, params *PipelineServiceDeletePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineOK, error)
 
-	// PipelineServiceDeletePipelineVersion deletes a specific pipeline version by pipeline version ID and pipeline ID.
+	// PipelineServiceDeletePipelineVersion deletes a specific pipeline version by pipeline version ID and pipeline ID dot.
 	PipelineServiceDeletePipelineVersion(params *PipelineServiceDeletePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionOK, error)
 
-	// PipelineServiceDeletePipelineVersionContext deletes a specific pipeline version by pipeline version ID and pipeline ID.
+	// PipelineServiceDeletePipelineVersionContext deletes a specific pipeline version by pipeline version ID and pipeline ID dot.
 	PipelineServiceDeletePipelineVersionContext(ctx context.Context, params *PipelineServiceDeletePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionOK, error)
 
-	// PipelineServiceGetPipeline finds a specific pipeline by ID.
+	// PipelineServiceGetPipeline finds a specific pipeline by ID dot.
 	PipelineServiceGetPipeline(params *PipelineServiceGetPipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineOK, error)
 
-	// PipelineServiceGetPipelineContext finds a specific pipeline by ID.
+	// PipelineServiceGetPipelineContext finds a specific pipeline by ID dot.
 	PipelineServiceGetPipelineContext(ctx context.Context, params *PipelineServiceGetPipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineOK, error)
 
-	// PipelineServiceGetPipelineByName finds a specific pipeline by name and namespace.
+	// PipelineServiceGetPipelineByName finds a specific pipeline by name and namespace dot.
 	PipelineServiceGetPipelineByName(params *PipelineServiceGetPipelineByNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineByNameOK, error)
 
-	// PipelineServiceGetPipelineByNameContext finds a specific pipeline by name and namespace.
+	// PipelineServiceGetPipelineByNameContext finds a specific pipeline by name and namespace dot.
 	PipelineServiceGetPipelineByNameContext(ctx context.Context, params *PipelineServiceGetPipelineByNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineByNameOK, error)
 
-	// PipelineServiceGetPipelineVersion gets a pipeline version by pipeline version ID and pipeline ID.
+	// PipelineServiceGetPipelineVersion gets a pipeline version by pipeline version ID and pipeline ID dot.
 	PipelineServiceGetPipelineVersion(params *PipelineServiceGetPipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionOK, error)
 
-	// PipelineServiceGetPipelineVersionContext gets a pipeline version by pipeline version ID and pipeline ID.
+	// PipelineServiceGetPipelineVersionContext gets a pipeline version by pipeline version ID and pipeline ID dot.
 	PipelineServiceGetPipelineVersionContext(ctx context.Context, params *PipelineServiceGetPipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionOK, error)
 
-	// PipelineServiceListPipelineVersions lists all pipeline versions of a given pipeline ID.
+	// PipelineServiceListPipelineVersions lists all pipeline versions of a given pipeline ID dot.
 	PipelineServiceListPipelineVersions(params *PipelineServiceListPipelineVersionsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsOK, error)
 
-	// PipelineServiceListPipelineVersionsContext lists all pipeline versions of a given pipeline ID.
+	// PipelineServiceListPipelineVersionsContext lists all pipeline versions of a given pipeline ID dot.
 	PipelineServiceListPipelineVersionsContext(ctx context.Context, params *PipelineServiceListPipelineVersionsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsOK, error)
 
-	// PipelineServiceListPipelines finds all pipelines within a namespace.
+	// PipelineServiceListPipelines finds all pipelines within a namespace dot.
 	PipelineServiceListPipelines(params *PipelineServiceListPipelinesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesOK, error)
 
-	// PipelineServiceListPipelinesContext finds all pipelines within a namespace.
+	// PipelineServiceListPipelinesContext finds all pipelines within a namespace dot.
 	PipelineServiceListPipelinesContext(ctx context.Context, params *PipelineServiceListPipelinesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesOK, error)
 
-	// PipelineServiceUpdatePipeline updates a pipeline s mutable fields display name tags.
+	// PipelineServiceUpdatePipeline updates a pipelines mutable fields display name tags dot.
 	PipelineServiceUpdatePipeline(params *PipelineServiceUpdatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineOK, error)
 
-	// PipelineServiceUpdatePipelineContext updates a pipeline s mutable fields display name tags.
+	// PipelineServiceUpdatePipelineContext updates a pipelines mutable fields display name tags dot.
 	PipelineServiceUpdatePipelineContext(ctx context.Context, params *PipelineServiceUpdatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineOK, error)
 
-	// PipelineServiceUpdatePipelineVersion updates a pipeline version s mutable fields display name tags.
+	// PipelineServiceUpdatePipelineVersion updates a pipeline versions mutable fields display name tags dot.
 	PipelineServiceUpdatePipelineVersion(params *PipelineServiceUpdatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineVersionOK, error)
 
-	// PipelineServiceUpdatePipelineVersionContext updates a pipeline version s mutable fields display name tags.
+	// PipelineServiceUpdatePipelineVersionContext updates a pipeline versions mutable fields display name tags dot.
 	PipelineServiceUpdatePipelineVersionContext(ctx context.Context, params *PipelineServiceUpdatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineVersionOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// PipelineServiceCreatePipeline creates a pipeline.
+// PipelineServiceCreatePipeline creates a pipeline dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -147,7 +147,7 @@ func (a *Client) PipelineServiceCreatePipeline(params *PipelineServiceCreatePipe
 	return a.PipelineServiceCreatePipelineContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceCreatePipelineContext creates a pipeline.
+// PipelineServiceCreatePipelineContext creates a pipeline dot.
 //
 // Do not use the deprecated [PipelineServiceCreatePipelineParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceCreatePipelineContext(ctx context.Context, params *PipelineServiceCreatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineOK, error) {
@@ -192,7 +192,7 @@ func (a *Client) PipelineServiceCreatePipelineContext(ctx context.Context, param
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceCreatePipelineAndVersion creates a new pipeline and a new pipeline version in a single transaction.
+// PipelineServiceCreatePipelineAndVersion creates a new pipeline and a new pipeline version in a single transaction dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -209,7 +209,7 @@ func (a *Client) PipelineServiceCreatePipelineAndVersion(params *PipelineService
 	return a.PipelineServiceCreatePipelineAndVersionContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceCreatePipelineAndVersionContext creates a new pipeline and a new pipeline version in a single transaction.
+// PipelineServiceCreatePipelineAndVersionContext creates a new pipeline and a new pipeline version in a single transaction dot.
 //
 // Do not use the deprecated [PipelineServiceCreatePipelineAndVersionParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceCreatePipelineAndVersionContext(ctx context.Context, params *PipelineServiceCreatePipelineAndVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineAndVersionOK, error) {
@@ -254,7 +254,7 @@ func (a *Client) PipelineServiceCreatePipelineAndVersionContext(ctx context.Cont
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceCreatePipelineVersion adds a pipeline version to the specified pipeline ID.
+// PipelineServiceCreatePipelineVersion adds a pipeline version to the specified pipeline ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -271,7 +271,7 @@ func (a *Client) PipelineServiceCreatePipelineVersion(params *PipelineServiceCre
 	return a.PipelineServiceCreatePipelineVersionContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceCreatePipelineVersionContext adds a pipeline version to the specified pipeline ID.
+// PipelineServiceCreatePipelineVersionContext adds a pipeline version to the specified pipeline ID dot.
 //
 // Do not use the deprecated [PipelineServiceCreatePipelineVersionParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceCreatePipelineVersionContext(ctx context.Context, params *PipelineServiceCreatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceCreatePipelineVersionOK, error) {
@@ -316,7 +316,7 @@ func (a *Client) PipelineServiceCreatePipelineVersionContext(ctx context.Context
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceDeletePipeline deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions.
+// PipelineServiceDeletePipeline deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -333,7 +333,7 @@ func (a *Client) PipelineServiceDeletePipeline(params *PipelineServiceDeletePipe
 	return a.PipelineServiceDeletePipelineContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceDeletePipelineContext deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions.
+// PipelineServiceDeletePipelineContext deletes a pipeline by ID if cascade is false default it returns an error if the pipeline has any versions if cascade is true it will also delete all pipeline versions dot.
 //
 // Do not use the deprecated [PipelineServiceDeletePipelineParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceDeletePipelineContext(ctx context.Context, params *PipelineServiceDeletePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineOK, error) {
@@ -378,7 +378,7 @@ func (a *Client) PipelineServiceDeletePipelineContext(ctx context.Context, param
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceDeletePipelineVersion deletes a specific pipeline version by pipeline version ID and pipeline ID.
+// PipelineServiceDeletePipelineVersion deletes a specific pipeline version by pipeline version ID and pipeline ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -395,7 +395,7 @@ func (a *Client) PipelineServiceDeletePipelineVersion(params *PipelineServiceDel
 	return a.PipelineServiceDeletePipelineVersionContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceDeletePipelineVersionContext deletes a specific pipeline version by pipeline version ID and pipeline ID.
+// PipelineServiceDeletePipelineVersionContext deletes a specific pipeline version by pipeline version ID and pipeline ID dot.
 //
 // Do not use the deprecated [PipelineServiceDeletePipelineVersionParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceDeletePipelineVersionContext(ctx context.Context, params *PipelineServiceDeletePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceDeletePipelineVersionOK, error) {
@@ -440,7 +440,7 @@ func (a *Client) PipelineServiceDeletePipelineVersionContext(ctx context.Context
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipeline finds a specific pipeline by ID.
+// PipelineServiceGetPipeline finds a specific pipeline by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -457,7 +457,7 @@ func (a *Client) PipelineServiceGetPipeline(params *PipelineServiceGetPipelinePa
 	return a.PipelineServiceGetPipelineContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineContext finds a specific pipeline by ID.
+// PipelineServiceGetPipelineContext finds a specific pipeline by ID dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineContext(ctx context.Context, params *PipelineServiceGetPipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineOK, error) {
@@ -502,7 +502,7 @@ func (a *Client) PipelineServiceGetPipelineContext(ctx context.Context, params *
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipelineByName finds a specific pipeline by name and namespace.
+// PipelineServiceGetPipelineByName finds a specific pipeline by name and namespace dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -519,7 +519,7 @@ func (a *Client) PipelineServiceGetPipelineByName(params *PipelineServiceGetPipe
 	return a.PipelineServiceGetPipelineByNameContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineByNameContext finds a specific pipeline by name and namespace.
+// PipelineServiceGetPipelineByNameContext finds a specific pipeline by name and namespace dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineByNameParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineByNameContext(ctx context.Context, params *PipelineServiceGetPipelineByNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineByNameOK, error) {
@@ -564,7 +564,7 @@ func (a *Client) PipelineServiceGetPipelineByNameContext(ctx context.Context, pa
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceGetPipelineVersion gets a pipeline version by pipeline version ID and pipeline ID.
+// PipelineServiceGetPipelineVersion gets a pipeline version by pipeline version ID and pipeline ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -581,7 +581,7 @@ func (a *Client) PipelineServiceGetPipelineVersion(params *PipelineServiceGetPip
 	return a.PipelineServiceGetPipelineVersionContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceGetPipelineVersionContext gets a pipeline version by pipeline version ID and pipeline ID.
+// PipelineServiceGetPipelineVersionContext gets a pipeline version by pipeline version ID and pipeline ID dot.
 //
 // Do not use the deprecated [PipelineServiceGetPipelineVersionParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceGetPipelineVersionContext(ctx context.Context, params *PipelineServiceGetPipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceGetPipelineVersionOK, error) {
@@ -626,7 +626,7 @@ func (a *Client) PipelineServiceGetPipelineVersionContext(ctx context.Context, p
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceListPipelineVersions lists all pipeline versions of a given pipeline ID.
+// PipelineServiceListPipelineVersions lists all pipeline versions of a given pipeline ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -643,7 +643,7 @@ func (a *Client) PipelineServiceListPipelineVersions(params *PipelineServiceList
 	return a.PipelineServiceListPipelineVersionsContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceListPipelineVersionsContext lists all pipeline versions of a given pipeline ID.
+// PipelineServiceListPipelineVersionsContext lists all pipeline versions of a given pipeline ID dot.
 //
 // Do not use the deprecated [PipelineServiceListPipelineVersionsParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceListPipelineVersionsContext(ctx context.Context, params *PipelineServiceListPipelineVersionsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelineVersionsOK, error) {
@@ -688,7 +688,7 @@ func (a *Client) PipelineServiceListPipelineVersionsContext(ctx context.Context,
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceListPipelines finds all pipelines within a namespace.
+// PipelineServiceListPipelines finds all pipelines within a namespace dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -705,7 +705,7 @@ func (a *Client) PipelineServiceListPipelines(params *PipelineServiceListPipelin
 	return a.PipelineServiceListPipelinesContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceListPipelinesContext finds all pipelines within a namespace.
+// PipelineServiceListPipelinesContext finds all pipelines within a namespace dot.
 //
 // Do not use the deprecated [PipelineServiceListPipelinesParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceListPipelinesContext(ctx context.Context, params *PipelineServiceListPipelinesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceListPipelinesOK, error) {
@@ -750,7 +750,7 @@ func (a *Client) PipelineServiceListPipelinesContext(ctx context.Context, params
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceUpdatePipeline updates a pipeline s mutable fields display name tags.
+// PipelineServiceUpdatePipeline updates a pipelines mutable fields display name tags dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -767,7 +767,7 @@ func (a *Client) PipelineServiceUpdatePipeline(params *PipelineServiceUpdatePipe
 	return a.PipelineServiceUpdatePipelineContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceUpdatePipelineContext updates a pipeline s mutable fields display name tags.
+// PipelineServiceUpdatePipelineContext updates a pipelines mutable fields display name tags dot.
 //
 // Do not use the deprecated [PipelineServiceUpdatePipelineParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceUpdatePipelineContext(ctx context.Context, params *PipelineServiceUpdatePipelineParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineOK, error) {
@@ -812,7 +812,7 @@ func (a *Client) PipelineServiceUpdatePipelineContext(ctx context.Context, param
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// PipelineServiceUpdatePipelineVersion updates a pipeline version s mutable fields display name tags.
+// PipelineServiceUpdatePipelineVersion updates a pipeline versions mutable fields display name tags dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -829,7 +829,7 @@ func (a *Client) PipelineServiceUpdatePipelineVersion(params *PipelineServiceUpd
 	return a.PipelineServiceUpdatePipelineVersionContext(ctx, params, authInfo, opts...)
 }
 
-// PipelineServiceUpdatePipelineVersionContext updates a pipeline version s mutable fields display name tags.
+// PipelineServiceUpdatePipelineVersionContext updates a pipeline versions mutable fields display name tags dot.
 //
 // Do not use the deprecated [PipelineServiceUpdatePipelineVersionParams.Context] with this method: it would be ignored.
 func (a *Client) PipelineServiceUpdatePipelineVersionContext(ctx context.Context, params *PipelineServiceUpdatePipelineVersionParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*PipelineServiceUpdatePipelineVersionOK, error) {

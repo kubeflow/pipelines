@@ -21,6 +21,7 @@ from unittest import mock
 
 import third_party_image_scan as scanner
 import yaml
+from artifact_workflow_test_support import evaluate
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'release'))
@@ -487,6 +488,77 @@ class ThirdPartyWorkflowTest(unittest.TestCase):
         self.text = self.path.read_text()
         self.workflow = yaml.safe_load(self.text)
 
+    def test_only_complete_inventory_reaches_artifact_consumers(self):
+        jobs = self.workflow['jobs']
+        scenarios = (
+            (
+                'main',
+                'success',
+                'success',
+                'success',
+                ('scan', 'report', 'upload'),
+            ),
+            ('candidate', 'success', 'success', 'success', ('scan', 'report')),
+            ('main', 'failure', 'skipped', 'skipped', ()),
+            ('main', 'success', 'failure', 'failure', ('scan', 'report')),
+            ('main', 'success', 'success', 'failure', ('scan', 'report')),
+            ('main', 'cancelled', 'skipped', 'skipped', ()),
+        )
+        for branch, inventory, scan, report, expected in scenarios:
+            with self.subTest(
+                branch=branch, inventory=inventory, scan=scan, report=report
+            ):
+                results = {
+                    'inventory': inventory,
+                    'scan': scan,
+                    'report': report,
+                }
+                context = {
+                    'needs': {
+                        job: {'result': result}
+                        for job, result in results.items()
+                    },
+                    'github': {
+                        'ref': f'refs/heads/{branch}',
+                        'event': {'repository': {'default_branch': 'main'}},
+                    },
+                }
+                enabled = []
+                for name in ('scan', 'report', 'upload'):
+                    job = jobs[name]
+                    needs = job['needs']
+                    if isinstance(needs, str):
+                        needs = [needs]
+                    success = all(results[need] == 'success' for need in needs)
+                    condition = job.get('if', 'success()')
+                    statuses = {
+                        'always': lambda: True,
+                        'cancelled': lambda: 'cancelled' in results.values(),
+                        'success': lambda: success,
+                        'failure': lambda: 'failure' in results.values(),
+                    }
+                    # Actions implicitly requires success unless if uses a status function.
+                    if not success and not any(
+                        f'{status}()' in condition for status in statuses
+                    ):
+                        continue
+                    if evaluate(condition, context, statuses):
+                        enabled.append(name)
+                self.assertEqual(tuple(enabled), expected)
+
+        artifact = next(
+            step
+            for step in jobs['inventory']['steps']
+            if step.get('uses', '').startswith('actions/upload-artifact@')
+        )
+        self.assertTrue(
+            evaluate(
+                artifact.get('if', 'success()'),
+                {},
+                {'always': lambda: True, 'success': lambda: False},
+            )
+        )
+
     def test_only_production_upload_has_security_write(self):
         self.assertEqual(self.workflow['permissions'], {'contents': 'read'})
         for name, job in self.workflow['jobs'].items():
@@ -658,7 +730,6 @@ class ThirdPartyWorkflowTest(unittest.TestCase):
         self.assertEqual(set(report['needs']), {'inventory', 'scan'})
         command = '\n'.join(step.get('run', '') for step in report['steps'])
         self.assertIn('test "$SCAN_RESULT" = success', command)
-        self.assertIn('test "$INVENTORY_RESULT" = success', command)
         self.assertIn('third_party_image_report.py', command)
 
     def test_native_sarif_keeps_scope_and_both_workflows_call_evidence(self):

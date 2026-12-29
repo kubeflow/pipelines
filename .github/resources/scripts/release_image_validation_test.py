@@ -369,6 +369,40 @@ class WorkflowTests(unittest.TestCase):
         for job in self.jobs.values():
             self.assertNotIn('cache-mode', job)
 
+    def test_migration_cli_is_packaged_from_the_resolved_release_commit(self):
+        job = self.jobs['package-migration-cli']
+        self.assertEqual(job['needs'], 'resolve-source')
+        self.assertEqual(job['permissions'], {'contents': 'read'})
+        self.assertEqual(job['runs-on'], '${{ matrix.runner }}')
+        self.assertEqual(
+            job['strategy']['matrix']['include'],
+            [
+                {'architecture': 'amd64', 'runner': 'ubuntu-latest'},
+                {'architecture': 'arm64', 'runner': 'ubuntu-24.04-arm'},
+            ],
+        )
+        checkout, _, build, upload = job['steps']
+        self.assertEqual(
+            checkout['with'],
+            {
+                'ref': '${{ needs.resolve-source.outputs.sha }}',
+                'persist-credentials': False,
+            },
+        )
+        self.assertEqual(build['env']['SOURCE_SHA'], checkout['with']['ref'])
+        for marker in (
+            'build-mlmd-migrate.sh',
+            'vcs.modified=false',
+            'sha256sum',
+        ):
+            self.assertIn(marker, build['run'])
+        self.assertEqual(upload['if'], '${{ !inputs.dry_run }}')
+        self.assertEqual(
+            upload['with']['name'],
+            'mlmd-migrate-linux-${{ matrix.architecture }}-${{ github.run_attempt }}',
+        )
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+
     def test_validation_runs_natively_after_publication_and_skips_dry_runs(
         self,
     ):
@@ -654,7 +688,11 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             set(self.jobs['create-manifests']['needs']),
-            {'resolve-source', 'build-images-for-release'},
+            {
+                'resolve-source',
+                'build-images-for-release',
+                'package-migration-cli',
+            },
         )
         self.assertNotIn('continue-on-error', validation)
         self.assertNotIn('if', validation)

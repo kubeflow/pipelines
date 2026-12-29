@@ -107,12 +107,18 @@ jobs:
       - name: Deploy
         id: deploy
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
+
+      - name: Diagnose failed KFP deployment
+        if: ${{ !cancelled() && steps.deploy.outcome == 'failure' }}
+        timeout-minutes: 1
+        run: bash .github/resources/scripts/diagnose-api-deploy.sh
 
       - name: Forward API port
         id: forward-api-port

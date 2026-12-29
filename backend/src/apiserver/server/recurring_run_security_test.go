@@ -171,7 +171,7 @@ func TestPrepareRecurringRunRejectsUntrustedIdentityAndDisabledSchedules(t *test
 			case "experiment":
 				run.ExperimentId = "another-experiment"
 			case "disabled-db":
-				require.NoError(t, clients.JobStore().ChangeJobMode(job.UUID, false))
+				require.NoError(t, clients.JobStore().ChangeJobModeAtGeneration(job.UUID, false, 0))
 			case "disabled-cr":
 				swf, err := swfs.Get(ctx, job.K8SName, metav1.GetOptions{})
 				require.NoError(t, err)

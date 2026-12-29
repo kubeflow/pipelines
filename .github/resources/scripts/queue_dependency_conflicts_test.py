@@ -89,6 +89,18 @@ async function step(options) {
 
 
 class DependencyConflictTest(unittest.TestCase):
+    def test_legacy_inventory_conflict(self) -> None:
+        inventory = '.github/resources/ci-workflow-inventory.json'
+        paths = [inventory, '.github/workflows/ci-scripts-tests.yml']
+        shared = {'incoming': paths, 'files': paths}
+        results = exercise(
+            [
+                {**shared, 'clean': True},
+                {**shared, 'conflicts': [inventory]},
+            ]
+        )
+        self.assertEqual([r['defer'] for r in results], [False, True])
+
     def test_only_defer_actual_conflicts_on_shared_dependency_paths(
         self,
     ) -> None:

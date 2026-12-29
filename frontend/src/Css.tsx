@@ -116,20 +116,22 @@ export const theme = createTheme({
     MuiButton: {
       styleOverrides: {
         text: {
+          // :where() keeps the specificity at one class, so that components can override these
+          // rules.
+          '&:where(.MuiButton-colorPrimary)': {
+            border: '1px solid #ddd',
+            cursor: 'pointer',
+            fontSize: fontsize.base,
+            marginRight: 10,
+            textTransform: 'none',
+          },
+          '&:where(.MuiButton-colorSecondary)': {
+            color: color.theme,
+          },
           fontSize: fontsize.base,
           fontWeight: 'bold',
           minHeight: dimension.tiny,
           textTransform: 'none',
-        },
-        textPrimary: {
-          border: '1px solid #ddd',
-          cursor: 'pointer',
-          fontSize: fontsize.base,
-          marginRight: 10,
-          textTransform: 'none',
-        },
-        textSecondary: {
-          color: color.theme,
         },
         root: {
           '&.Mui-disabled': {

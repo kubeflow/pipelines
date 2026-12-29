@@ -19,7 +19,7 @@ import ErrorIcon from '@mui/icons-material/Error';
 import ListAltIcon from '@mui/icons-material/ListAlt';
 import PauseCircleIcon from '@mui/icons-material/PauseCircle';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
+import RemoveCircleOutlinedIcon from '@mui/icons-material/RemoveCircleOutlined';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import React, { ReactElement } from 'react';
@@ -137,7 +137,7 @@ export function getIcon(state: PipelineTaskTaskState | undefined) {
       );
     default:
       console.error('Unknown exeuction state: ' + state);
-      return getStateIconWrapper(<RemoveCircleOutlineIcon className='text-white' />, 'bg-black');
+      return getStateIconWrapper(<RemoveCircleOutlinedIcon className='text-white' />, 'bg-black');
   }
 }
 

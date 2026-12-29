@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 import re
+import tarfile
 import unittest
 from tempfile import TemporaryDirectory
-from typing import List
+from typing import List, Literal, Optional
 
 from kfp import dsl
 from kfp.dsl import Input, Output, component_factory, structures
@@ -217,6 +219,37 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
             ),
         )
 
+    def test_make_index_url_options_shell_quotes_values(self):
+        index_url = 'https://packages.example.com/simple?token=abc&region=us'
+        extra_index_url = (
+            'https://mirror.example.com/simple?token=xyz&region=eu'
+        )
+        trusted_host = '[2001:db8::1]:8443'
+
+        result = component_factory.make_index_url_options(
+            [index_url, extra_index_url],
+            [trusted_host],
+        )
+
+        expected = (
+            f"--index-url '{index_url}' "
+            f"--extra-index-url '{extra_index_url}' "
+            f"--trusted-host '{trusted_host}' "
+        )
+        self.assertEqual(result, expected)
+
+    def test_shell_quoted_index_url_survives_sh_c_wrapping(self):
+        url = 'https://packages.example.com/simple?token=abc&region=us'
+
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['package1'],
+            pip_index_urls=[url],
+        )
+
+        self.assertEqual(command[0], 'sh')
+        self.assertEqual(command[1], '-c')
+        self.assertIn(f"--index-url '{url}'", command[2])
+
     def test_with_packages_to_install_with_pip_index_url_and_trusted_host(self):
         packages_to_install = ['package1', 'package2']
         pip_index_urls = ['https://myurl.org/simple']
@@ -249,6 +282,36 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
                 ]
             ),
         )
+
+    def test_lightweight_rejects_credentials_before_writing_spec(self):
+        with TemporaryDirectory() as directory:
+            spec = pathlib.Path(directory, 'train.yaml')
+
+            def train() -> str:
+                return 'ready'
+
+            with self.assertRaisesRegex(
+                ValueError, r'pip_trusted_hosts\[1\]'
+            ) as error:
+                dsl.component(
+                    base_image='python:3.11',
+                    pip_index_urls=['https://pypi.org/simple'],
+                    pip_trusted_hosts=[
+                        'pypi.org',
+                        'user:dummy-password@mirror.example',
+                    ],
+                    output_component_file=str(spec),
+                )(train)
+            self.assertNotIn('dummy-password', str(error.exception))
+            self.assertFalse(spec.exists())
+
+    def test_lightweight_command_quotes_ipv6_trusted_host(self):
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['package1'],
+            pip_index_urls=['https://pypi.org/simple'],
+            pip_trusted_hosts=['[::1]:8443'],
+        )
+        self.assertIn("--trusted-host '[::1]:8443' ", command[2])
 
     def test_with_packages_to_install_with_pip_index_url_and_empty_trusted_host(
         self,
@@ -410,6 +473,113 @@ class TestBuiltinGenericParameterAnnotations(unittest.TestCase):
         self.assertFalse(spec.outputs['Output'].is_artifact_list)
 
 
+class TestLiteralParameterAnnotations(unittest.TestCase):
+    def test_string_literal(self):
+
+        @dsl.component
+        def comp(choice: Literal['a', 'b', 'c'] = 'a') -> str:
+            return choice
+
+        spec = comp.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b', 'c'], spec.inputs['choice'].literals)
+
+    def test_int_literal(self):
+
+        @dsl.component
+        def comp(n: Literal[1, 2, 3] = 1) -> int:
+            return n
+
+        spec = comp.component_spec
+        self.assertEqual('Integer', spec.inputs['n'].type)
+        self.assertEqual([1, 2, 3], spec.inputs['n'].literals)
+
+    def test_optional_literal(self):
+
+        @dsl.component
+        def comp(choice: Optional[Literal['a', 'b']] = None) -> str:
+            return choice
+
+        spec = comp.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b'], spec.inputs['choice'].literals)
+
+    def test_non_literal_parameter_has_no_literals(self):
+
+        @dsl.component
+        def comp(name: str) -> str:
+            return name
+
+        spec = comp.component_spec
+        self.assertIsNone(spec.inputs['name'].literals)
+
+    def test_mixed_type_literal_raises(self):
+        with self.assertRaisesRegex(
+            TypeError, 'KFP supports Literals of a single type only.'
+        ):
+
+            @dsl.component
+            def comp(choice: Literal['a', 1]) -> str:
+                return choice
+
+
+class TestLiteralContainerComponentPlaceholders(unittest.TestCase):
+    """Regression tests for P3: container component placeholder handling of
+    Literal annotations."""
+
+    def test_container_component_with_literal_parameter_compiles(self):
+        """@dsl.container_component with Literal parameter should compile without error."""
+
+        @dsl.container_component
+        def container_with_literal(choice: Literal['a', 'b']):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Choice: {choice}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_literal.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['a', 'b'], spec.inputs['choice'].literals)
+
+    def test_container_component_with_optional_literal_parameter_compiles(self):
+        """@dsl.container_component with Optional[Literal] parameter should compile without error."""
+        from typing import Optional
+
+        @dsl.container_component
+        def container_with_optional_literal(
+            choice: Optional[Literal['x', 'y']] = None,
+        ):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Choice: {choice}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_optional_literal.component_spec
+        self.assertEqual('String', spec.inputs['choice'].type)
+        self.assertEqual(['x', 'y'], spec.inputs['choice'].literals)
+        self.assertTrue(spec.inputs['choice'].optional)
+
+    def test_container_component_with_integer_literal_parameter_compiles(self):
+        """@dsl.container_component with integer Literal parameter should compile without error."""
+
+        @dsl.container_component
+        def container_with_int_literal(level: Literal[1, 2, 3] = 1):
+            return dsl.ContainerSpec(
+                image='python:3.8',
+                command=['python', '-c'],
+                args=['print(f"Level: {level}")'],
+            )
+
+        # Should not raise "param_type is not a parameter type" error
+        spec = container_with_int_literal.component_spec
+        self.assertEqual('Integer', spec.inputs['level'].type)
+        self.assertEqual([1, 2, 3], spec.inputs['level'].literals)
+
+
 class TestArtifactStringInInputpathOutputpath(unittest.TestCase):
     def test_unknown(self):
 
@@ -480,11 +650,9 @@ class TestPythonEOLWarning(unittest.TestCase):
                 pass
 
 
-def _get_archive(component_fn):
-    """Extract the raw tar bytes from a compiled component's embedded
-    archive."""
+def _get_compressed_archive(component_fn) -> bytes:
+    """Extract the gzip bytes of a compiled component's embedded archive."""
     import base64
-    import gzip
 
     source = component_fn.component_spec.implementation.container.command[-1]
     match = re.search(r"__KFP_EMBEDDED_ARCHIVE_B64\s*=\s*'([^']+)'", source)
@@ -495,8 +663,15 @@ def _get_archive(component_fn):
         )
     archive_b64 = match.group(1)
 
-    compressed = base64.b64decode(archive_b64.encode('ascii'))
-    return gzip.decompress(compressed)
+    return base64.b64decode(archive_b64.encode('ascii'))
+
+
+def _get_archive(component_fn) -> bytes:
+    """Extract the raw tar bytes from a compiled component's embedded
+    archive."""
+    import gzip
+
+    return gzip.decompress(_get_compressed_archive(component_fn))
 
 
 class TestEmbeddedArtifactSymlinkResolution(unittest.TestCase):
@@ -742,6 +917,195 @@ class TestEmbeddedArtifactSymlinkResolution(unittest.TestCase):
                 )
                 def my_comp(cfg: dsl.EmbeddedInput[dsl.Dataset]):
                     pass
+
+
+def _get_archive_members(component_fn) -> List[tarfile.TarInfo]:
+    """List the tar members of a compiled component's embedded archive."""
+    import io
+
+    with tarfile.open(
+        fileobj=io.BytesIO(_get_archive(component_fn)), mode='r'
+    ) as tar:
+        return tar.getmembers()
+
+
+def _compile_embedded_component(embedded_artifact_path: str):
+    @component(
+        base_image='python:3.11',
+        embedded_artifact_path=embedded_artifact_path,
+        install_kfp_package=False,
+    )
+    def my_comp(cfg: dsl.EmbeddedInput[dsl.Dataset]):
+        pass
+
+    return my_comp
+
+
+def _get_command(component_fn) -> List[str]:
+    return component_fn.component_spec.implementation.container.command
+
+
+class TestEmbeddedArtifactDeterminism(unittest.TestCase):
+    """Tests for #14852: the same embedded files must give the same command.
+
+    The command is part of the cache key, so an archive that changes
+    between two compiles makes the step miss the cache.
+    """
+
+    # 1980-02-01T00:00:00Z. ZIP cannot store a timestamp before 1980.
+    EXPECTED_MEMBER_MTIME = 318211200
+
+    def setUp(self):
+        import os
+        import tempfile
+
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.embed_dir = os.path.join(temporary_directory.name, 'pkg')
+        self.nested_dir = os.path.join(self.embed_dir, 'sub')
+        os.makedirs(self.nested_dir)
+        self.top_file = os.path.join(self.embed_dir, 'mod.py')
+        self.nested_file = os.path.join(self.nested_dir, 'nested.py')
+        for path in (self.top_file, self.nested_file):
+            with open(path, 'w') as f:
+                f.write('X = 1\n')
+
+    def _set_mtime_of_all_paths(self, mtime: int) -> None:
+        import os
+
+        for path in (
+            self.embed_dir,
+            self.nested_dir,
+            self.top_file,
+            self.nested_file,
+        ):
+            os.utime(path, (mtime, mtime))
+
+    def test_command_is_same_when_directory_mtimes_change(self):
+        # A fresh clone or a CI checkout gives new mtimes to unchanged files.
+        self._set_mtime_of_all_paths(1_600_000_000)
+        first_command = _get_command(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        self._set_mtime_of_all_paths(1_700_000_000)
+        second_command = _get_command(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        self.assertEqual(first_command, second_command)
+
+    def test_command_is_same_when_single_file_mtime_changes(self):
+        import os
+
+        os.utime(self.top_file, (1_600_000_000, 1_600_000_000))
+        first_command = _get_command(_compile_embedded_component(self.top_file))
+
+        os.utime(self.top_file, (1_700_000_000, 1_700_000_000))
+        second_command = _get_command(
+            _compile_embedded_component(self.top_file)
+        )
+
+        self.assertEqual(first_command, second_command)
+
+    def test_command_is_same_when_compile_time_changes(self):
+        # Two submissions of the same pipeline compile at different times.
+        from unittest import mock
+
+        with mock.patch('time.time', return_value=1_600_000_000):
+            first_command = _get_command(
+                _compile_embedded_component(self.embed_dir)
+            )
+        with mock.patch('time.time', return_value=1_700_000_000):
+            second_command = _get_command(
+                _compile_embedded_component(self.embed_dir)
+            )
+
+        self.assertEqual(first_command, second_command)
+
+    def test_command_changes_when_file_content_changes(self):
+        first_command = _get_command(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        with open(self.top_file, 'w') as f:
+            f.write('X = 2\n')
+        second_command = _get_command(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        self.assertNotEqual(first_command, second_command)
+
+    def test_gzip_header_has_no_timestamp_and_no_host_os(self):
+        # A laptop compile and a CI compile must give the same header.
+        compressed = _get_compressed_archive(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        # RFC 1952: magic, deflate, no flags, MTIME 0, XFL 2, OS 255 (unknown).
+        self.assertEqual(
+            compressed[:10].hex(), '1f8b0800' + '00000000' + '02' + 'ff'
+        )
+
+    def test_directory_members_have_fixed_mtime_and_no_owner(self):
+        members = _get_archive_members(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        self.assertEqual(
+            [member.name for member in members],
+            ['.', 'mod.py', 'sub', 'sub/nested.py'],
+        )
+        for member in members:
+            with self.subTest(member=member.name):
+                self.assertEqual(member.mtime, self.EXPECTED_MEMBER_MTIME)
+                self.assertEqual(member.uid, 0)
+                self.assertEqual(member.gid, 0)
+                self.assertEqual(member.uname, '')
+                self.assertEqual(member.gname, '')
+
+    def test_single_file_member_has_fixed_mtime_and_no_owner(self):
+        members = _get_archive_members(
+            _compile_embedded_component(self.top_file)
+        )
+
+        self.assertEqual([member.name for member in members], ['mod.py'])
+        member = members[0]
+        self.assertEqual(member.mtime, self.EXPECTED_MEMBER_MTIME)
+        self.assertEqual(member.uid, 0)
+        self.assertEqual(member.gid, 0)
+        self.assertEqual(member.uname, '')
+        self.assertEqual(member.gname, '')
+
+    def test_file_mode_is_preserved(self):
+        # An embedded script must stay executable in the container.
+        import os
+
+        os.chmod(self.top_file, 0o755)
+        os.chmod(self.nested_file, 0o640)
+
+        members = _get_archive_members(
+            _compile_embedded_component(self.embed_dir)
+        )
+
+        name_to_mode = {member.name: member.mode for member in members}
+        self.assertEqual(name_to_mode['mod.py'], 0o755)
+        self.assertEqual(name_to_mode['sub/nested.py'], 0o640)
+
+    def test_extracted_file_can_be_added_to_zip(self):
+        # A component that zips its embedded files: ZIP rejects a 1970 mtime.
+        import io
+        import os
+        import tempfile
+        import zipfile
+
+        raw = _get_archive(_compile_embedded_component(self.embed_dir))
+
+        with tempfile.TemporaryDirectory() as extract_dir:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode='r') as tar:
+                tar.extractall(path=extract_dir)
+            with zipfile.ZipFile(io.BytesIO(), mode='w') as zip_file:
+                zip_file.write(os.path.join(extract_dir, 'mod.py'))
 
 
 if __name__ == '__main__':

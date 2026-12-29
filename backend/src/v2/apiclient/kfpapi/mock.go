@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -93,16 +94,12 @@ func (m *MockAPI) ListRuns(_ context.Context, req *apiv2.ListRunsRequest) (*apiv
 
 func (m *MockAPI) hydrateTask(task *apiv2.PipelineTask) *apiv2.PipelineTask {
 	// Create a copy of the task to populate with artifacts
-	populatedTask := proto.Clone(task).(*apiv2.PipelineTask)
-	populatedTask.Inputs = &apiv2.PipelineTask_InputOutputs{}
-	populatedTask.Outputs = &apiv2.PipelineTask_InputOutputs{}
-
-	// Copy existing parameters if they exist
-	if task.Inputs != nil {
-		populatedTask.Inputs.Parameters = task.Inputs.Parameters
+	populatedTask := proto.CloneOf(taskForWrite(task))
+	if populatedTask.Inputs == nil {
+		populatedTask.Inputs = &apiv2.PipelineTask_InputOutputs{}
 	}
-	if task.Outputs != nil {
-		populatedTask.Outputs.Parameters = task.Outputs.Parameters
+	if populatedTask.Outputs == nil {
+		populatedTask.Outputs = &apiv2.PipelineTask_InputOutputs{}
 	}
 
 	type hydratedArtifact struct {
@@ -269,11 +266,13 @@ func (m *MockAPI) UpdateTask(_ context.Context, req *apiv2.UpdateTaskRequest) (*
 	if _, exists := m.tasks[req.TaskId]; !exists {
 		return nil, fmt.Errorf("task not found: %s", req.TaskId)
 	}
-	task := req.Task
+	task, err := mergeMockTaskUpdate(m.tasks[req.TaskId], req.Task)
+	if err != nil {
+		return nil, err
+	}
 	task.TaskId = req.TaskId
 	m.tasks[req.TaskId] = task
-	task = m.hydrateTask(task)
-	return task, nil
+	return m.hydrateTask(task), nil
 }
 
 func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
@@ -281,17 +280,71 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 		Tasks: make(map[string]*apiv2.PipelineTask),
 	}
 
-	for taskID, task := range req.Tasks {
+	for taskID, patch := range req.Tasks {
 		if _, exists := m.tasks[taskID]; !exists {
 			return nil, fmt.Errorf("task not found: %s", taskID)
 		}
+		task, err := mergeMockTaskUpdate(m.tasks[taskID], patch)
+		if err != nil {
+			return nil, err
+		}
 		task.TaskId = taskID
 		m.tasks[taskID] = task
-		hydratedTask := m.hydrateTask(task)
-		response.Tasks[taskID] = hydratedTask
+		response.Tasks[taskID] = m.hydrateTask(task)
 	}
 
 	return response, nil
+}
+
+// A task update patches only supplied fields. An I/O wrapper without
+// parameters does not change stored parameters. Artifacts are linked separately.
+func mergeMockTaskUpdate(existing, update *apiv2.PipelineTask) (*apiv2.PipelineTask, error) {
+	task := proto.CloneOf(taskForWrite(existing))
+	patch := proto.CloneOf(taskForWrite(update))
+	var err error
+	patch.Inputs, err = mergeMockParameters(task.Inputs, patch.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	patch.Outputs, err = mergeMockParameters(task.Outputs, patch.Outputs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Replace each supplied field. proto.Merge would append pods and
+	// retain stale status fields when given an empty metadata message.
+	fields := task.ProtoReflect()
+	patch.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		fields.Set(field, value)
+		return true
+	})
+	if patch.LifecycleMessage != nil && patch.GetLifecycleMessage() == "" {
+		task.LifecycleMessage, task.LifecycleCategory = nil, nil
+	}
+	return task, nil
+}
+
+// Both messages are private clones. Replace existing keys in place so task
+// reads remain deterministic, and append only newly supplied keys.
+func mergeMockParameters(stored, patch *apiv2.PipelineTask_InputOutputs) (*apiv2.PipelineTask_InputOutputs, error) {
+	if len(patch.GetParameters()) == 0 {
+		return nil, nil
+	}
+	positions := make(map[string]int)
+	merged := &apiv2.PipelineTask_InputOutputs{}
+	for _, p := range append(stored.GetParameters(), patch.Parameters...) {
+		key, err := util.TaskParameterMergeKey(p)
+		if err != nil {
+			return nil, err
+		}
+		if i, ok := positions[key]; ok {
+			merged.Parameters[i] = p
+		} else {
+			positions[key] = len(merged.Parameters)
+			merged.Parameters = append(merged.Parameters, p)
+		}
+	}
+	return merged, nil
 }
 
 func (m *MockAPI) GetTask(_ context.Context, req *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {
@@ -670,6 +723,12 @@ func (m *MockAPI) FetchPipelineSpecFromRun(_ context.Context, run *apiv2.Run) (*
 		return nil, fmt.Errorf("pipeline spec is nil")
 	}
 	return pipelineSpecStruct, nil
+}
+
+// SetTask replaces a stored task for tests that simulate an out-of-band
+// change, such as a retry reset. UpdateTask preserves omitted fields.
+func (m *MockAPI) SetTask(task *apiv2.PipelineTask) {
+	m.tasks[task.GetTaskId()] = proto.CloneOf(taskForWrite(task))
 }
 
 // AddRun adds a run to the mock for testing

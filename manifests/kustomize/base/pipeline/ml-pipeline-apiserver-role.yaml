@@ -44,6 +44,14 @@ rules:
   verbs:
   - update
 - apiGroups:
+  - kubeflow.org
+  resources:
+  - scheduledworkflows/status
+  verbs:
+  - get
+  - update
+  - patch
+- apiGroups:
   - pipelines.kubeflow.org
   resources:
   - pipelines

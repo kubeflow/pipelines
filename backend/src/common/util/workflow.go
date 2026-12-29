@@ -193,10 +193,8 @@ func (w *Workflow) walkTemplates(visit func(*workflowapi.Template) error) error 
 		if tmpl == nil {
 			return nil
 		}
-		if visit != nil {
-			if err := visit(tmpl); err != nil {
-				return err
-			}
+		if err := visit(tmpl); err != nil {
+			return err
 		}
 		for i := range tmpl.Steps {
 			for j := range tmpl.Steps[i].Steps {
@@ -245,12 +243,6 @@ func (w *Workflow) walkTemplates(visit func(*workflowapi.Template) error) error 
 		}
 	}
 	return nil
-}
-
-// validateNoExternalTemplateReferences rejects template references because KFP
-// does not resolve them while validating or authorizing a workflow.
-func (w *Workflow) validateNoExternalTemplateReferences() error {
-	return w.walkTemplates(nil)
 }
 
 // ServiceAccounts returns every service account that pods created by the
@@ -473,6 +465,19 @@ func (w *Workflow) SetSpecParameters(params SpecParameters) {
 	w.Spec.Arguments.Parameters = desiredSlice
 }
 
+// SetSpecParameter sets one argument value without rebuilding unrelated parameters.
+func (w *Workflow) SetSpecParameter(name, value string) {
+	for i := range w.Spec.Arguments.Parameters {
+		if w.Spec.Arguments.Parameters[i].Name == name {
+			w.Spec.Arguments.Parameters[i] = workflowapi.Parameter{Name: name, Value: workflowapi.AnyStringPtr(value)}
+			return
+		}
+	}
+	w.Spec.Arguments.Parameters = append(w.Spec.Arguments.Parameters, workflowapi.Parameter{
+		Name: name, Value: workflowapi.AnyStringPtr(value),
+	})
+}
+
 func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 	switch w.Status.Phase {
 	case workflowapi.WorkflowFailed, workflowapi.WorkflowError:
@@ -481,7 +486,11 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 		return nil, nil, NewBadRequestError(errors.New("workflow cannot be retried"), "Workflow must be Failed/Error to retry")
 	}
 
-	newWF := w.DeepCopy()
+	// Rebuild the node map below. Copying it here would duplicate every
+	// discarded pod's inputs, outputs and references before dropping them.
+	source := *w.Workflow
+	source.Status.Nodes = nil
+	newWF := source.DeepCopy()
 	// Delete/reset fields which indicate workflow completed
 	delete(newWF.Labels, common.LabelKeyCompleted)
 	// Delete/reset fields which indicate workflow is finished being persisted to the database
@@ -508,7 +517,6 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 	onExitNodeName := w.Name + ".onExit"
 	var podsToDelete []string
 	for _, node := range w.Status.Nodes {
-		oldNodeID := RetrievePodName(*w.Workflow, node)
 		switch node.Phase {
 		case workflowapi.NodeSucceeded, workflowapi.NodeSkipped:
 			if !strings.HasPrefix(node.Name, onExitNodeName) {
@@ -529,10 +537,10 @@ func (w *Workflow) GenerateRetryExecution() (ExecutionSpec, []string, error) {
 			// Do not allow retry of workflows with pods in Running/Pending phase
 			return nil, nil, NewInternalServerError(
 				errors.New("workflow cannot be retried"),
-				"Workflow cannot be retried with node %s in %s phase", oldNodeID, node.Phase)
+				"Workflow cannot be retried with node %s in %s phase", RetrievePodName(*w.Workflow, node), node.Phase)
 		}
 		if node.Type == workflowapi.NodeTypePod {
-			podsToDelete = append(podsToDelete, oldNodeID)
+			podsToDelete = append(podsToDelete, RetrievePodName(*w.Workflow, node))
 		}
 	}
 	for _, node := range newWF.Status.Nodes {
@@ -1008,12 +1016,17 @@ func (w *Workflow) FindObjectStoreArtifactKeyOrEmpty(nodeName string, artifactNa
 		return ""
 	}
 	// maxDepth of 3 covers: StepGroup → Retry → Pod (deepest expected path).
-	return w.findArtifactKeyRecursive(node, artifactName, 3)
+	return w.findArtifactKeyRecursive(node, artifactName, 3, map[string]int{})
 }
 
 // findArtifactKeyRecursive searches the node and its children (up to maxDepth levels)
 // for an S3 artifact with the given name.
-func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifactName string, maxDepth int) string {
+// searched records, per child node ID, the largest remaining depth that child has been
+// searched with without finding the artifact. A child that is listed more than once, or
+// shared by several parents, is searched again only when it is reached with more depth to
+// spare, so the lookup stays linear in the size of status.nodes instead of multiplying
+// across levels.
+func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifactName string, maxDepth int, searched map[string]int) string {
 	if s3Key := findArtifactS3KeyFromNode(node, artifactName); s3Key != "" {
 		return s3Key
 	}
@@ -1021,11 +1034,15 @@ func (w *Workflow) findArtifactKeyRecursive(node workflowapi.NodeStatus, artifac
 		return ""
 	}
 	for _, childNodeID := range node.Children {
+		if searchedDepth, alreadySearched := searched[childNodeID]; alreadySearched && searchedDepth >= maxDepth-1 {
+			continue
+		}
 		if childNode, childFound := w.Status.Nodes[childNodeID]; childFound {
-			if s3Key := w.findArtifactKeyRecursive(childNode, artifactName, maxDepth-1); s3Key != "" {
+			if s3Key := w.findArtifactKeyRecursive(childNode, artifactName, maxDepth-1, searched); s3Key != "" {
 				return s3Key
 			}
 		}
+		searched[childNodeID] = maxDepth - 1
 	}
 	return ""
 }
@@ -1062,18 +1079,15 @@ func (w *Workflow) PersistedFinalState() bool {
 }
 
 func (w *Workflow) Validate(lint, ignoreEntrypoint bool) error {
-	// Argo validation receives no external-template getters, so reject
-	// references instead of allowing validation to dereference a nil getter.
-	if err := w.validateNoExternalTemplateReferences(); err != nil {
+	candidate, err := w.validationCopy()
+	if err != nil {
 		return err
 	}
-	err := validate.Workflow(ArgoContext(), nil, nil, w.Workflow, nil, validate.Opts{
+	return validate.Workflow(ArgoContext(), nil, nil, candidate, nil, validate.Opts{
 		Lint:                       lint,
 		IgnoreEntrypoint:           ignoreEntrypoint,
 		WorkflowTemplateValidation: false, // not used by kubeflow
 	})
-
-	return err
 }
 
 func (w *Workflow) Decompress() error {

@@ -22,8 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -33,6 +31,8 @@ import (
 	swapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -758,6 +758,10 @@ func toAPIRun(r *model.Run) *apiv2.Run {
 // reference is also present. Runtime clients authenticate with run-scoped
 // tokens and cannot call GetPipelineVersion.
 func toAPIRunWithPipelineSourcePreference(r *model.Run, preferEmbeddedPipelineSpec bool) *apiv2.Run {
+	return newTaskArtifactCache(nil).toAPIRun(r, preferEmbeddedPipelineSpec)
+}
+
+func (cache taskArtifactCache) toAPIRun(r *model.Run, preferEmbeddedPipelineSpec bool) *apiv2.Run {
 	r = r.ToV2()
 	runtimeConfig := toAPIRuntimeConfig(r.PipelineSpec.RuntimeConfig) //nolint:staticcheck // Keep the persisted PipelineSpec field explicit.
 	var apiRunErr error
@@ -771,7 +775,7 @@ func toAPIRunWithPipelineSourcePreference(r *model.Run, preferEmbeddedPipelineSp
 			runtimeConfig = nil
 		}
 	}
-	apiTasks, err := generateAPITasks(r.Tasks)
+	apiTasks, err := cache.generateAPITasks(r.Tasks)
 	if err != nil {
 		if apiRunErr == nil {
 			apiRunErr = err
@@ -898,7 +902,7 @@ func toAPIRunWithPipelineSourcePreference(r *model.Run, preferEmbeddedPipelineSp
 	return apiRunV2
 }
 
-func generateAPITasks(tasks []*model.Task) ([]*apiv2.PipelineTask, error) {
+func (cache taskArtifactCache) generateAPITasks(tasks []*model.Task) ([]*apiv2.PipelineTask, error) {
 	// Create map to store parent->children relationships
 	childrenMap := make(map[string][]*model.Task)
 
@@ -910,11 +914,11 @@ func generateAPITasks(tasks []*model.Task) ([]*apiv2.PipelineTask, error) {
 	}
 
 	// Convert each task to API format, building child task info if it has children
-	apiTasks := make([]*apiv2.PipelineTask, 0)
+	apiTasks := make([]*apiv2.PipelineTask, 0, len(tasks))
 	for _, task := range tasks {
 		childTasks := childrenMap[task.UUID]
 
-		apiTask, err := toAPITask(task, childTasks)
+		apiTask, err := cache.toAPITask(task, childTasks)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to convert task to API format")
 		}
@@ -927,9 +931,10 @@ func generateAPITasks(tasks []*model.Task) ([]*apiv2.PipelineTask, error) {
 // Converts an array of internal pipeline version representations to an array of API pipeline versions.
 // Supports v2 API.
 func toAPIRuns(runs []*model.Run) []*apiv2.Run {
-	apiRuns := make([]*apiv2.Run, 0)
+	cache := newTaskArtifactCache(nil)
+	apiRuns := make([]*apiv2.Run, 0, len(runs))
 	for _, run := range runs {
-		apiRuns = append(apiRuns, toAPIRun(run))
+		apiRuns = append(apiRuns, cache.toAPIRun(run, false))
 	}
 	return apiRuns
 }
@@ -1088,6 +1093,27 @@ func toAPIRecurringRunStatus(s string) apiv2.RecurringRun_Status {
 	}
 }
 
+func toAPIRecurringRunReconciliation(j *model.Job) *apiv2.RecurringRun_Reconciliation {
+	observedStatus := apiv2.RecurringRun_STATUS_UNSPECIFIED
+	state := apiv2.RecurringRun_Reconciliation_PENDING
+	if j.ObservedEnabled != nil {
+		if *j.ObservedEnabled {
+			observedStatus = apiv2.RecurringRun_ENABLED
+		} else {
+			observedStatus = apiv2.RecurringRun_DISABLED
+		}
+		if !j.ReconciliationSyncPending && *j.ObservedEnabled == j.Enabled && j.ObservedGeneration >= j.DesiredGeneration {
+			state = apiv2.RecurringRun_Reconciliation_RECONCILED
+		}
+	}
+	return &apiv2.RecurringRun_Reconciliation{
+		State:              state,
+		ObservedStatus:     observedStatus,
+		DesiredGeneration:  max(j.DesiredGeneration, 0),
+		ObservedGeneration: max(j.ObservedGeneration, 0),
+	}
+}
+
 // Converts recurring run's internal representation to its API counterpart.
 // Supports v2 API.
 func toAPIRecurringRun(j *model.Job) *apiv2.RecurringRun {
@@ -1161,6 +1187,7 @@ func toAPIRecurringRun(j *model.Job) *apiv2.RecurringRun {
 		// TODO(gkcalat): consider removing this as Mode is input
 		apiRecurringRunV2.Mode = apiv2.RecurringRun_DISABLE
 	}
+	apiRecurringRunV2.Reconciliation = toAPIRecurringRunReconciliation(j)
 	return apiRecurringRunV2
 }
 
@@ -1656,13 +1683,11 @@ func toAPIArtifact(artifact *model.Artifact) (*apiv2.Artifact, error) {
 	}
 
 	if artifact.Metadata != nil {
-		jsonDataBytes, err := json.Marshal(artifact.Metadata)
+		// Storage and the API input converter already produced JSON values.
+		// Build the protobuf directly to avoid serializing the metadata twice.
+		structValue, err := structpb.NewStruct(artifact.Metadata)
 		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to marshal metadata to JSON")
-		}
-		var structValue structpb.Struct
-		if err := protojson.Unmarshal(jsonDataBytes, &structValue); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to unmarshal JSON into structpb.Struct")
+			return nil, util.NewInternalServerError(err, "Failed to convert artifact metadata")
 		}
 		apiArtifact.Metadata = structValue.GetFields()
 	}
@@ -1776,6 +1801,7 @@ func toModelTask(apiTask *apiv2.PipelineTask) (*model.Task, error) {
 		Name:           apiTask.GetName(),
 		DisplayName:    apiTask.GetDisplayName(),
 		Fingerprint:    apiTask.GetCacheFingerprint(),
+		CachedTaskUUID: apiTask.CachedTaskId,
 	}
 
 	// Convert timestamps
@@ -1873,6 +1899,37 @@ func toModelTask(apiTask *apiv2.PipelineTask) (*model.Task, error) {
 	return task, nil
 }
 
+// A read snapshot shares model pointers. Bulk updates read each task in
+// a separate snapshot, so only the converted values can be reused across tasks.
+type taskArtifactCache struct {
+	byPointer map[*model.Artifact]*apiv2.Artifact
+	byID      map[string]*apiv2.Artifact
+}
+
+func newTaskArtifactCache(byID map[string]*apiv2.Artifact) taskArtifactCache {
+	return taskArtifactCache{byPointer: make(map[*model.Artifact]*apiv2.Artifact), byID: byID}
+}
+
+func (cache taskArtifactCache) linkedArtifact(artifact *model.Artifact) (*apiv2.Artifact, error) {
+	if converted := cache.byPointer[artifact]; converted != nil {
+		return converted, nil
+	}
+	converted, err := toAPIArtifact(artifact)
+	if err != nil {
+		return nil, err
+	}
+	if cache.byID != nil && artifact.UUID != "" {
+		// The same ID can have different metadata between two updates.
+		if previous := cache.byID[artifact.UUID]; previous != nil && proto.Equal(previous, converted) {
+			converted = previous
+		} else {
+			cache.byID[artifact.UUID] = converted
+		}
+	}
+	cache.byPointer[artifact] = converted
+	return converted, nil
+}
+
 // Converts internal task representation to its API counterpart.
 // Supports v2 API.
 // Note that child tasks are not stored in the tasks table so
@@ -1880,6 +1937,10 @@ func toModelTask(apiTask *apiv2.PipelineTask) (*model.Task, error) {
 // InputArtifactsHydrated/OutputArtifactsHydrated, so callers that need
 // Inputs.Artifacts or Outputs.Artifacts populated must hydrate artifact links first.
 func toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.PipelineTask, error) {
+	return newTaskArtifactCache(nil).toAPITask(modelTask, childTasks)
+}
+
+func (cache taskArtifactCache) toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.PipelineTask, error) {
 	if modelTask == nil {
 		return nil, util.NewInvalidInputError("Task cannot be nil")
 	}
@@ -1891,6 +1952,7 @@ func toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.Pipeline
 		Name:             modelTask.Name,
 		DisplayName:      modelTask.DisplayName,
 		CacheFingerprint: modelTask.Fingerprint,
+		CachedTaskId:     modelTask.CachedTaskUUID,
 		Inputs:           &apiv2.PipelineTask_InputOutputs{},
 		Outputs:          &apiv2.PipelineTask_InputOutputs{},
 	}
@@ -2008,16 +2070,35 @@ func toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.Pipeline
 			return key
 		}
 
-		grouped := make(map[groupKey][]model.TaskArtifactHydrated)
+		grouped := make(map[groupKey]*apiv2.PipelineTask_InputOutputs_IOArtifact)
+		var keys []groupKey
 		for _, h := range in {
 			key := makeKey(h)
-			grouped[key] = append(grouped[key], h)
+			group := grouped[key]
+			if group == nil {
+				group = &apiv2.PipelineTask_InputOutputs_IOArtifact{
+					ArtifactKey: h.Key,
+					Type:        h.Type,
+					Artifacts:   make([]*apiv2.Artifact, 0, 1),
+				}
+				if h.Producer != nil {
+					group.Producer = &apiv2.IOProducer{
+						TaskName:  h.Producer.TaskName,
+						Iteration: h.Producer.Iteration,
+					}
+				}
+				grouped[key] = group
+				keys = append(keys, key)
+			}
+			if h.Value != nil {
+				artifact, err := cache.linkedArtifact(h.Value)
+				if err != nil {
+					return nil, err
+				}
+				group.Artifacts = append(group.Artifacts, artifact)
+			}
 		}
 
-		keys := make([]groupKey, 0, len(grouped))
-		for key := range grouped {
-			keys = append(keys, key)
-		}
 		sort.Slice(keys, func(i, j int) bool {
 			left := keys[i]
 			right := keys[j]
@@ -2036,35 +2117,9 @@ func toAPITask(modelTask *model.Task, childTasks []*model.Task) (*apiv2.Pipeline
 			return left.iterationVal < right.iterationVal
 		})
 
-		// Convert grouped artifacts to IOArtifacts
-		out := make([]*apiv2.PipelineTask_InputOutputs_IOArtifact, 0, len(grouped))
-		for _, key := range keys {
-			hydratedGroup := grouped[key]
-
-			apiArtifacts := make([]*apiv2.Artifact, 0, len(hydratedGroup))
-			for _, h := range hydratedGroup {
-				if h.Value != nil {
-					apiArt, err := toAPIArtifact(h.Value)
-					if err != nil {
-						return nil, err
-					}
-					apiArtifacts = append(apiArtifacts, apiArt)
-				}
-			}
-
-			firstHydrated := hydratedGroup[0]
-			ioArtifact := &apiv2.PipelineTask_InputOutputs_IOArtifact{
-				Artifacts:   apiArtifacts,
-				ArtifactKey: firstHydrated.Key,
-				Type:        firstHydrated.Type,
-			}
-			if firstHydrated.Producer != nil {
-				ioArtifact.Producer = &apiv2.IOProducer{
-					TaskName:  firstHydrated.Producer.TaskName,
-					Iteration: firstHydrated.Producer.Iteration,
-				}
-			}
-			out = append(out, ioArtifact)
+		out := make([]*apiv2.PipelineTask_InputOutputs_IOArtifact, len(keys))
+		for i, key := range keys {
+			out[i] = grouped[key]
 		}
 		return out, nil
 	}

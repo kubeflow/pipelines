@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func (h *Handler) ResolveRunPluginConfig(ctx context.Context, clientSet kubernet
 	var runCfg interface{}
 	var err error
 	if runCfg, err = ResolveMLflowRequestConfig(ctx, clientSet, launcherNamespaceCfg, namespace); err != nil {
-		return nil, fmt.Errorf("MLflow run canceled due to error resolving run-level plugin config")
+		return nil, fmt.Errorf("failed to resolve MLflow run-level plugin config: %w", err)
 	}
 	return runCfg, nil
 }
@@ -144,16 +145,17 @@ func (h *Handler) OnBeforeRunCreation(ctx context.Context, run *apiserverPlugins
 	// managed outside the plugin config. Only InsecureSkipVerify is carried
 	// over because it is a boolean flag independent of filesystem context.
 	mlflowRuntimeConfig := commonmlflow.MLflowRuntimeConfig{
-		Endpoint:            mlflowRequestCtx.BaseURL.String(),
-		Workspace:           workspace,
-		WorkspacesEnabled:   settings.WorkspacesEnabled != nil && *settings.WorkspacesEnabled,
-		ParentRunID:         parentRunID,
-		ExperimentID:        mlflowExperiment.ID,
-		AuthType:            settings.AuthType,
-		CredentialSecretRef: runtimeCredentialSecretRef(settings),
-		Timeout:             resolvedRunCfg.Config.Timeout,
-		InsecureSkipVerify:  insecureSkipVerify,
-		InjectUserEnvVars:   settings.InjectUserEnvVars != nil && *settings.InjectUserEnvVars,
+		Endpoint:                 mlflowRequestCtx.BaseURL.String(),
+		Workspace:                workspace,
+		WorkspacesEnabled:        settings.WorkspacesEnabled != nil && *settings.WorkspacesEnabled,
+		ParentRunID:              parentRunID,
+		ExperimentID:             mlflowExperiment.ID,
+		AuthType:                 settings.AuthType,
+		CredentialSecretRef:      runtimeCredentialSecretRef(settings),
+		Timeout:                  resolvedRunCfg.Config.Timeout,
+		InsecureSkipVerify:       insecureSkipVerify,
+		InjectUserEnvVars:        settings.InjectUserEnvVars != nil && *settings.InjectUserEnvVars,
+		SuppressAutomaticLogging: mlflowPluginInput.SuppressAutomaticLogging,
 	}
 	mlflowConfigJSON, err := json.Marshal(mlflowRuntimeConfig)
 	if err != nil {
@@ -206,6 +208,29 @@ func (h *Handler) syncOnRunTerminal(ctx context.Context, run *apiserverPlugins.P
 	}
 	terminalStatus := ToMLflowTerminalStatus(run.State)
 	return h.syncMLflowRuns(ctx, run, runCfg, apiserverPlugins.RunSyncModeTerminal, terminalStatus, endTimeRef, "terminal")
+}
+
+// RecoverParent confirms with MLflow that parentID is tagged with runID and is
+// still running.
+func (h *Handler) RecoverParent(ctx context.Context, runID, namespace, parentID string, runCfg interface{}) (*apiv2.PluginOutput, error) {
+	cfg := resolveHandlerConfig(runCfg)
+	if h == nil || cfg == nil || cfg.Config == nil || cfg.Config.Settings == nil {
+		return nil, fmt.Errorf("resolved MLflow settings are missing")
+	}
+	requestCtx, err := BuildMLflowRunRequestContext(namespace, cfg)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := requestCtx.Client.GetRun(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	ownedByRun := slices.Contains(parent.Data.Tags, commonmlflow.Tag{Key: TagKFPRunID, Value: runID})
+	if !ownedByRun || parent.Info.Status != "RUNNING" {
+		return nil, nil
+	}
+	runURL := BuildRunURL(requestCtx, parent.Info.ExperimentID, parentID, cfg.Config.Settings)
+	return SuccessfulPluginOutput(parent.Info.ExperimentID, "", parentID, runURL), nil
 }
 
 // HandleRetry reopens the MLflow parent run and any failed/killed nested runs.

@@ -25,6 +25,7 @@ declare global {
     KFP_FLAGS?: {
       DEPLOYMENT?: string;
       HIDE_SIDENAV?: boolean;
+      SHOW_GITHUB_STAR_PROMPT?: boolean;
     };
   }
 }
@@ -43,4 +44,5 @@ export const KFP_FLAGS = {
           : DEPLOYMENT_DEFAULT
       : DEPLOYMENT_DEFAULT,
   HIDE_SIDENAV: window && window.KFP_FLAGS ? window.KFP_FLAGS.HIDE_SIDENAV : false,
+  SHOW_GITHUB_STAR_PROMPT: !!window?.KFP_FLAGS?.SHOW_GITHUB_STAR_PROMPT,
 };

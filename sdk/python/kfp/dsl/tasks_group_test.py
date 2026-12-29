@@ -170,3 +170,99 @@ class ExitHandlerTest(unittest.TestCase):
             compiler.Compiler().compile(
                 pipeline_func=my_pipeline, package_path=package_path
             )
+
+    def test_exit_task_not_pipeline_task_raises(self):
+        """Tests that passing an uncalled component raises TypeError."""
+
+        @dsl.component
+        def cleanup():
+            pass
+
+        with self.assertRaisesRegex(
+            TypeError,
+            r'exit_task must be a PipelineTask, got PythonComponent\.'
+            r' Did you forget to call the component\? For example: dsl\.ExitHandler\(my_component\(\)\)\.',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                with dsl.ExitHandler(cleanup):
+                    pass
+
+
+class TestConditionValidation(unittest.TestCase):
+    def setUp(self):
+
+        @dsl.component
+        def noop():
+            pass
+
+        self.noop = noop
+
+    def test_if_rejects_channel(self):
+        with self.assertRaisesRegex(TypeError, 'Expected a condition'):
+
+            @dsl.pipeline
+            def my_pipeline(flag: bool):
+                with dsl.If(flag):
+                    self.noop()
+
+    def test_elif_rejects_channel(self):
+        with self.assertRaisesRegex(TypeError, 'Expected a condition'):
+
+            @dsl.pipeline
+            def my_pipeline(flag: bool):
+                with dsl.If(flag == True):
+                    self.noop()
+                with dsl.Elif(flag):
+                    self.noop()
+
+    def _assert_both_reject(self, value, error, message):
+        for entry_point in ('If', 'Elif', 'Condition'):
+            with self.subTest(entry_point=entry_point, value=value):
+                with self.assertRaisesRegex(error, message):
+
+                    @dsl.pipeline
+                    def my_pipeline(flag: bool):
+                        if entry_point != 'Elif':
+                            with getattr(dsl, entry_point)(value):
+                                self.noop()
+                        else:
+                            with dsl.If(flag == True):
+                                self.noop()
+                            with dsl.Elif(value):
+                                self.noop()
+
+    def test_rejects_other_non_conditions(self):
+        for value in ('yes', 1, None):
+            self._assert_both_reject(value, TypeError, 'Expected a condition')
+
+    def test_rejects_constant_bool(self):
+        for value in (True, False):
+            self._assert_both_reject(value, ValueError, 'Got constant boolean')
+
+    def test_accepts_comparisons(self):
+
+        @dsl.pipeline
+        def my_pipeline(flag: bool):
+            with dsl.If(flag == True):
+                self.noop()
+            with dsl.Elif(flag == False):
+                self.noop()
+
+        spec = my_pipeline.pipeline_spec
+        dags = [spec.root.dag] + [c.dag for c in spec.components.values()]
+        conditions = [
+            task.trigger_policy.condition
+            for dag in dags
+            for task in dag.tasks.values()
+            if task.trigger_policy.condition
+        ]
+        flag = "inputs.parameter_values['pipelinechannel--flag']"
+        self.assertCountEqual(
+            conditions,
+            [
+                f'{flag} == true',
+                f'!({flag} == true) && {flag} == false',
+            ],
+        )

@@ -15,6 +15,7 @@
 package clientmanager
 
 import (
+	"strconv"
 	"testing"
 
 	mysqlStd "github.com/go-sql-driver/mysql"
@@ -111,11 +112,12 @@ func TestMySQLTargetMatchesLegacyConfig(t *testing.T) {
 func TestPostgresTargetFromConfig(t *testing.T) {
 	setConfig(t, map[string]interface{}{
 		postgresHost: "aurora-pg.example.com",
-		postgresPort: 5433,
+		postgresPort: "05433",
 		postgresUser: "kfp",
 	})
 
-	target := postgresTargetFromConfig(dbSettings())
+	target, err := postgresTargetFromConfig(dbSettings())
+	require.NoError(t, err)
 	assert.Equal(t, dbcreds.DriverPostgreSQL, target.Driver)
 	assert.Equal(t, "aurora-pg.example.com", target.Host)
 	assert.Equal(t, "5433", target.Port)
@@ -128,7 +130,9 @@ func TestPostgresTargetFromConfig(t *testing.T) {
 // connection whose sslmode was never stated, and the provider path inherits
 // both the requirement and the operator's answer to it.
 func TestPostgresTargetMatchesLegacyDefaults(t *testing.T) {
-	_, err := dbcreds.PostgreSQLConfig(postgresTargetFromConfig(dbSettings()))
+	target, err := postgresTargetFromConfig(dbSettings())
+	require.NoError(t, err)
+	_, err = dbcreds.PostgreSQLConfig(target)
 	require.Error(t, err, "an unstated sslmode must be refused, not silently disabled")
 	assert.Contains(t, err.Error(), "sslmode must be explicitly set")
 
@@ -136,8 +140,42 @@ func TestPostgresTargetMatchesLegacyDefaults(t *testing.T) {
 		postgresExtraParams: map[string]string{"sslmode": "disable"},
 	})
 
-	config, err := dbcreds.PostgreSQLConfig(postgresTargetFromConfig(dbSettings()))
+	target, err = postgresTargetFromConfig(dbSettings())
+	require.NoError(t, err)
+	config, err := dbcreds.PostgreSQLConfig(target)
 	require.NoError(t, err)
 	assert.Nil(t, config.TLSConfig, "sslmode=disable is what the legacy connection string produces")
 	assert.Empty(t, config.Password, "the credential is applied by the provider, not encoded into the connection string")
+}
+
+func TestConfiguredPostgresPort(t *testing.T) {
+	previous := viper.Get(postgresPort)
+	t.Cleanup(func() { viper.Set(postgresPort, previous) })
+	for _, tc := range []struct {
+		value any
+		want  int
+	}{
+		{nil, 5432},
+		{6432, 6432},
+		{"5432", 5432},
+		{"05432", 5432},
+		{"08080", 8080},
+		{"1", 1},
+		{"65535", 65535},
+	} {
+		viper.Set(postgresPort, tc.value)
+		port, err := configuredPostgresPort()
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, port, "port %v", tc.value)
+		target, err := postgresTargetFromConfig(dbSettings())
+		require.NoError(t, err)
+		assert.Equal(t, strconv.Itoa(tc.want), target.Port, "port %v", tc.value)
+	}
+	for _, value := range []string{"0", "-1", "+5432", "5432.0", "0x1538", "65536", "65537", "not-a-port"} {
+		viper.Set(postgresPort, value)
+		_, err := configuredPostgresPort()
+		assert.ErrorContains(t, err, value)
+		_, err = postgresTargetFromConfig(dbSettings())
+		assert.ErrorContains(t, err, value)
+	}
 }

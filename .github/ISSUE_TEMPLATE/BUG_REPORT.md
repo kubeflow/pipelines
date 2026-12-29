@@ -20,7 +20,7 @@ To find the version number, See version number shows on bottom of KFP UI left si
 ### Steps to reproduce
 
 <!--
-Specify how to reproduce the problem.
+How did you first encounter this (using KFP, running tests, or reading code)? Then give the steps to reproduce it.
 This may include information such as: a description of the process, code snippets, log output, or screenshots.
 -->
 
@@ -45,4 +45,4 @@ This may include information such as: a description of the process, code snippet
 ---
 
 <!-- Don't delete message below to encourage users to support your issue! -->
-Impacted by this bug? Give it a 👍. 
+Impacted by this bug? Give it a 👍.

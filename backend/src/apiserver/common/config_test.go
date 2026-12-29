@@ -389,6 +389,36 @@ func TestConfigWrapperDefaults(t *testing.T) {
 			expected: "",
 		},
 		{
+			name:     "GetKFPRuntimeRPCAttemptTimeout defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCAttemptTimeout() },
+			expected: "",
+		},
+		{
+			name:     "GetKFPRuntimeRPCTotalTimeout defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCTotalTimeout() },
+			expected: "",
+		},
+		{
+			name:     "GetKFPRuntimeRPCMaxAttempts defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCMaxAttempts() },
+			expected: "",
+		},
+		{
+			name:     "GetKFPRuntimeRPCInitialBackoff defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCInitialBackoff() },
+			expected: "",
+		},
+		{
+			name:     "GetKFPRuntimeRPCMaxBackoff defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCMaxBackoff() },
+			expected: "",
+		},
+		{
+			name:     "GetKFPRuntimeRPCWriteTimeout defaults to empty string",
+			getter:   func() interface{} { return GetKFPRuntimeRPCWriteTimeout() },
+			expected: "",
+		},
+		{
 			name:     "GetMetadataTLSEnabled defaults to false",
 			getter:   func() interface{} { return GetMetadataTLSEnabled() },
 			expected: false,
@@ -539,6 +569,48 @@ func TestConfigWrapperCustomValues(t *testing.T) {
 			envValue: "15s",
 			getter:   func() interface{} { return GetMLPipelineGRPCMinConnectTimeout() },
 			expected: "15s",
+		},
+		{
+			name:     "GetKFPRuntimeRPCAttemptTimeout with custom value",
+			envKey:   KFPRuntimeRPCAttemptTimeout,
+			envValue: "2s",
+			getter:   func() interface{} { return GetKFPRuntimeRPCAttemptTimeout() },
+			expected: "2s",
+		},
+		{
+			name:     "GetKFPRuntimeRPCTotalTimeout with custom value",
+			envKey:   KFPRuntimeRPCTotalTimeout,
+			envValue: "20s",
+			getter:   func() interface{} { return GetKFPRuntimeRPCTotalTimeout() },
+			expected: "20s",
+		},
+		{
+			name:     "GetKFPRuntimeRPCMaxAttempts with custom value",
+			envKey:   KFPRuntimeRPCMaxAttempts,
+			envValue: "5",
+			getter:   func() interface{} { return GetKFPRuntimeRPCMaxAttempts() },
+			expected: "5",
+		},
+		{
+			name:     "GetKFPRuntimeRPCInitialBackoff with custom value",
+			envKey:   KFPRuntimeRPCInitialBackoff,
+			envValue: "50ms",
+			getter:   func() interface{} { return GetKFPRuntimeRPCInitialBackoff() },
+			expected: "50ms",
+		},
+		{
+			name:     "GetKFPRuntimeRPCMaxBackoff with custom value",
+			envKey:   KFPRuntimeRPCMaxBackoff,
+			envValue: "2s",
+			getter:   func() interface{} { return GetKFPRuntimeRPCMaxBackoff() },
+			expected: "2s",
+		},
+		{
+			name:     "GetKFPRuntimeRPCWriteTimeout with custom value",
+			envKey:   KFPRuntimeRPCWriteTimeout,
+			envValue: "45s",
+			getter:   func() interface{} { return GetKFPRuntimeRPCWriteTimeout() },
+			expected: "45s",
 		},
 		{
 			name:     "GetMetadataTLSEnabled with custom true",
@@ -1010,4 +1082,32 @@ func TestGetServiceAccountAuthorizationMode(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestRunsGCIndexConfiguration(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	timeout, err := GetRunsGCIndexBuildTimeout()
+	require.NoError(t, err)
+	assert.Equal(t, 12*time.Hour, timeout)
+	prepareOnly, err := GetRunsGCIndexPrepareOnly()
+	require.NoError(t, err)
+	assert.False(t, prepareOnly)
+	for _, value := range []string{"", "0", "-1h", "12", "tomorrow"} {
+		viper.Set(RunsGCIndexBuildTimeout, value)
+		require.ErrorContains(t, ValidateRunsGCIndexConfig(), RunsGCIndexBuildTimeout)
+	}
+	viper.Set(RunsGCIndexBuildTimeout, "48h")
+	timeout, err = GetRunsGCIndexBuildTimeout()
+	require.NoError(t, err)
+	assert.Equal(t, 48*time.Hour, timeout)
+	for _, value := range []string{"", "tru", "yes", "2"} {
+		viper.Set(RunsGCIndexPrepareOnly, value)
+		require.ErrorContains(t, ValidateRunsGCIndexConfig(), RunsGCIndexPrepareOnly)
+	}
+	viper.Set(RunsGCIndexPrepareOnly, true)
+	require.NoError(t, ValidateRunsGCIndexConfig())
+	prepareOnly, err = GetRunsGCIndexPrepareOnly()
+	require.NoError(t, err)
+	assert.True(t, prepareOnly)
 }

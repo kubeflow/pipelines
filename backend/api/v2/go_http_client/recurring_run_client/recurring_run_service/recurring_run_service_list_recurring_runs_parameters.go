@@ -164,7 +164,7 @@ func (o *RecurringRunServiceListRecurringRunsParams) WithExperimentID(experiment
 	return o
 }
 
-// SetExperimentID adds the experimentId to the recurring run service list recurring runs params.
+// SetExperimentID adds the experimentID to the recurring run service list recurring runs params.
 func (o *RecurringRunServiceListRecurringRunsParams) SetExperimentID(experimentID *string) {
 	o.ExperimentID = experimentID
 }

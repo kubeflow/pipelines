@@ -1,5 +1,8 @@
 # Kubeflow Pipelines Kustomize Manifests
 
+For an upgrade from KFP 2.18.0 to the native metadata schema, follow the
+[MLMD upgrade guide](../../backend/src/apiserver/migration/mlmd/README.md).
+
 Kubeflow Pipelines can be installed standalone and as part of the [community distribution](https://github.com/kubeflow/community-distribution).
 [Installation Options for Kubeflow Pipelines](https://www.kubeflow.org/docs/components/pipelines/operator-guides/installation/).
 
@@ -279,6 +282,99 @@ period. When a run is failed this way, the workflow is annotated with
 `pipelines.kubeflow.org/termination-reason: ImagePullFailure` and
 `pipelines.kubeflow.org/failed-image: <image>`.
 
+## Unschedulable pod handling (opt-in)
+
+A pod whose resource requests no node can satisfy (for example more CPU, memory
+or accelerators than any node has) stays `Pending` forever, and so does the run
+behind it. The persistence agent can instead detect pods that the scheduler
+reports as unschedulable and fail the run after a grace period. This is off by
+default and independent of image pull failure handling.
+
+It is controlled by two settings on the persistence agent deployment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UNSCHEDULABLE_HANDLING_ENABLED` | `false` | Turns the check on. |
+| `UNSCHEDULABLE_GRACE_PERIOD_SEC` | `3600` | How long a pod may stay unschedulable, counted from when the agent first sees it, before the run is failed. Use a value long enough to cover node provisioning if the cluster has an autoscaler. |
+
+When a run is failed this way, the workflow is annotated with
+`pipelines.kubeflow.org/termination-reason: Unschedulable`.
+
+Like image pull failure handling, this needs permissions that the base
+persistence agent Role / ClusterRole does not carry: `get`, `list` and `watch`
+on pods, and `patch` on Argo Workflows. Each one fails differently when it is
+missing, which tells you what to check:
+
+| Missing permission | Effect | What you see in the persistence agent log |
+|---|---|---|
+| `list` on pods | The pod cache never syncs, so the agent exits after the initialization timeout (two minutes by default) and reports no workflows. | `Timed out ... waiting for the pod informer to sync` |
+| `watch` on pods | The agent starts, but the pod cache stops updating, so grace periods are judged against stale pod state. | Repeated watch errors from the pod informer. |
+| `get` on pods | Before terminating, the agent confirms the failure by reading the pod directly. That read fails, so no workflow is terminated. Reporting continues. | Warning `error checking for stuck pods: failed to confirm ... forbidden` |
+| `patch` on Argo Workflows | The agent decides to terminate a workflow but cannot. Reporting continues. | Warning `error checking for stuck pods: failed to patch workflow ... forbidden` |
+
+The wording of the watch errors comes from client-go and varies by version.
+Do not set `UNSCHEDULABLE_HANDLING_ENABLED=true` before granting all four.
+
+The `image-pull-failure-handling` components grant exactly these permissions,
+but they also turn image pull handling on. To enable unschedulable handling
+alone, grant the permissions yourself and set only the unschedulable variable.
+Add this to your kustomization (standalone installations):
+
+```yaml
+resources:
+- unschedulable-role.yaml
+
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ml-pipeline-persistenceagent
+    spec:
+      template:
+        spec:
+          containers:
+          - name: ml-pipeline-persistenceagent
+            env:
+            - name: UNSCHEDULABLE_HANDLING_ENABLED
+              value: "true"
+```
+
+with `unschedulable-role.yaml` next to it:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ml-pipeline-persistenceagent-unschedulable-role
+rules:
+- apiGroups: ["argoproj.io"]
+  resources: ["workflows"]
+  verbs: ["patch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-pipeline-persistenceagent-unschedulable-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ml-pipeline-persistenceagent-unschedulable-role
+subjects:
+- kind: ServiceAccount
+  name: ml-pipeline-persistenceagent
+```
+
+Multi-user installations, whose persistence agent watches every namespace,
+need a `ClusterRole` and `ClusterRoleBinding` with the same rules instead of
+the `Role` and `RoleBinding`. The role and binding names above differ from the
+image pull components' names, so both can be installed together. If you
+already include an `image-pull-failure-handling` component, the permissions are
+already granted and you only need to set the two variables.
+
 ## Artifact download responses
 
 Artifact download routes return S3 and MinIO objects without extracting archive
@@ -311,18 +407,14 @@ server's object-store environment, so custom stores must also be listed in
 `AWS_S3_ENDPOINT` directly may put the port in that value or set
 `AWS_S3_PORT`; if both specify a port, they must agree.
 
-Archived pod logs retrieved from workflow status also require an exact match
-with a configured MinIO or AWS origin, or an entry in `ALLOWED_ARTIFACT_ENDPOINTS`.
-For a Kubernetes service configured through `MINIO_HOST` and `MINIO_NAMESPACE`,
-the server also trusts the exact `.svc` and `CLUSTER_DOMAIN` hostnames generated
-by the Argo controller and profile repositories, using `MINIO_SSL` and
-`MINIO_PORT`. This preserves stock archived logs without extra allowlist entries.
-Custom profile-controller `OBJECT_STORE_HOST` and `CLUSTER_DOMAIN` settings must
-match the frontend's `MINIO_HOST` and `CLUSTER_DOMAIN`, or their origins must be
-listed explicitly. External hostnames do not receive generated service aliases.
-The server rejects other workflow-supplied endpoints before selecting credentials
-or contacting storage. If configured, the operator's archive bucket remains
-available as the final log-retrieval fallback.
+Authenticated archived-log reads use the operator-selected archive store and
+bucket after API `readLog` authorization. Workflow endpoint hints must match that
+store or its exact configured Kubernetes service aliases (`.svc` and
+`CLUSTER_DOMAIN`, using `MINIO_SSL` and `MINIO_PORT`). General
+`ALLOWED_ARTIFACT_ENDPOINTS` entries do not authorize another log store or bucket.
+Configure the selected store itself for custom storage. Native namespace/workflow
+path validation also applies; see [pod-log configuration](../../frontend/README.md#pod-log-access).
+Standalone artifact/log endpoint handling otherwise retains its existing behavior.
 
 ### Upgrade example: custom S3 storage
 
@@ -392,17 +484,17 @@ updated rollout to complete before testing a custom artifact preview or download
 Standalone installations only need the UI restart. Preserve these settings in the
 manifests used for future upgrades.
 
-Archived logs have a separate credential constraint: for runs outside the UI
-server's namespace, the shared UI uses its own `MINIO_ACCESS_KEY` and
-`MINIO_SECRET_KEY`, rather than reading the workflow's tenant Secret. An allowed
-log endpoint must accept those credentials and permit reads of the archived log
-objects. Alternatively, configure the operator-owned archive fallback. Enabling
-artifact proxies does not change this shared-UI pod-log credential behavior; do
-not grant the shared UI broad access to tenant Secrets to work around it.
+Authenticated archived logs use the operator-selected UI storage credentials,
+not a Workflow-supplied tenant Secret. Keep `ARGO_ARCHIVE_LOGS=true`, the archive
+bucket, and `KFP_LOG_ARCHIVE_KEY_FORMAT` consistent with the configured store and
+the actual namespace/workflow-partitioned objects. The shipped layout is supported
+without moving old logs. Enabling artifact proxies does not change this shared-UI
+log credential behavior; do not grant broad access to tenant Secrets as a workaround.
 
 Validate both an artifact read and an archived-log read after migration. An
-unlisted artifact endpoint returns HTTP 400; an unlisted workflow log endpoint
-returns HTTP 500 if no configured archive fallback succeeds. Both errors identify
-`ALLOWED_ARTIFACT_ENDPOINTS`. Live Kubernetes pod logs may still succeed, so verify
-an archived log after the original pod is gone. Keep the exact-origin, TLS, and
-namespace restrictions enabled during this verification.
+unlisted artifact endpoint returns HTTP 400. An unauthorized archived-log
+location returns HTTP 403 without an unchecked storage fallback; namespace
+Viewer access or endpoint allowlisting alone cannot authorize it. Verify an
+archived native run after its Pod is gone, as live logs do not exercise this path.
+See [pod-log configuration](../../frontend/README.md#pod-log-access) for imported
+histories, custom layouts, and the coordinated UI/API rollout.

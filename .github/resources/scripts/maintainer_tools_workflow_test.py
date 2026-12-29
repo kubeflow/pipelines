@@ -14,11 +14,12 @@
 # limitations under the License.
 """Keep native tooling checks ahead of shared-tag publication."""
 
+import fnmatch
 import unittest
 from pathlib import Path
 
 import yaml
-from artifact_workflow_test_support import evaluate
+from artifact_workflow_test_support import evaluate, render
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/build-tools-images.yml'
@@ -214,8 +215,8 @@ class MaintainerToolsWorkflowTest(unittest.TestCase):
             set(self.publish['needs']), {'build-tools', 'compare-generated'}
         )
         comparison = self.step_running(self.compare, 'diff -ru')
-        self.assertIn('tool-output-amd64-$RUN_ATTEMPT', comparison['run'])
-        self.assertIn('tool-output-arm64-$RUN_ATTEMPT', comparison['run'])
+        self.assertIn('tool-output-amd64-$OUTPUT_SCOPE', comparison['run'])
+        self.assertIn('tool-output-arm64-$OUTPUT_SCOPE', comparison['run'])
         for job in (
             self.check,
             self.build,
@@ -275,11 +276,65 @@ class MaintainerToolsWorkflowTest(unittest.TestCase):
                             build == comparison == 'success' and not cancelled,
                         )
 
-    def test_artifacts_are_scoped_to_same_run_attempt(self):
+    def test_partial_retry_finds_both_check_outputs(self) -> None:
+        upload = self.step_using(self.native_build, 'actions/upload-artifact')[
+            'with'
+        ]
+        check_inputs = self.step_using(self.check, BUILD_ACTION)['with']
+        download = self.step_using(
+            self.compare, './.github/actions/download-artifact-with-retry'
+        )['with']
+        github = {'run_id': '49144237980', 'run_attempt': '2'}
+        context = {
+            'github': github,
+            'needs': {'build-tools-check': {'result': 'success'}},
+        }
+        context['env'] = {
+            key: render(value, context)
+            for key, value in self.compare.get('env', {}).items()
+        }
+        pattern = render(download['pattern'], context)
+        # AMD64 was successful on attempt 1. Only ARM64 reran.
+        for arch, attempt in [('amd64', '1'), ('arm64', '2')]:
+            producer = {
+                'github': dict(github, run_attempt=attempt),
+                'inputs': dict(check_inputs, arch=arch),
+            }
+            name = render(upload['name'], producer)
+            self.assertTrue(fnmatch.fnmatchcase(name, pattern), (name, pattern))
+            self.assertEqual(name, f'tool-output-{arch}-49144237980')
+            self.assertEqual(
+                evaluate(upload['overwrite'], producer), attempt != '1'
+            )
+
+    def test_publication_artifacts_are_scoped_to_same_run_attempt(self) -> None:
         action = './.github/actions/download-artifact-with-retry'
         generated = self.step_using(self.compare, action)['with']
+        github = {'run_id': '49144237980', 'run_attempt': '2'}
+        producer = {
+            'github': github,
+            'inputs': dict(
+                self.step_using(self.build, BUILD_ACTION)['with'], arch='amd64'
+            ),
+        }
+        upload = self.step_using(self.native_build, 'actions/upload-artifact')[
+            'with'
+        ]
         self.assertEqual(
-            generated['pattern'], 'tool-output-*-${{ github.run_attempt }}'
+            render(upload['name'], producer), 'tool-output-amd64-2'
+        )
+        self.assertEqual(render(upload['overwrite'], producer), 'false')
+        self.assertEqual(upload['if-no-files-found'], 'error')
+        scope = evaluate(
+            self.compare['env']['OUTPUT_SCOPE'],
+            {
+                'github': github,
+                'needs': {'build-tools-check': {'result': 'skipped'}},
+            },
+        )
+        self.assertEqual(
+            render(generated['pattern'], {'env': {'OUTPUT_SCOPE': scope}}),
+            'tool-output-*-2',
         )
         self.assertNotEqual(generated.get('merge-multiple'), 'true')
         digests = self.step_using(self.publish, action)['with']
@@ -287,7 +342,7 @@ class MaintainerToolsWorkflowTest(unittest.TestCase):
             digests['pattern'], 'tool-digests-*-${{ github.run_attempt }}'
         )
         self.assertEqual(digests['merge-multiple'], 'true')
-        for job in (self.build, self.native_build, self.publish):
+        for job in (self.build, self.publish):
             for step in job['steps']:
                 if step.get('uses', '').startswith('actions/upload-artifact@'):
                     self.assertIn(

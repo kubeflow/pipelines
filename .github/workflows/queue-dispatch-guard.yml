@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Validate exact queue dispatch identity
+        id: identity
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           QUEUE_HEAD_SHA: ${{ inputs.queue_head_sha }}
@@ -37,7 +38,14 @@ jobs:
                 !sha.test(base || '')) throw new Error('Invalid merge queue dispatch identity');
             for (const [ref, expected] of [[context.ref, head], [`refs/heads/${branch}`, base]]) {
               const {data} = await github.rest.git.getRef({...context.repo, ref: ref.slice('refs/'.length)});
+              if (ref !== context.ref && data.ref === ref && data.object?.type === 'commit' &&
+                  sha.test(data.object.sha) && data.object.sha !== expected) {
+                core.setOutput('stale_base', 'true');
+              }
               if (data.ref !== ref || data.object?.type !== 'commit' || data.object.sha !== expected) {
                 throw new Error('Queue candidate or base changed before dispatch validation');
               }
             }
+      - name: Stale queue base ${{ inputs.queue_base_sha }}
+        if: failure() && steps.identity.outputs.stale_base == 'true'
+        run: echo "The queue base moved before dispatch validation."

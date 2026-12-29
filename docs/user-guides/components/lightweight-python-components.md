@@ -79,13 +79,14 @@ def sin(val: float = 3.14) -> float:
 
 `pip_index_urls` exposes the ability to pip install `packages_to_install` from package indices other than the default [PyPI.org][pypi-org].
 
-When you set `pip_index_urls`, KFP passes these indices to [`pip install`][pip-install]'s [`--index-url`][pip-index-url] and [`--extra-index-url`][pip-extra-index-url] options. It also sets each index as a `--trusted-host`.
+When you set `pip_index_urls`, KFP passes these indices to [`pip install`][pip-install]'s [`--index-url`][pip-index-url] and [`--extra-index-url`][pip-extra-index-url] options. To trust a specific mirror, set `pip_trusted_hosts` to its hostname or IP address, optionally with a port. Use brackets for an IPv6 address with a port, for example `[2001:db8::1]:8443`. KFP omits trusted hosts when no index URL is configured.
 
 Take the following component:
 
 ```python
 @dsl.component(packages_to_install=['custom-ml-package==0.0.1', 'numpy==1.21.6'],
-               pip_index_urls=['http://myprivaterepo.com/simple', 'http://pypi.org/simple'],
+               pip_index_urls=['http://myprivaterepo.com/simple', 'https://pypi.org/simple'],
+               pip_trusted_hosts=['myprivaterepo.com'],
 )
 def comp():
     from custom_ml_package import model_trainer
@@ -96,7 +97,7 @@ def comp():
 These arguments approximately translate to the following `pip install` command:
 
 ```sh
-pip install custom-ml-package==0.0.1 numpy==1.21.6 kfp==2 --index-url http://myprivaterepo.com/simple --trusted-host http://myprivaterepo.com/simple --extra-index-url http://pypi.org/simple --trusted-host http://pypi.org/simple
+pip install custom-ml-package==0.0.1 numpy==1.21.6 kfp==2 --index-url http://myprivaterepo.com/simple --extra-index-url https://pypi.org/simple --trusted-host myprivaterepo.com
 ```
 
 Note that when you set `pip_index_urls`, KFP does not include `'https://pypi.org/simple'` automatically. If you wish to pip install packages from a private repository _and_ the default public repository, you should include both the private and default URLs as shown in the preceding component `comp`.
@@ -139,7 +140,7 @@ def quick_add(input_one: int, input_two: int):
 #### embedded_artifact_path
 
 `embedded_artifact_path` is an optional path that can be used to embed a local directory or file into the component. At runtime the embedded content is extracted into a temporary
-directory and made available via parameters annotated as `dsl.EmbeddedInput[T]`. 
+directory and made available via parameters annotated as `dsl.EmbeddedInput[T]`.
 
 For a directory, the injected artifact's `path` points to the extraction root (temp directory containing the directory's contents)
 

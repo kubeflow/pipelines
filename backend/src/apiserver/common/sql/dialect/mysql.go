@@ -115,3 +115,8 @@ func (mysqlDialect) FinalizeSelect(builder sq.SelectBuilder) (string, []interfac
 func (mysqlDialect) SelectForUpdate(query string) string {
 	return query + " FOR UPDATE"
 }
+
+func (mysqlDialect) SelectForShare(query string) string {
+	// MySQL and MariaDB both support this shared locking read. MariaDB 10.11 rejects FOR SHARE.
+	return query + " LOCK IN SHARE MODE"
+}

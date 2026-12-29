@@ -14,8 +14,10 @@
 # limitations under the License.
 """Exercise runtime archive recovery without registry or GitHub access."""
 
+import ast
 import json
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -256,6 +258,26 @@ if arguments[0] == 'save':
         ]
         return result, commands
 
+    def test_modelcar_fixture_matches_importer(self):
+        fixture = (
+            ROOT / 'test_data/sdk_compiled_pipelines/valid/critical/modelcar'
+        )
+        # Read the component's literal without importing the SDK or compiling it.
+        tree = ast.parse((fixture / 'modelcar.py').read_text())
+        expected = [
+            ast.literal_eval(node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == 'expected_files'
+                for t in node.targets
+            )
+        ]
+        commands = (fixture / 'Dockerfile').read_text().split('RUN ', 1)[1]
+        names = re.findall(r'\b[\w-]+\.(?:json|txt|safetensors)\b', commands)
+        self.assertEqual(len(expected), 1)
+        self.assertCountEqual(names, expected[0])
+
     def test_builds_both_archives_from_checked_out_inventory(self):
         result, commands = self.run_build()
 
@@ -282,6 +304,7 @@ if arguments[0] == 'save':
             'test_data/sdk_compiled_pipelines/valid/critical/modelcar/Dockerfile',
             builds[0],
         )
+        self.assertIn('--network=none', builds[0])
         self.assertIn(MODELCAR_IMAGE, builds[0])
         saves = [command for command in commands if command[0] == 'save']
         self.assertEqual(len(saves), 2)

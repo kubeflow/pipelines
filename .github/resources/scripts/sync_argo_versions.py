@@ -24,21 +24,16 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-SEMVER_PATTERN = re.compile(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)')
-ARGO_VERSION_LINE = re.compile(r'^\s*argo_version:\s*(.*)$', re.MULTILINE)
+SEMVER_PATTERN = re.compile(
+    r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+)
 MODULE_PATTERN = re.compile(
     r'(?m)^[ \t]*(?:require[ \t]+)?(github\.com/argoproj/argo-workflows/v(\d+))[ \t]+'
     r'(v\d+\.\d+\.\d+)(?:[ \t]+//[^\n]*)?[ \t]*$'
 )
 VERSION_PATH = Path('third_party/argo/VERSION')
-WORKFLOW_PATHS = (
-    Path('.github/workflows/e2e-test.yml'),
-    Path('.github/workflows/api-server-tests.yml'),
-)
-CI_REFERENCE_PATHS = WORKFLOW_PATHS + (
-    Path('.github/resources/runtime-base-images.txt'),
-    Path('AGENTS.md'),
-)
+PRELOAD_PATH = Path('.github/resources/runtime-base-images.txt')
+COMPATIBILITY_PATH = Path('third_party/argo/COMPATIBILITY_VERSION')
 MANIFEST_ROOT = Path('manifests/kustomize/third-party/argo')
 MANIFEST_REFS = (
     (MANIFEST_ROOT / 'base/kustomization.yaml', 1),
@@ -64,87 +59,74 @@ def _read_version(path: Path) -> str:
     return _validate_version(path.read_text(encoding='utf-8').strip())
 
 
-def _workflow_versions(repo_root: Path) -> List[str]:
-    versions = set()
-    for relative_path in WORKFLOW_PATHS:
-        contents = (repo_root / relative_path).read_text(encoding='utf-8')
-        workflow_versions = set()
-        for value in ARGO_VERSION_LINE.findall(contents):
-            tokens = re.findall(
-                r"""(?<![A-Za-z0-9_.])v[0-9][^\s,\]\"']*""",
-                value.split('#', 1)[0],
-            )
-            workflow_versions.update(
-                _validate_version(token) for token in tokens
-            )
-        if len(workflow_versions) != 2:
-            raise ValueError(
-                f'{relative_path}: expected exactly two Argo versions; restore '
-                f'both supported workflow lanes, found {sorted(workflow_versions, key=_version_key)}'
-            )
-        versions.update(workflow_versions)
-    return sorted(versions, key=_version_key)
+def _runtime_versions(
+    repo_root: Path, version: Optional[str] = None
+) -> Tuple[str, str]:
+    current = (
+        _read_version(repo_root / VERSION_PATH)
+        if version is None
+        else _validate_version(version)
+    )
+    retained = _read_version(repo_root / COMPATIBILITY_PATH)
+    if _version_key(retained)[0] != _version_key(current)[0]:
+        raise ValueError(
+            'COMPATIBILITY_VERSION and VERSION must share a major release'
+        )
+    if _version_key(retained)[:2] >= _version_key(current)[:2]:
+        raise ValueError(
+            'COMPATIBILITY_VERSION must select an older minor release than VERSION: '
+            f'{retained} and {current}'
+        )
+    if _version_key(retained)[1] + 1 != _version_key(current)[1]:
+        raise ValueError(
+            'Set COMPATIBILITY_VERSION to a patch of the preceding minor '
+            f'before upgrading to {current}'
+        )
+    return retained, current
 
 
 def synchronized_contents(
     repo_root: Path, version: Optional[str] = None
 ) -> Dict[Path, str]:
-    current_version = (
-        _validate_version(version)
-        if version
-        else _read_version(repo_root / VERSION_PATH)
+    retained, current = _runtime_versions(repo_root, version)
+    path = repo_root / PRELOAD_PATH
+    contents = path.read_text(encoding='utf-8')
+    images = (
+        'quay.io/argoproj/workflow-controller',
+        'quay.io/argoproj/argoexec',
     )
-    compatibility_version = _read_version(
-        repo_root / 'third_party/argo/COMPATIBILITY_VERSION'
-    )
-    if _version_key(compatibility_version) >= _version_key(current_version):
-        raise ValueError(
-            'COMPATIBILITY_VERSION must be older than VERSION: '
-            f'{compatibility_version} >= {current_version}'
-        )
-    existing_versions = _workflow_versions(repo_root)
-    if len(existing_versions) != 2:
-        raise ValueError(
-            'expected exactly two Argo versions in CI matrices, '
-            f'found {existing_versions}'
-        )
-    replacements = {
-        existing_versions[0]: compatibility_version,
-        existing_versions[1]: current_version,
-    }
-    replacement_pattern = re.compile(
-        r'(?<![A-Za-z0-9_.+@-])(?:'
-        + '|'.join(re.escape(v) for v in replacements)
-        + r')(?![A-Za-z0-9_.+@-])'
-    )
-    synchronized = {}
-    for relative_path in CI_REFERENCE_PATHS:
-        path = repo_root / relative_path
-        contents = path.read_text(encoding='utf-8')
-        synchronized[path] = replacement_pattern.sub(
-            lambda match: replacements[match.group(0)], contents
-        )
-    preload_path = repo_root / '.github/resources/runtime-base-images.txt'
-    images = ('workflow-controller', 'argoexec')
-    observed = [
+    entries = [
         line.strip()
-        for line in synchronized[preload_path].splitlines()
+        for line in contents.splitlines()
         if re.match(
             r'quay\.io/argoproj/(?:workflow-controller|argoexec)(?:[:@]|$)',
             line.strip(),
         )
     ]
-    expected = [
-        f'quay.io/argoproj/{image}:{release}'
-        for image in images
-        for release in (compatibility_version, current_version)
-    ]
-    if sorted(observed) != sorted(expected):
+    tags = {entry.partition(':')[2] for entry in entries}
+    if (
+        len(tags) != 2
+        or any(not SEMVER_PATTERN.fullmatch(tag) for tag in tags)
+        or sorted(entries)
+        != sorted(f'{image}:{tag}' for image in images for tag in tags)
+    ):
         raise ValueError(
             'runtime-base-images.txt must contain exactly the current and '
             'compatibility controller and executor images with stable tags'
         )
-    return synchronized
+    # Replace only the two Argo image pairs, leaving other images on the same tag alone.
+    older, newer = sorted(tags, key=_version_key)
+    replacements = {
+        f'{image}:{old}': f'{image}:{new}'
+        for image in images
+        for old, new in ((older, retained), (newer, current))
+    }
+    lines = contents.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        entry = line.strip()
+        if entry in replacements:
+            lines[index] = line.replace(entry, replacements[entry])
+    return {path: ''.join(lines)}
 
 
 def _replace_pin(
@@ -256,6 +238,35 @@ def _tidied_module(
         sum_path.unlink(missing_ok=True)
 
 
+def _updated_readme(repo_root: Path, target: str) -> str:
+    retained, target = _runtime_versions(repo_root, target)
+    older = retained.rsplit('.', 1)[0]
+    newer = target.rsplit('.', 1)[0]
+    readme = (repo_root / 'README.md').read_text(encoding='utf-8')
+    readme, count = re.subn(
+        r'(?m)^([ \t]*\|[ \t]*Argo Workflows[ \t]*\|[ \t]*)'
+        r'v[0-9]+\.[0-9]+([ \t]*,[ \t]*)v[0-9]+\.[0-9]+([ \t]*\|[ \t]*)$',
+        rf'\g<1>{older}\g<2>{newer}\g<3>',
+        readme,
+    )
+    if count != 1:
+        raise ValueError(
+            'README.md must contain one Argo Workflows compatibility row'
+        )
+    readme, count = re.subn(
+        r'This branch supports Argo Workflows \d+\.\d+\.x and \d+\.\d+\.x,\n'
+        r'> tested at \d+\.\d+\.\d+ and \d+\.\d+\.\d+ respectively\.',
+        f'This branch supports Argo Workflows {older[1:]}.x and {newer[1:]}.x,\n'
+        f'> tested at {retained[1:]} and {target[1:]} respectively.',
+        readme,
+    )
+    if count != 1:
+        raise ValueError(
+            'README.md must contain one Argo Workflows compatibility notice'
+        )
+    return readme
+
+
 def planned_contents(
     repo_root: Path, scope: str, version: Optional[str] = None
 ) -> Dict[Path, str]:
@@ -265,6 +276,10 @@ def planned_contents(
         raise ValueError('--version requires --scope all')
     current = _read_version(repo_root / VERSION_PATH)
     target = _validate_version(version) if version is not None else current
+    if _version_key(current)[0] != _version_key(target)[0]:
+        raise ValueError(
+            f'Argo major upgrades require a code migration: {current} -> {target}'
+        )
     planned = (
         synchronized_contents(repo_root, target)
         if scope in ('all', 'ci')
@@ -311,6 +326,7 @@ def planned_contents(
                 contents, prefix, target, relative_path, count
             )
     if scope in ('all', 'docs'):
+        planned[repo_root / 'README.md'] = _updated_readme(repo_root, target)
         path = repo_root / 'third_party/argo/UPGRADE.md'
         planned[path] = _replace_pin(
             path.read_text(encoding='utf-8'), 'ARGO_TAG=', target, path
@@ -359,9 +375,21 @@ def main() -> int:
         default='ci',
     )
     parser.add_argument('--version')
+    parser.add_argument(
+        '--github-output',
+        action='store_true',
+        help='Print validated runtime pins for GitHub Actions without editing files',
+    )
     args = parser.parse_args()
     repo_root = Path(__file__).resolve().parents[3]
     try:
+        if args.github_output:
+            if args.check or args.version is not None or args.scope != 'ci':
+                parser.error('--github-output reads the checked-in pins only')
+            retained, current = _runtime_versions(repo_root)
+            print(f'argo_version={current}')
+            print(f'argo_compatibility_version={retained}')
+            return 0
         changed_paths = sync(
             repo_root, check=args.check, scope=args.scope, version=args.version
         )

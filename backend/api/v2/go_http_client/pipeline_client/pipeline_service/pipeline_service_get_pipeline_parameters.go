@@ -130,7 +130,7 @@ func (o *PipelineServiceGetPipelineParams) WithPipelineID(pipelineID string) *Pi
 	return o
 }
 
-// SetPipelineID adds the pipelineId to the pipeline service get pipeline params.
+// SetPipelineID adds the pipelineID to the pipeline service get pipeline params.
 func (o *PipelineServiceGetPipelineParams) SetPipelineID(pipelineID string) {
 	o.PipelineID = pipelineID
 }

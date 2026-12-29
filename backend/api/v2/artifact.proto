@@ -172,6 +172,11 @@ message CreateArtifactRequest {
   // new artifact row so reimport=true and ordinary outputs may intentionally
   // create duplicates.
   bool reuse_if_exists = 7;
+
+  // Optional. A caller-generated operation ID used to make artifact creation
+  // idempotent across RPC retries. The same operation ID is scoped to the
+  // namespace, run, and task.
+  string operation_id = 4;
 }
 
 message CreateArtifactsBulkRequest {
@@ -202,7 +207,8 @@ message ListArtifactRequest {
   int32 page_size = 3;
 
   // Sorting order in form of "field_name", "field_name asc" or "field_name desc".
-  // Ascending by default.
+  // Ascending by default. Sorting by JSON-valued fields such as metadata
+  // is not supported.
   string sort_by = 4;
 
   // A url-encoded, JSON-serialized filter protocol buffer (see
@@ -236,6 +242,9 @@ message ListArtifactTasksRequest {
 
   string page_token = 5;
   int32 page_size = 6;
+
+  // Sort by a scalar field. Sorting by the JSON-valued producer field
+  // is not supported.
   string sort_by = 7;
   string filter = 8;
 }

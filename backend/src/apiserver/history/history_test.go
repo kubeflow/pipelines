@@ -87,6 +87,23 @@ func count(t *testing.T, db *gorm.DB, value any) int64 {
 	return result
 }
 
+func TestHistoryImportWithDeferredCacheColumn(t *testing.T) {
+	ctx := context.Background()
+	source, dest := database(t), database(t)
+	fixture(t, source)
+	require.NoError(t, dest.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID").Error)
+	opts := ImportOptions{NamePrefix: "retired-"}
+	require.NoError(t, source.Exec("UPDATE tasks SET CachedTaskUUID='z-parent' WHERE UUID='a-child'").Error)
+	_, err := Import(ctx, dest, exportFixture(t, source), opts)
+	require.ErrorContains(t, err, "Destination tasks do not support cached task provenance yet")
+	require.Zero(t, count(t, dest, &model.Run{}))
+	require.NoError(t, source.Exec("UPDATE tasks SET CachedTaskUUID=NULL WHERE UUID='a-child'").Error)
+
+	result, err := Import(ctx, dest, exportFixture(t, source), opts)
+	require.NoError(t, err)
+	require.Equal(t, Result{Imported: 1}, result)
+}
+
 func TestImportIntoPopulatedDatabaseAndRepeat(t *testing.T) {
 	source, dest := database(t), database(t)
 	fixture(t, source)

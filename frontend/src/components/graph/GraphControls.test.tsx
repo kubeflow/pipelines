@@ -6,12 +6,16 @@ import GraphControls, { GraphControlsProps } from './GraphControls';
 
 const mocked = vi.hoisted(() => ({
   viewport: { zoomIn: vi.fn(), zoomOut: vi.fn(), fitView: vi.fn() },
-  store: { transform: [0, 0, 1], minZoom: 0.05, maxZoom: 2 },
+  options: { minZoom: 0.05, maxZoom: 2 },
+  transform: [0, 0, 1],
 }));
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   useReactFlow: () => mocked.viewport,
-  useStore: (selector: (state: typeof mocked.store) => unknown) => selector(mocked.store),
+  useOptionsStore: (selector: (state: typeof mocked.options) => unknown) =>
+    selector(mocked.options),
+  useViewportStore: (selector: (state: { transform: number[] }) => unknown) =>
+    selector({ transform: mocked.transform }),
 }));
 
 function props(): GraphControlsProps {
@@ -28,7 +32,7 @@ function props(): GraphControlsProps {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
-  mocked.store.transform[2] = 1;
+  mocked.transform[2] = 1;
 });
 afterEach(() => {
   cleanup();
@@ -112,10 +116,10 @@ it('retains the 500ms delay when moving between icons and explains disabled acti
 });
 
 it('respects zoom limits without disabling fit or expansion controls', () => {
-  mocked.store.transform[2] = mocked.store.maxZoom;
+  mocked.transform[2] = mocked.options.maxZoom;
   const { rerender } = render(<GraphControls {...props()} />);
   expect(screen.getByRole('button', { name: 'Zoom in' })).toBeDisabled();
-  mocked.store.transform[2] = mocked.store.minZoom;
+  mocked.transform[2] = mocked.options.minZoom;
   rerender(<GraphControls {...props()} />);
   expect(screen.getByRole('button', { name: 'Zoom out' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Fit view' })).not.toBeDisabled();

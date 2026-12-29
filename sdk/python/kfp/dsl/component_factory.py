@@ -17,10 +17,12 @@ import errno
 import gzip
 import inspect
 import io
+import ipaddress
 import itertools
 import os
 import pathlib
 import re
+import shlex
 import tarfile
 import textwrap
 import typing
@@ -88,6 +90,59 @@ def _python_function_name_to_component_name(name):
     return name_with_spaces[0].upper() + name_with_spaces[1:]
 
 
+class InvalidTrustedHostError(ValueError):
+    """A trusted-host option cannot be written to a pip command."""
+
+
+def _is_valid_trusted_host(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    # A bare IPv6 address has no port. Brackets disambiguate an IPv6 port.
+    if not value.startswith('[') and value.count(':') > 1:
+        ipv6 = value
+    else:
+        match = re.fullmatch(
+            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::0*([0-9]{1,5}))?',
+            value,
+        )
+        if not match:
+            return False
+        hostname, ipv6, port = match.groups()
+        if port is not None and not 1 <= int(port) <= 65535:
+            return False
+    if ipv6 is not None:
+        # IPv6Address permits arbitrary text as a scope ID.
+        _, separator, scope = ipv6.partition('%')
+        if separator and not re.fullmatch(r'[A-Za-z0-9_.-]+', scope):
+            return False
+        try:
+            ipaddress.IPv6Address(ipv6)
+        except ipaddress.AddressValueError:
+            return False
+        return True
+    labels = hostname.removesuffix('.').split('.')
+    return all(
+        label and len(label) <= 63 and label[0] != '-' and label[-1] != '-'
+        for label in labels
+    )
+
+
+def validate_pip_trusted_hosts(hosts: Optional[List[str]]) -> None:
+    if hosts is None:
+        return
+    if not isinstance(hosts, (list, tuple)):
+        raise InvalidTrustedHostError(
+            'pip_trusted_hosts must be a list of host strings.'
+        )
+    for index, host in enumerate(hosts):
+        if not _is_valid_trusted_host(host):
+            raise InvalidTrustedHostError(
+                f'pip_trusted_hosts[{index}] must be a hostname or IP address. '
+                'Use brackets for an IPv6 address with a port. '
+                'Ports must be between 1 and 65535.'
+            )
+
+
 def make_index_url_options(
     pip_index_urls: Optional[List[str]], pip_trusted_hosts: Optional[List[str]]
 ) -> str:
@@ -114,18 +169,20 @@ def make_index_url_options(
     if not pip_index_urls:
         return ''
 
+    validate_pip_trusted_hosts(pip_trusted_hosts)
+
     index_url = pip_index_urls[0]
     extra_index_urls = pip_index_urls[1:]
 
-    options = [f'--index-url {index_url}']
+    options = [f'--index-url {shlex.quote(index_url)}']
     options.extend(
-        f'--extra-index-url {extra_index_url}'
+        f'--extra-index-url {shlex.quote(extra_index_url)}'
         for extra_index_url in extra_index_urls
     )
 
     if pip_trusted_hosts:
         options.extend(
-            f'--trusted-host {trusted_host}'
+            f'--trusted-host {shlex.quote(trusted_host)}'
             for trusted_host in pip_trusted_hosts
         )
 
@@ -337,7 +394,11 @@ def get_name_to_specs(
             type_string = type_utils._annotation_to_type_struct(annotation)
             name_to_input_specs[
                 maybe_make_unique(name, list(name_to_input_specs))
-            ] = make_input_spec(type_string, func_param)
+            ] = make_input_spec(
+                type_string,
+                func_param,
+                literals=type_utils.get_literal_values(annotation),
+            )
 
     ### handle return annotations ###
     return_ann = signature.return_annotation
@@ -414,9 +475,23 @@ def make_output_spec(annotation: Any) -> structures.OutputSpec:
 
 
 def make_input_spec(
-    annotation: Any, inspect_param: inspect.Parameter
+    annotation: Any,
+    inspect_param: inspect.Parameter,
+    literals: Optional[Union[List[str], List[int], List[float]]] = None,
 ) -> structures.InputSpec:
-    """Makes an InputSpec from a cleaned output annotation."""
+    """Makes an InputSpec from a cleaned output annotation.
+
+    Args:
+        annotation: The input's type annotation. By the time this is called,
+            callers in `get_name_to_specs` have already converted most
+            parameter-type annotations (str, int, List[...], Literal[...],
+            etc.) to their compiled type-struct string, so `literals` must be
+            extracted from the original annotation by the caller and passed
+            in explicitly rather than derived here.
+        inspect_param: The `inspect.Parameter` for this input.
+        literals: The input's allowed values, if it was declared with a
+            `typing.Literal[...]` annotation.
+    """
     annotation = canonicalize_annotation(annotation)
     input_output_spec_args = make_input_output_spec_args(annotation)
 
@@ -448,6 +523,7 @@ def make_input_spec(
         **input_output_spec_args,
         default=default,
         optional=optional,
+        literals=literals,
     )
 
 
@@ -531,6 +607,26 @@ CONTAINERIZED_PYTHON_COMPONENT_COMMAND = [
 ]
 
 
+# 1980-02-01T00:00:00Z. Extracted files get this mtime, and ZIP cannot store a
+# timestamp before 1980 in any time zone.
+_EMBEDDED_ARCHIVE_MEMBER_MTIME = 318211200
+
+
+def _remove_host_metadata(tar_info: tarfile.TarInfo) -> tarfile.TarInfo:
+    """Remove the metadata that differs between hosts and checkouts.
+
+    The archive is part of the component command, which is part of the
+    cache key. The file mode stays, so that an executable stays
+    executable.
+    """
+    tar_info.mtime = _EMBEDDED_ARCHIVE_MEMBER_MTIME
+    tar_info.uid = 0
+    tar_info.gid = 0
+    tar_info.uname = ''
+    tar_info.gname = ''
+    return tar_info
+
+
 def _safe_add_to_tar(
     tar: tarfile.TarFile,
     root: pathlib.Path,
@@ -553,7 +649,9 @@ def _safe_add_to_tar(
     resolved_root = root.resolve()
 
     if resolved_root.is_file():
-        tar.add(str(resolved_root), arcname=arcname)
+        tar.add(
+            str(resolved_root), arcname=arcname, filter=_remove_host_metadata
+        )
         return
 
     if not resolved_root.is_dir():
@@ -583,7 +681,12 @@ def _safe_add_to_tar(
                     f'Directory symlinks are not supported: {current}'
                 )
 
-            tar.add(str(resolved), arcname=arc_prefix, recursive=False)
+            tar.add(
+                str(resolved),
+                arcname=arc_prefix,
+                recursive=False,
+                filter=_remove_host_metadata,
+            )
             for child in sorted(resolved.iterdir()):
                 child_arc = (
                     f'{arc_prefix}/{child.name}'
@@ -598,7 +701,9 @@ def _safe_add_to_tar(
                 raise ValueError(
                     f'Path escapes artifact tree: {current} -> {resolved}'
                 )
-            tar.add(str(resolved), arcname=arc_prefix)
+            tar.add(
+                str(resolved), arcname=arc_prefix, filter=_remove_host_metadata
+            )
         else:
             raise ValueError(f'Unsupported file type: {current}')
 
@@ -649,7 +754,18 @@ def _get_command_and_args_for_lightweight_component(
 
         archive_bytes = buf.getvalue()
 
-        compressed_bytes = gzip.compress(archive_bytes)
+        # The archive is part of the cache key, so the gzip header must not
+        # hold the compile time or the host OS. mtime=0 removes the compile
+        # time. gzip.GzipFile is used because gzip.compress(mtime=0) writes
+        # the host OS into the header on Python versions before 3.13. The
+        # level is set because the default level differs between Python
+        # versions.
+        compressed_buf = io.BytesIO()
+        with gzip.GzipFile(
+            fileobj=compressed_buf, mode='wb', compresslevel=9, mtime=0
+        ) as gzip_file:
+            gzip_file.write(archive_bytes)
+        compressed_bytes = compressed_buf.getvalue()
         compressed_size_mb = len(compressed_bytes) / (1024 * 1024)
         if compressed_size_mb > 1:
             warnings.warn(
@@ -771,7 +887,6 @@ def create_notebook_component_from_func(
     component-building logic is reused by passing the template and the
     notebook path as an embedded artifact.
     """
-
     # Resolve default packages for notebooks when not specified
     if packages_to_install is None:
         packages_to_install = [
@@ -871,7 +986,6 @@ def create_component_from_func(
     The decorator is defined under component_decorator.py. See the
     decorator for the canonical documentation for this function.
     """
-
     if not isinstance(artifact_previews, bool) or not isinstance(
         artifact_preview_rows, bool
     ):
@@ -1006,8 +1120,15 @@ def make_input_for_parameterized_container_component_function(
             # Treat as STRUCT for IR and use reserved input name at runtime.
             placeholder._ir_type = 'STRUCT'
         else:
+            # Literal[...] and Optional[Literal[...]] must be normalized to
+            # their underlying scalar type before get_parameter_type_name(),
+            # which does not understand Literal annotations.
+            normalized = annotation
+            literal_values = type_utils.get_literal_values(annotation)
+            if literal_values is not None:
+                normalized = type(literal_values[0])
             placeholder._ir_type = type_utils.get_parameter_type_name(
-                annotation
+                normalized
             )
         return placeholder
 
@@ -1020,7 +1141,6 @@ def create_container_component_from_func(
     The decorator is defined under container_component_decorator.py. See
     the decorator for the canonical documentation for this function.
     """
-
     component_spec = extract_component_interface(func, containerized=True)
     signature = inspect.signature(func)
     parameters = list(signature.parameters.values())
@@ -1060,7 +1180,6 @@ def create_graph_component_from_func(
     The decorator is defined under pipeline_context.py. See the
     decorator for the canonical documentation for this function.
     """
-
     component_spec = extract_component_interface(
         func,
         description=description,

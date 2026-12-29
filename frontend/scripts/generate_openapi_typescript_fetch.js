@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { spawn, spawnSync } = require('child_process');
 
 // Keep this pinned to the latest stable non-snapshot release.
@@ -154,9 +155,9 @@ function runCommand(command, args) {
 
 const MAX_STDERR_BYTES = 1024 * 1024;
 
-function runCommandAsync(command, args) {
+function runCommandAsync(command, args, stdout = 'ignore') {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(command, args, { stdio: ['ignore', stdout, 'pipe'] });
     const stderrChunks = [];
     let stderrLength = 0;
     child.stderr.on('data', (chunk) => {
@@ -186,13 +187,38 @@ function ensureDockerAvailable() {
   }
 }
 
-function ensureImageAvailable() {
+function hasGeneratorImage() {
   const result = spawnSync('docker', ['image', 'inspect', GENERATOR_IMAGE], {
     stdio: 'ignore',
   });
-  if (result.status !== 0) {
-    console.log(`Pulling ${GENERATOR_IMAGE}...`);
-    runCommand('docker', ['pull', GENERATOR_IMAGE]);
+  return result.status === 0;
+}
+
+async function ensureImageAvailable(
+  cached = hasGeneratorImage,
+  run = runCommandAsync,
+  sleep = delay,
+) {
+  if (cached()) return;
+  const delays = [5000, 15000];
+  const transientTransport =
+    /\b(?:connection reset by peer|i\/o timeout|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|unexpected EOF)\b|(?:^|: )EOF$/im;
+  const transientRegistry =
+    /\b(?:500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b|(?:^|\bstatus(?: code)?[ :]+)500$/im;
+  for (let attempt = 0; ; attempt++) {
+    console.log(`Pulling ${GENERATOR_IMAGE} (attempt ${attempt + 1}/${delays.length + 1})...`);
+    try {
+      await run('docker', ['pull', GENERATOR_IMAGE], 'inherit');
+      return;
+    } catch (error) {
+      const message = error.stderr?.trim() || error.message;
+      const retryable = transientTransport.test(message) || transientRegistry.test(message);
+      if (attempt >= delays.length || !retryable) {
+        throw new Error(`Failed to pull ${GENERATOR_IMAGE}: ${message}`, { cause: error });
+      }
+      console.warn(`Transient Docker pull failure: ${message}`);
+      await sleep(delays[attempt]);
+    }
   }
 }
 
@@ -554,7 +580,7 @@ async function generateTargetsParallel(repoRoot, targets, concurrency, hooks) {
     pullImage = ensureImageAvailable,
   } = hooks || {};
 
-  pullImage();
+  await pullImage();
 
   const effectiveConcurrency = Math.min(concurrency, targets.length);
   console.log(`Generating ${targets.length} target(s) with concurrency ${effectiveConcurrency}...`);
@@ -598,6 +624,7 @@ async function main() {
   ensureDockerAvailable();
 
   if (targets.length === 1) {
+    await ensureImageAvailable();
     generateTarget(repoRoot, targets[0]);
   } else {
     await generateTargetsParallel(repoRoot, targets, concurrency);
@@ -618,6 +645,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ensureImageAvailable,
   prepareTarget,
   formatGeneratedTypeScript,
   assertSharedOpenApiSupportMatches,

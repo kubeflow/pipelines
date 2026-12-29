@@ -74,8 +74,8 @@ func startupMigrationLockStatementsFor(dialect sqldrv.DBDialect) (startupMigrati
 //
 // migrate receives a session bound to the connection that holds the lock: if
 // that connection is lost, the database releases the lock and the migration
-// statements stop with it. migrate must not use the connection pool directly,
-// for example through gorm's DB method.
+// statements stop with it. Gorm's DB and Connection methods fail on that session;
+// use onPinnedConnection where one connection is needed.
 func withStartupMigrationLock(
 	database *gorm.DB,
 	dialect sqldrv.DBDialect,

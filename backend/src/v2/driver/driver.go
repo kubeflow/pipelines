@@ -510,28 +510,17 @@ func resolveContainerCommandAndArgs(
 
 // needsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
 func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
-	// Check if any input parameter is the workspace path placeholder
+	// Check if any input parameter, or element of a list parameter, refers to the workspace
 	for _, param := range executorInput.GetInputs().GetParameterValues() {
-		if strVal, ok := param.GetKind().(*structpb.Value_StringValue); ok {
-			if strings.Contains(strVal.StringValue, "{{$.workspace_path}}") {
-				return true
-			}
-
-			if strings.Contains(strVal.StringValue, component.WorkspaceMountPath) {
-				return true
-			}
+		if strings.Contains(param.GetStringValue(), component.WorkspacePathPlaceholder) || refersToWorkspace(param) {
+			return true
 		}
 	}
 
-	// Check if any input artifact has workspace metadata
+	// Check if any input artifact, including any member of a list, has workspace metadata
 	for _, artifactList := range executorInput.GetInputs().GetArtifacts() {
-		if len(artifactList.Artifacts) == 0 {
-			continue
-		}
-		// first artifact is used, as the list is expected to contain a single artifact
-		artifact := artifactList.Artifacts[0]
-		if artifact.Metadata != nil {
-			if workspaceVal, ok := artifact.Metadata.Fields[common.WorkspaceMetadataField]; ok {
+		for _, artifact := range artifactList.GetArtifacts() {
+			if workspaceVal, ok := artifact.GetMetadata().GetFields()[common.WorkspaceMetadataField]; ok {
 				if boolVal, ok := workspaceVal.GetKind().(*structpb.Value_BoolValue); ok && boolVal.BoolValue {
 					return true
 				}
@@ -540,6 +529,61 @@ func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	}
 
 	return false
+}
+
+// refersToWorkspace reports whether a string value, or a string in a list or
+// struct value at any depth, contains a path under the workspace mount path
+// (see mentionsWorkspacePath). The resolver has already replaced the workspace
+// path placeholder in constants and component defaults. A placeholder left in a
+// list or struct, such as one from a pipeline input, is passed on as plain text,
+// so it needs no mount, and the run may have no workspace.
+func refersToWorkspace(value *structpb.Value) bool {
+	switch kind := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		return mentionsWorkspacePath(kind.StringValue)
+	case *structpb.Value_ListValue:
+		for _, element := range kind.ListValue.GetValues() {
+			if refersToWorkspace(element) {
+				return true
+			}
+		}
+	case *structpb.Value_StructValue:
+		for _, field := range kind.StructValue.GetFields() {
+			if refersToWorkspace(field) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mentionsWorkspacePath reports whether text holds the workspace mount path as
+// a path of its own, such as /kfp-workspace/data or --out=/kfp-workspace/data:
+// at the start of text or after a character that cannot be part of a path, and
+// followed by "/", the end of text or another character that cannot be part of
+// a path, such as a closing quote. A URI or a longer name that only contains
+// it, such as s3://bucket/kfp-workspace-backup/x, does not count, since
+// mounting the workspace for it fails when the run has no workspace.
+func mentionsWorkspacePath(text string) bool {
+	for offset := 0; offset < len(text); {
+		found := strings.Index(text[offset:], component.WorkspaceMountPath)
+		if found < 0 {
+			return false
+		}
+		start := offset + found
+		end := start + len(component.WorkspaceMountPath)
+		if (start == 0 || !isPathCharacter(text[start-1])) && (end == len(text) || text[end] == '/' || !isPathCharacter(text[end])) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+// isPathCharacter reports whether c can be part of a path. A colon is not, since
+// it separates the paths of a search path such as /kfp-workspace:/opt/lib.
+func isPathCharacter(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("/._-~", c) >= 0
 }
 
 // getWorkspaceMount gets the workspace volume and volume mount.
@@ -597,6 +641,19 @@ func addModelcarsToPodSpec(
 	}
 
 	slices.Sort(modelcarArtifactNames)
+
+	// A repeated URI maps to the same mount path, which Kubernetes requires to be
+	// unique, so one modelcar serves every input that references it.
+	seenURIs := map[string]bool{}
+	uniqueNames := modelcarArtifactNames[:0]
+	for _, name := range modelcarArtifactNames {
+		uri := modelcarArtifacts[name].GetUri()
+		if !seenURIs[uri] {
+			seenURIs[uri] = true
+			uniqueNames = append(uniqueNames, name)
+		}
+	}
+	modelcarArtifactNames = uniqueNames
 
 	for i, name := range modelcarArtifactNames {
 		inputArtifact := modelcarArtifacts[name]

@@ -667,6 +667,134 @@ class Test(unittest.TestCase):
         )
         self._docker_client.api.build.assert_not_called()
 
+    def test_rejects_unsafe_trusted_hosts_before_generating_files(self):
+        invalid_hosts = [
+            8080,
+            'https://user:dummy-password@example.invalid',
+            'user:dummy-password@example.invalid',
+            'example.invalid/path',
+            'example.invalid?token=dummy-password',
+            'example.invalid:0',
+            'example.invalid:',
+            'münchen.example',
+            'example.invalid:65536',
+            'example.invalid:000000',
+            '[::1]:065536',
+            'example.invalid:invalid',
+            '[2001:db8::1',
+            '[2001:db8:::1]',
+            '[127.0.0.1]',
+            '[fe80::1%]',
+            '[fe80::1%bad scope]',
+            '[2001:db8::1]:0',
+            '[2001:db8::1]:65536',
+            'example.invalid..:443',
+            'example.invalid; echo dummy-password',
+            'example.invalid\\\nRUN echo dummy-password',
+        ]
+        for index, host in enumerate(invalid_hosts):
+            with self.subTest(host=host):
+                context_dir = self._working_dir / f'invalid-host-{index}'
+                context_dir.mkdir()
+                (context_dir / 'components.py').write_text(
+                    _make_component(
+                        func_name='train',
+                        target_image='custom-image',
+                        pip_index_urls=['https://pypi.org/simple'],
+                        pip_trusted_hosts=['pypi.org', host],
+                        output_component_file='train.yaml',
+                    )
+                )
+
+                result = self.runner.invoke(
+                    self.cli, ['build', str(context_dir), '--no-build-image']
+                )
+
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn('pip_trusted_hosts[1]', result.output)
+                self.assertIn('IP address', result.output)
+                self.assertNotIn('dummy-password', result.output)
+                self.assertFalse((context_dir / 'Dockerfile').exists())
+                self.assertFalse(
+                    (context_dir / 'runtime-requirements.txt').exists()
+                )
+                self.assertFalse(
+                    (context_dir / 'component_metadata' / 'train.yaml').exists()
+                )
+                self.assertFalse((self._working_dir / 'train.yaml').exists())
+                self._docker_client.api.build.assert_not_called()
+
+    def test_rejects_scalar_trusted_hosts_as_a_list_error(self):
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_index_urls=['https://pypi.org/simple'],
+                pip_trusted_hosts='pypi.org',
+            ),
+        )
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('pip_trusted_hosts must be a list', result.output)
+        self.assertFalse((self._working_dir / 'Dockerfile').exists())
+
+    def test_accepts_pip_trusted_hosts(self):
+        hosts = [
+            'mirror.example.',
+            'mirror.example.:443',
+            'mirror.example:000443',
+            '[::1]:065535',
+            'pypi_mirror:8080',
+            'xn--mnchen-3ya.example',
+            '192.0.2.1',
+            '192.0.2.1:8443',
+            '::1',
+            '2001:db8::1',
+            '[2001:db8::1]',
+            '[2001:db8::1]:8443',
+            '[fe80::1%eth0]',
+            '[::ffff:192.0.2.1]',
+        ]
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_index_urls=['https://pypi.org/simple'],
+                pip_trusted_hosts=hosts,
+            ),
+        )
+
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        for host in hosts:
+            expected = f"'{host}'" if host.startswith('[') else host
+            self.assertIn(f'--trusted-host {expected} ', dockerfile)
+
+    def test_trusted_hosts_without_an_index_are_ignored(self):
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_trusted_hosts=['https://example.invalid/simple'],
+            ),
+        )
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        self.assertNotIn('--trusted-host', dockerfile)
+        self.assertNotIn('example.invalid', dockerfile)
+
     def test_rejects_kfp_package_url_before_path_conversion(self):
         # Call the callback directly because Click currently requires this
         # option to be an existing local path.

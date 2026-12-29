@@ -26,6 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -195,6 +196,48 @@ func TestCreateRun_MultiuserRecurringRunNamespaceBoundToOwner(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied))
 	assert.Contains(t, err.Error(), "A recurring run can only create runs in its own namespace")
+}
+
+func TestCreateRun_MultiuserAuthenticatesBeforeConversion(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+	clients, manager, _ := initWithExperiment(t)
+	defer clients.Close()
+	server := createRunServer(manager)
+
+	// The run has no name, so converting it fails. A caller without an identity
+	// must be refused before the conversion is attempted.
+	request := &apiv2.CreateRunRequest{Run: &apiv2.Run{Namespace: "ns1"}}
+	_, err := server.CreateRun(context.Background(), request)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+	_, err = server.CreateRun(ctx, request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Run name cannot be empty")
+}
+
+func TestCreateRunIgnoresOutputCollections(t *testing.T) {
+	clients, manager, exp := initWithExperiment(t)
+	defer clients.Close()
+	category := "image-pull"
+	input := &apiv2.Run{
+		DisplayName: "copy", ExperimentId: exp.UUID,
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: mustTestPipelineSpec(t)},
+		StateHistory:   []*apiv2.RuntimeStatus{{State: apiv2.RuntimeState_FAILED}},
+		// Output from an older server need not pass task-write validation.
+		Tasks: []*apiv2.PipelineTask{{TaskId: "old", LifecycleCategory: &category}},
+	}
+	created, err := createRunServer(manager).CreateRun(context.Background(), &apiv2.CreateRunRequest{Run: input})
+	require.NoError(t, err)
+	require.Len(t, created.StateHistory, 1)
+	assert.Equal(t, apiv2.RuntimeState_PENDING, created.StateHistory[0].State)
+	assert.Empty(t, created.Tasks)
+	require.Len(t, input.Tasks, 1)
+	require.Len(t, input.StateHistory, 1)
+	assert.Equal(t, apiv2.RuntimeState_FAILED, input.StateHistory[0].State)
 }
 
 func TestValidateRecurringRunNamespace_MultiuserLegacyOwner(t *testing.T) {
@@ -726,4 +769,77 @@ func TestRunServer_CreateRun_NamespaceResolution(t *testing.T) {
 			assert.Equal(t, "Default", experiment.Name)
 		})
 	}
+}
+
+type countingRunServerStore struct {
+	storage.RunStoreInterface
+	getRunCalls        int
+	hydrateTaskHistory []bool
+}
+
+func (s *countingRunServerStore) GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error) {
+	s.getRunCalls++
+	return s.RunStoreInterface.GetRunWithoutTasks(ctx, runID)
+}
+
+func (s *countingRunServerStore) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
+	s.hydrateTaskHistory = append(s.hydrateTaskHistory, hydrateTasks)
+	return s.RunStoreInterface.LoadRunTasks(run, hydrateTasks)
+}
+
+func (s *countingRunServerStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
+	s.getRunCalls++
+	s.hydrateTaskHistory = append(s.hydrateTaskHistory, hydrateTasks)
+	return s.RunStoreInterface.GetRun(runID, hydrateTasks)
+}
+
+func TestGetRunAndCanAccessRun_MultiUser_SingleLookup(t *testing.T) {
+	initEnvVars()
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	countingStore := &countingRunServerStore{RunStoreInterface: clientManager.RunStore()}
+	clientManager.SetRunStore(countingStore)
+	manager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+
+	exp, err := manager.CreateExperiment(&model.Experiment{Name: "exp", Namespace: "ns1"})
+	require.NoError(t, err)
+	createdRun, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "single-lookup-run",
+		K8SName:      "single-lookup-run",
+		Namespace:    "ns1",
+		ExperimentId: exp.UUID,
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(testIRPipeline)},
+	})
+	require.NoError(t, err)
+
+	server := createRunServer(manager)
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	gotBasic, err := server.GetRun(ctx, &apiv2.GetRunRequest{RunId: createdRun.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, createdRun.UUID, gotBasic.GetRunId())
+	assert.Equal(t, 1, countingStore.getRunCalls, "expected exactly 1 run DB lookup on authorized BASIC GetRun")
+	assert.Equal(t, []bool{false}, countingStore.hydrateTaskHistory, "BASIC GetRun must not hydrate tasks during authorization")
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	fullView := apiv2.GetRunRequest_FULL
+	gotFull, err := server.GetRun(ctx, &apiv2.GetRunRequest{RunId: createdRun.UUID, View: &fullView})
+	require.NoError(t, err)
+	assert.Equal(t, createdRun.UUID, gotFull.GetRunId())
+	assert.Equal(t, 1, countingStore.getRunCalls, "expected exactly 1 run DB lookup on authorized FULL GetRun")
+	assert.Equal(t, []bool{true}, countingStore.hydrateTaskHistory)
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	require.NoError(t, server.canAccessRun(ctx, createdRun.UUID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbDelete}))
+	assert.Equal(t, 1, countingStore.getRunCalls)
+	assert.Empty(t, countingStore.hydrateTaskHistory, "canAccessRun needs neither task counts nor payloads")
 }

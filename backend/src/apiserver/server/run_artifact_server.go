@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,10 +26,10 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
-	authorizationv1 "k8s.io/api/authorization/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 )
 
 const (
@@ -67,9 +68,30 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 		return
 	}
 
-	err := s.canAccessRun(r.Context(), runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadArtifact})
+	// This route bypasses grpc-gateway, so the caller identity is still in the HTTP
+	// headers. The authenticators read only gRPC metadata, so copy the headers there.
+	md := metadata.MD{}
+	for key, values := range r.Header {
+		md.Set(key, values...)
+	}
+	authCtx := metadata.NewIncomingContext(r.Context(), md)
+	err := s.resourceManager.AuthorizeRunArtifact(authCtx, runID)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		// The HTTP error envelope includes both the message and the formatted
+		// error. Keep authentication and review diagnostics out of both fields.
+		switch {
+		case util.IsUserErrorCodeMatch(err, codes.Unauthenticated):
+			response.Header().Set("WWW-Authenticate", "Bearer")
+			s.writeErrorToResponse(response, http.StatusUnauthorized, errors.New("authentication required. Sign in and retry"))
+		case util.IsUserErrorCodeMatch(err, codes.Unavailable):
+			s.writeErrorToResponse(response, http.StatusServiceUnavailable, errors.New("artifact access checks are unavailable. Retry later"))
+		case util.IsUserErrorCodeMatch(err, codes.Internal):
+			s.writeErrorToResponse(response, http.StatusInternalServerError, errors.New("failed to check artifact access. Retry later"))
+		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied):
+			s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		default:
+			s.writeErrorToResponse(response, http.StatusForbidden, errors.New("artifact access denied. Check your access to this run"))
+		}
 		return
 	}
 
@@ -157,8 +179,8 @@ func (s *RunArtifactServer) artifactFileExists(ctx context.Context, runID string
 
 func (s *RunArtifactServer) writeErrorToResponse(response http.ResponseWriter, code int, err error) {
 	glog.Errorf("Failed to read artifact. Error: %+v", err)
-	response.WriteHeader(code)
 	response.Header().Set("Content-Type", "application/json")
+	response.WriteHeader(code)
 	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {

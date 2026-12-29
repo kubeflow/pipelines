@@ -115,6 +115,28 @@ sys.exit(response['code'])
         self.assertEqual(self.poll(), ['only'])
         self.assertEqual(len(self.calls()), 5)
 
+    def test_full_last_page_is_read_again_until_its_successor_appears(self):
+        full = [f'image-{index}' for index in range(100)]
+        self.responses(
+            response(full),
+            response(full),
+            response(full, more=True),
+            response(['image-100'], etag='"last"'),
+            response(status=304),
+            response(status=304),
+        )
+        self.assertEqual(self.poll(), full)
+        self.assertEqual(self.poll(), full)
+        self.assertEqual(self.poll(), [*full, 'image-100'])
+        # With a next link and a short last page, both are revalidated.
+        self.assertEqual(self.poll(), [*full, 'image-100'])
+        calls = self.calls()
+        for call in calls[:4]:
+            self.assertNotIn('-H', call)
+        self.assertIn('If-None-Match: "one"', calls[4])
+        self.assertIn('If-None-Match: "last"', calls[5])
+        self.assertEqual(len(calls), 6)
+
     def test_error_never_returns_cached_or_partial_success(self):
         self.responses(
             response(['old']),

@@ -1,14 +1,240 @@
 import copy
+import json
 import logging
-from typing import Any, Dict
+import math
+import re
+from typing import Any, Dict, List
 
 from kfp.local import io
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 Outputs = Dict[str, Any]
 
+# CEL field names are identifiers. The backend's CEL parser rejects these
+# keywords as field names and accepts every other identifier.
+_CEL_IDENTIFIER = re.compile(r'[_a-zA-Z][_a-zA-Z0-9]*')
+_CEL_FIELD_KEYWORDS = frozenset({'false', 'in', 'null', 'true'})
+
+
+def _parse_json_string_value(value: Any) -> Any:
+    """Returns ``parseJson(string_value)`` for a parameter value.
+
+    The backend binds ``string_value`` to the value's JSON text, which is
+    empty for a null value.
+
+    Raises:
+        ValueError: If the value is null or not valid JSON.
+    """
+    if isinstance(value, str):
+
+        def reject_constant(token: str) -> Any:
+            raise ValueError(f'Invalid JSON number "{token}".')
+
+        return json.loads(value, parse_constant=reject_constant)
+    if value is None:
+        raise ValueError('Cannot parse JSON from a null value.')
+    if isinstance(value, float) and not math.isfinite(value):
+        # The backend's JSON text for NaN or an infinity is not valid JSON.
+        raise ValueError(f'Invalid JSON number "{value}".')
+    return value
+
+
+def _require_non_null(value: Any, expression: str) -> Any:
+    """Rejects a null selection, which the backend can't convert to a parameter
+    value."""
+    if value is None:
+        raise ValueError(f'Selector "{expression}" selected a null value.')
+    return value
+
 
 class OrchestratorUtils:
+    @staticmethod
+    def _select_struct_fields(value: Any, expression: str) -> Any:
+        """Selects a dotted field path such as ``struct_value.a.b``.
+
+        Mirrors the backend's CEL evaluation, which binds ``struct_value``
+        only to struct values. A JSON string is not decoded; use
+        ``parseJson(string_value)`` for that.
+
+        Raises:
+            ValueError: If the path isn't a valid CEL field path or the
+                selection is null.
+            KeyError: If a field on the path is missing.
+            TypeError: If the value or a non-final path segment is not a
+                struct.
+        """
+        field_names = expression.split('.')[1:]
+        for field_name in field_names:
+            if (
+                not _CEL_IDENTIFIER.fullmatch(field_name)
+                or field_name in _CEL_FIELD_KEYWORDS
+            ):
+                raise ValueError(f'Invalid field path "{expression}".')
+        if not isinstance(value, dict):
+            raise TypeError(
+                f'"{expression}" requires a struct value, got '
+                f'{type(value).__name__}.'
+            )
+        for field_name in field_names:
+            if not isinstance(value, dict):
+                raise TypeError(
+                    f'Cannot select field "{field_name}" from '
+                    f'{type(value).__name__} in "{expression}".'
+                )
+            value = value[field_name]
+        return _require_non_null(value, expression)
+
+    @classmethod
+    def _apply_strict_selector(cls, value: Any, expression: str) -> Any:
+        """Applies a parameter expression selector as the backend does, raising
+        on any failure.
+
+        Supports ``struct_value`` field paths and ``parseJson(string_value)``
+        followed by quoted-key or non-negative index accessors, matching the
+        backend's CEL semantics for these forms. Other CEL syntax, including
+        escape sequences in keys, is rejected rather than approximated.
+
+        Raises:
+            ValueError: If the selector is unsupported, the value is not
+                valid JSON, or the selection is null.
+            KeyError: If a selected field is missing.
+            IndexError: If a selected index is out of range.
+            TypeError: If an accessor does not match the value type.
+        """
+        if expression == 'struct_value' or expression.startswith(
+            'struct_value.'
+        ):
+            return cls._select_struct_fields(value, expression)
+        return cls._select_parsed_json(value, expression)
+
+    @staticmethod
+    def _select_parsed_json(value: Any, expression: str) -> Any:
+        """Selects a ``parseJson(string_value)`` accessor path such as
+        ``parseJson(string_value)["a"][0]``.
+
+        Raises:
+            ValueError: If the selector is unsupported, the value is not
+                valid JSON, or the selection is null.
+            KeyError: If a selected field is missing.
+            IndexError: If a selected index is out of range.
+            TypeError: If an accessor does not match the value type.
+        """
+        match = re.fullmatch(
+            r'parseJson\(string_value\)((?:\[(?:"[^"\r\n]*"|[0-9]+)\])*)',
+            expression,
+        )
+        if match is None:
+            raise ValueError(
+                f'Unsupported parameter expression selector "{expression}".'
+            )
+        if '\\' in match.group(1):
+            raise ValueError(
+                'Escape sequences in selector keys are not supported in '
+                f'local execution: "{expression}".'
+            )
+        value = _parse_json_string_value(value)
+        for accessor in re.finditer(
+            r'\[(?:"([^"\r\n]*)"|([0-9]+))\]', match.group(1)
+        ):
+            field_name, index = accessor.groups()
+            if field_name is not None:
+                if not isinstance(value, dict):
+                    raise TypeError(
+                        f'Cannot select field "{field_name}" from '
+                        f'{type(value).__name__} in "{expression}".'
+                    )
+                value = value[field_name]
+            else:
+                if not isinstance(value, list):
+                    raise TypeError(
+                        f'Cannot select index {index} from '
+                        f'{type(value).__name__} in "{expression}".'
+                    )
+                value = value[int(index)]
+        return _require_non_null(value, expression)
+
+    @classmethod
+    def _resolve_parameter_list(
+        cls,
+        input_name: str,
+        input_spec: pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec,
+        io_store: io.IOStore,
+    ) -> List[Any]:
+        """Resolves a static parameter list.
+
+        Raises:
+            ValueError: If the list or an item is invalid or can't be
+                resolved.
+            KeyError, IndexError, TypeError: If an item's selector fails.
+        """
+        from kfp.local import executor_output_utils
+
+        # These mirror the backend's static list validation
+        # (backend/src/v2/compiler/static_list.go).
+        if input_spec.parameter_expression_selector:
+            raise ValueError(
+                f'Static list for parameter {input_name} cannot use an '
+                'outer parameter expression selector.'
+            )
+        if all(
+            item.HasField('constant')
+            for item in input_spec.parameter_list.items
+        ):
+            raise ValueError(
+                f'Static list for parameter {input_name} must contain at '
+                'least one reference item.'
+            )
+        values = []
+        for index, item in enumerate(input_spec.parameter_list.items):
+            if item.HasField('constant'):
+                if item.parameter_expression_selector:
+                    raise ValueError(
+                        f'Static list item {index} for parameter '
+                        f'{input_name} cannot apply a selector to a '
+                        'constant.'
+                    )
+                constant = executor_output_utils.pb2_value_to_python(
+                    item.constant
+                )
+                if constant is None:
+                    raise ValueError(
+                        f'Static list item {index} for parameter '
+                        f'{input_name} must not be null.'
+                    )
+                values.append(constant)
+                continue
+            if item.HasField('task_output_parameter'):
+                value = io_store.get_task_output(
+                    item.task_output_parameter.producer_task,
+                    item.task_output_parameter.output_parameter_key,
+                )
+            elif item.HasField('component_input_parameter'):
+                value = io_store.get_parent_input(
+                    item.component_input_parameter
+                )
+                # The backend can't resolve a null parent input, such as
+                # an optional pipeline input left unset.
+                if value is None:
+                    raise ValueError(
+                        f'Static list item {index} for parameter '
+                        f'{input_name} resolved to a null value.'
+                    )
+            else:
+                raise ValueError(
+                    f'Missing static list item for parameter {input_name}.'
+                )
+            if item.parameter_expression_selector:
+                value = cls._apply_strict_selector(
+                    value, item.parameter_expression_selector
+                )
+            if value is None or isinstance(value, (list, dict)):
+                raise ValueError(
+                    f'Static list item {index} for parameter {input_name} '
+                    'must resolve to a scalar value.'
+                )
+            values.append(value)
+        return values
+
     @classmethod
     def _apply_expression_selector(cls, value: Any, expression: str) -> Any:
         """Apply a parameter expression selector to extract a field from a
@@ -87,6 +313,47 @@ class OrchestratorUtils:
             )
             return value
 
+    @staticmethod
+    def _resolve_artifact_list(
+        input_name: str,
+        input_spec: pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec,
+        io_store: io.IOStore,
+    ) -> List[Any]:
+        """Resolves a static artifact list, keeping its order and duplicates.
+
+        Raises:
+            ValueError: If the list is empty or an item can't be resolved.
+        """
+        if not input_spec.artifact_list.items:
+            raise ValueError(
+                f'Static list for artifact {input_name} must contain at '
+                'least one item.'
+            )
+        artifacts = []
+        for index, item in enumerate(input_spec.artifact_list.items):
+            if item.HasField('task_output_artifact'):
+                artifact = io_store.get_task_output(
+                    item.task_output_artifact.producer_task,
+                    item.task_output_artifact.output_artifact_key,
+                )
+            elif item.HasField('component_input_artifact'):
+                artifact = io_store.get_parent_input(
+                    item.component_input_artifact
+                )
+                # Like the backend's ErrResolvedArtifactNull, an unset
+                # parent input can't be a list member.
+                if artifact is None:
+                    raise ValueError(
+                        f'Static list item {index} for artifact '
+                        f'{input_name} resolved to a null value.'
+                    )
+            else:
+                raise ValueError(
+                    f'Missing static list item for artifact {input_name}.'
+                )
+            artifacts.append(artifact)
+        return artifacts
+
     @classmethod
     def join_user_inputs_and_defaults(
         cls,
@@ -137,8 +404,14 @@ class OrchestratorUtils:
         task_arguments = {}
         # handle parameters
         for input_name, input_spec in task_inputs_spec.parameters.items():
+            # handle static lists
+            if input_spec.HasField('parameter_list'):
+                task_arguments[input_name] = cls._resolve_parameter_list(
+                    input_name, input_spec, io_store
+                )
+
             # handle constants
-            if input_spec.HasField('runtime_value'):
+            elif input_spec.HasField('runtime_value'):
                 # runtime_value's value should always be constant for the v2 compiler
                 if input_spec.runtime_value.WhichOneof('value') != 'constant':
                     raise ValueError('Expected constant.')
@@ -207,6 +480,10 @@ class OrchestratorUtils:
             elif input_spec.HasField('component_input_artifact'):
                 task_arguments[input_name] = io_store.get_parent_input(
                     input_spec.component_input_artifact
+                )
+            elif input_spec.HasField('artifact_list'):
+                task_arguments[input_name] = cls._resolve_artifact_list(
+                    input_name, input_spec, io_store
                 )
             else:
                 raise ValueError(f'Missing input for artifact {input_name}.')

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/run_model"
 )
 
@@ -51,32 +52,32 @@ type RunServiceListRunsOK struct {
 	Payload *run_model.V2ListRunsResponse
 }
 
-// IsSuccess returns true when this run service list runs o k response has a 2xx status code
+// IsSuccess returns true when this run service list runs OK response has a 2xx status code
 func (o *RunServiceListRunsOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this run service list runs o k response has a 3xx status code
+// IsRedirect returns true when this run service list runs OK response has a 3xx status code
 func (o *RunServiceListRunsOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this run service list runs o k response has a 4xx status code
+// IsClientError returns true when this run service list runs OK response has a 4xx status code
 func (o *RunServiceListRunsOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this run service list runs o k response has a 5xx status code
+// IsServerError returns true when this run service list runs OK response has a 5xx status code
 func (o *RunServiceListRunsOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this run service list runs o k response a status code equal to that given
+// IsCode returns true when this run service list runs OK response a status code equal to that given
 func (o *RunServiceListRunsOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the run service list runs o k response
+// Code gets the status code for the run service list runs OK response
 func (o *RunServiceListRunsOK) Code() int {
 	return 200
 }

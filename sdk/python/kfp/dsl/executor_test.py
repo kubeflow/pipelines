@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Callable, Dict, List, NamedTuple, Optional
+from typing import Callable, Dict, List, Literal, NamedTuple, Optional, Union
 from unittest import mock
 
 from absl.testing import parameterized
@@ -99,6 +99,82 @@ class ExecutorTest(parameterized.TestCase):
         self.assertEqual(
             {'parameterValues': {'Output': 'Hello, KFP'}}, output_metadata
         )
+
+    def test_write_output_parameter_value_rejects_unsupported_type(
+        self,
+    ) -> None:
+        executor_input = {
+            'inputs': {},
+            'outputs': {
+                'parameters': {
+                    'Output': {'outputFile': 'gs://some-bucket/output'}
+                },
+                'outputFile': os.path.join(
+                    self._test_dir, 'output_metadata.json'
+                ),
+            },
+        }
+
+        def test_func() -> str:
+            return 'unused'
+
+        test_executor = executor.Executor(
+            executor_input=executor_input, function_to_execute=test_func
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Unable to serialize output parameter 'Output' of type "
+            r"<class 'set'>: \{1\}",
+        ):
+            test_executor.write_output_parameter_value('Output', {1})
+
+    @parameterized.parameters(
+        ([{1}], list),
+        ({'nested': {1}}, dict),
+    )
+    def test_nested_unsupported_value_leaves_metadata_file_unchanged(
+        self, return_value: Union[list, dict], return_type: type
+    ) -> None:
+        self._assert_metadata_unchanged(
+            return_value, return_type, TypeError, 'set is not JSON serializable'
+        )
+
+    def test_oversized_integer_leaves_metadata_file_unchanged(self) -> None:
+        limit = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+        if not limit:
+            self.skipTest('Integer string conversion limit is disabled')
+        self._assert_metadata_unchanged(
+            10**limit, int, ValueError, 'Exceeds the limit'
+        )
+
+    def _assert_metadata_unchanged(
+        self,
+        return_value: Union[list, dict, int],
+        return_type: type,
+        error: type,
+        message: str,
+    ) -> None:
+        metadata_path = os.path.join(self._test_dir, 'output_metadata.json')
+        with open(metadata_path, 'w') as f:
+            f.write('{"existing": true}')
+
+        def test_func() -> return_type:
+            return return_value
+
+        test_executor = executor.Executor(
+            executor_input={
+                'inputs': {},
+                'outputs': {'outputFile': metadata_path},
+            },
+            function_to_execute=test_func,
+        )
+
+        with self.assertRaisesRegex(error, message):
+            test_executor.write_executor_output(test_func())
+
+        with open(metadata_path) as f:
+            self.assertEqual(f.read(), '{"existing": true}')
 
     def test_builtin_generic_list_parameter(self):
         if sys.version_info < (3, 9):
@@ -504,6 +580,48 @@ class ExecutorTest(parameterized.TestCase):
 
         self.assertDictEqual(output_metadata, expected_output_metadata)
 
+    @parameterized.named_parameters(
+        ('float', float),
+        ('optional_float', Optional[float]),
+        ('float_literal', Literal[1.0, 2.0]),
+        ('optional_float_literal', Optional[Literal[1.0, 2.0]]),
+    )
+    def test_whole_number_float_input_is_passed_as_float(self, annotation):
+        # The backend writes the executor input with Go's protojson, which
+        # encodes a whole-number double such as 2.0 as 2, so json.loads
+        # returns an int for a float-typed input.
+        executor_input = """\
+    {
+      "inputs": {
+        "parameterValues": {
+          "factor": 2,
+          "count": 3,
+          "flag": true
+        }
+      },
+      "outputs": {
+        "parameters": {
+          "Output": {
+            "outputFile": "gs://some-bucket/output"
+          }
+        },
+        "outputFile": "%(test_dir)s/output_metadata.json"
+      }
+    }
+    """
+        received = {}
+
+        def test_func(factor: annotation, count: int, flag: bool) -> str:
+            received.update(factor=factor, count=count, flag=flag)
+            return ''
+
+        self.execute(test_func, executor_input)
+
+        self.assertIs(type(received['factor']), float)
+        self.assertEqual(received['factor'], 2.0)
+        self.assertIs(type(received['count']), int)
+        self.assertIs(received['flag'], True)
+
     def test_function_with_list_output(self):
         executor_input = """\
     {
@@ -850,6 +968,47 @@ class ExecutorTest(parameterized.TestCase):
                 }
             },
         )
+
+    def test_literal_return_annotations(self):
+        executor_input = """\
+    {
+      "outputs": {
+        "parameters": {
+          "Output": {
+            "outputFile": "gs://some-bucket/output"
+          },
+          "level": {
+            "outputFile": "gs://some-bucket/level"
+          }
+        },
+        "outputFile": "%(test_dir)s/output_metadata.json"
+      }
+    }
+    """
+
+        def returns_literal() -> Literal['a', 'b']:
+            return 'a'
+
+        def returns_optional_literal() -> Optional[Literal['a', 'b']]:
+            return 'b'
+
+        def returns_named_tuple() -> NamedTuple(
+            'Outputs', [('level', Literal[1, 2])]
+        ):
+            return (2,)
+
+        for test_func, expected in (
+            (returns_literal, {'Output': 'a'}),
+            (returns_optional_literal, {'Output': 'b'}),
+            (returns_named_tuple, {'level': 2}),
+        ):
+            with self.subTest(test_func=test_func.__name__):
+                output_metadata = self.execute_and_load_output_metadata(
+                    test_func, executor_input
+                )
+                self.assertDictEqual(
+                    output_metadata, {'parameterValues': expected}
+                )
 
     def test_named_tuple_output(self):
         executor_input = """\
@@ -2381,6 +2540,118 @@ class TestTaskConfigDeserialization(parameterized.TestCase):
         self.assertEqual(
             received['claims'][0]['resourceClaimTemplateName'], 'gpu-template'
         )
+
+
+class TestLiteralParameterExecutor(parameterized.TestCase):
+    """Regression tests for P1: Executor.is_parameter() recognizing Literal
+    annotations."""
+
+    @parameterized.parameters(
+        {'annotation': Literal['a', 'b', 'c']},
+        {'annotation': Literal[1, 2, 3]},
+        {'annotation': Literal[1.0, 2.0]},
+        {'annotation': Optional[Literal['x', 'y']]},
+    )
+    def test_is_parameter_recognizes_literal_annotations(self, annotation):
+        """Literal and Optional[Literal] annotations should be recognized as
+        parameters."""
+        self.assertTrue(executor.is_parameter(annotation))
+
+    def test_literal_parameter_execution_with_supplied_value(self):
+        """A Literal parameter should receive the supplied runtime value, not
+        its default."""
+
+        def comp_with_literal(choice: Literal['a', 'b'] = 'a') -> str:
+            return choice
+
+        executor_input = """\
+        {
+          "inputs": {
+            "parameterValues": {
+              "choice": "b"
+            }
+          },
+          "outputs": {
+            "outputFile": "%%(test_dir)s/output"
+          }
+        }
+        """ % {'test_dir': tempfile.gettempdir()}
+
+        with tempfile.TemporaryDirectory() as test_dir:
+            executor_input_dict = json.loads(
+                executor_input % {'test_dir': test_dir}
+            )
+            result_path = executor.Executor(
+                executor_input=executor_input_dict,
+                function_to_execute=comp_with_literal,
+            ).execute()
+
+            with open(result_path) as f:
+                output = json.loads(f.read())
+
+            # Should receive 'b', not the default 'a'
+            self.assertEqual(output['parameterValues']['Output'], 'b')
+
+    def test_literal_parameter_execution_without_supplied_value_uses_default(
+        self,
+    ):
+        """A Literal parameter without a supplied value should use its Python
+        default."""
+
+        def comp_with_literal(choice: Literal['a', 'b'] = 'a') -> str:
+            return choice
+
+        executor_input = """\
+        {
+          "inputs": {},
+          "outputs": {
+            "outputFile": "%%(test_dir)s/output"
+          }
+        }
+        """ % {'test_dir': tempfile.gettempdir()}
+
+        with tempfile.TemporaryDirectory() as test_dir:
+            executor_input_dict = json.loads(
+                executor_input % {'test_dir': test_dir}
+            )
+            result_path = executor.Executor(
+                executor_input=executor_input_dict,
+                function_to_execute=comp_with_literal,
+            ).execute()
+
+            with open(result_path) as f:
+                output = json.loads(f.read())
+
+            # Should use the default 'a'
+            self.assertEqual(output['parameterValues']['Output'], 'a')
+
+    def test_required_literal_parameter_without_value_raises_error(self):
+        """A required Literal parameter missing from inputs should raise
+        TypeError."""
+
+        def comp_with_required_literal(choice: Literal['a', 'b']) -> str:
+            return choice
+
+        executor_input = """\
+        {
+          "inputs": {},
+          "outputs": {
+            "outputFile": "%%(test_dir)s/output"
+          }
+        }
+        """ % {'test_dir': tempfile.gettempdir()}
+
+        with tempfile.TemporaryDirectory() as test_dir:
+            executor_input_dict = json.loads(
+                executor_input % {'test_dir': test_dir}
+            )
+
+            # Should raise TypeError due to missing required parameter
+            with self.assertRaises(TypeError):
+                executor.Executor(
+                    executor_input=executor_input_dict,
+                    function_to_execute=comp_with_required_literal,
+                ).execute()
 
 
 if __name__ == '__main__':

@@ -55,94 +55,94 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// RunServiceArchiveRun archives a run in an experiment given by run ID and experiment ID.
+	// RunServiceArchiveRun archives a run in an experiment given by run ID and experiment ID dot.
 	RunServiceArchiveRun(params *RunServiceArchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunOK, error)
 
-	// RunServiceArchiveRunContext archives a run in an experiment given by run ID and experiment ID.
+	// RunServiceArchiveRunContext archives a run in an experiment given by run ID and experiment ID dot.
 	RunServiceArchiveRunContext(ctx context.Context, params *RunServiceArchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunOK, error)
 
-	// RunServiceCreateRun creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment.
+	// RunServiceCreateRun creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment dot.
 	RunServiceCreateRun(params *RunServiceCreateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunOK, error)
 
-	// RunServiceCreateRunContext creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment.
+	// RunServiceCreateRunContext creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment dot.
 	RunServiceCreateRunContext(ctx context.Context, params *RunServiceCreateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunOK, error)
 
-	// RunServiceDeleteRun deletes a run in an experiment given by run ID and experiment ID.
+	// RunServiceDeleteRun deletes a run in an experiment given by run ID and experiment ID dot.
 	RunServiceDeleteRun(params *RunServiceDeleteRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunOK, error)
 
-	// RunServiceDeleteRunContext deletes a run in an experiment given by run ID and experiment ID.
+	// RunServiceDeleteRunContext deletes a run in an experiment given by run ID and experiment ID dot.
 	RunServiceDeleteRunContext(ctx context.Context, params *RunServiceDeleteRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunOK, error)
 
-	// RunServiceGetRun finds a specific run by ID.
+	// RunServiceGetRun finds a specific run by ID dot.
 	RunServiceGetRun(params *RunServiceGetRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunOK, error)
 
-	// RunServiceGetRunContext finds a specific run by ID.
+	// RunServiceGetRunContext finds a specific run by ID dot.
 	RunServiceGetRunContext(ctx context.Context, params *RunServiceGetRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunOK, error)
 
-	// RunServiceListRuns finds all runs in an experiment given by experiment ID if experiment id is not specified finds all runs across all experiments.
+	// RunServiceListRuns finds all runs in an experiment given by experiment ID if experiment ID is not specified finds all runs across all experiments dot.
 	RunServiceListRuns(params *RunServiceListRunsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsOK, error)
 
-	// RunServiceListRunsContext finds all runs in an experiment given by experiment ID if experiment id is not specified finds all runs across all experiments.
+	// RunServiceListRunsContext finds all runs in an experiment given by experiment ID if experiment ID is not specified finds all runs across all experiments dot.
 	RunServiceListRunsContext(ctx context.Context, params *RunServiceListRunsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsOK, error)
 
-	// RunServiceRetryRun re initiates a failed or terminated run.
+	// RunServiceRetryRun re initiates a failed or terminated run dot.
 	RunServiceRetryRun(params *RunServiceRetryRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunOK, error)
 
-	// RunServiceRetryRunContext re initiates a failed or terminated run.
+	// RunServiceRetryRunContext re initiates a failed or terminated run dot.
 	RunServiceRetryRunContext(ctx context.Context, params *RunServiceRetryRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunOK, error)
 
-	// RunServiceTerminateRun terminates an active run.
+	// RunServiceTerminateRun terminates an active run dot.
 	RunServiceTerminateRun(params *RunServiceTerminateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunOK, error)
 
-	// RunServiceTerminateRunContext terminates an active run.
+	// RunServiceTerminateRunContext terminates an active run dot.
 	RunServiceTerminateRunContext(ctx context.Context, params *RunServiceTerminateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunOK, error)
 
-	// RunServiceUnarchiveRun restores an archived run in an experiment given by run ID and experiment ID.
+	// RunServiceUnarchiveRun restores an archived run in an experiment given by run ID and experiment ID dot.
 	RunServiceUnarchiveRun(params *RunServiceUnarchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunOK, error)
 
-	// RunServiceUnarchiveRunContext restores an archived run in an experiment given by run ID and experiment ID.
+	// RunServiceUnarchiveRunContext restores an archived run in an experiment given by run ID and experiment ID dot.
 	RunServiceUnarchiveRunContext(ctx context.Context, params *RunServiceUnarchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunOK, error)
 
-	// BatchUpdateTasks updates multiple tasks in bulk.
+	// BatchUpdateTasks updates multiple tasks in bulk dot.
 	BatchUpdateTasks(params *BatchUpdateTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*BatchUpdateTasksOK, error)
 
-	// BatchUpdateTasksContext updates multiple tasks in bulk.
+	// BatchUpdateTasksContext updates multiple tasks in bulk dot.
 	BatchUpdateTasksContext(ctx context.Context, params *BatchUpdateTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*BatchUpdateTasksOK, error)
 
-	// CreateTask creates a new task.
+	// CreateTask creates a new task dot.
 	CreateTask(params *CreateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*CreateTaskOK, error)
 
-	// CreateTaskContext creates a new task.
+	// CreateTaskContext creates a new task dot.
 	CreateTaskContext(ctx context.Context, params *CreateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*CreateTaskOK, error)
 
-	// FindCachedTask finds a cached successful task by namespace and fingerprint.
+	// FindCachedTask finds a cached successful task by namespace and fingerprint dot.
 	FindCachedTask(params *FindCachedTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*FindCachedTaskOK, error)
 
-	// FindCachedTaskContext finds a cached successful task by namespace and fingerprint.
+	// FindCachedTaskContext finds a cached successful task by namespace and fingerprint dot.
 	FindCachedTaskContext(ctx context.Context, params *FindCachedTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*FindCachedTaskOK, error)
 
-	// GetTask gets a specific task by ID.
+	// GetTask gets a specific task by ID dot.
 	GetTask(params *GetTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*GetTaskOK, error)
 
-	// GetTaskContext gets a specific task by ID.
+	// GetTaskContext gets a specific task by ID dot.
 	GetTaskContext(ctx context.Context, params *GetTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*GetTaskOK, error)
 
-	// ListTasks lists tasks with optional filtering.
+	// ListTasks lists tasks with optional filtering dot.
 	ListTasks(params *ListTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListTasksOK, error)
 
-	// ListTasksContext lists tasks with optional filtering.
+	// ListTasksContext lists tasks with optional filtering dot.
 	ListTasksContext(ctx context.Context, params *ListTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListTasksOK, error)
 
-	// UpdateTask updates an existing task.
+	// UpdateTask updates an existing task dot.
 	UpdateTask(params *UpdateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*UpdateTaskOK, error)
 
-	// UpdateTaskContext updates an existing task.
+	// UpdateTaskContext updates an existing task dot.
 	UpdateTaskContext(ctx context.Context, params *UpdateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*UpdateTaskOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// RunServiceArchiveRun archives a run in an experiment given by run ID and experiment ID.
+// RunServiceArchiveRun archives a run in an experiment given by run ID and experiment ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -159,7 +159,7 @@ func (a *Client) RunServiceArchiveRun(params *RunServiceArchiveRunParams, authIn
 	return a.RunServiceArchiveRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceArchiveRunContext archives a run in an experiment given by run ID and experiment ID.
+// RunServiceArchiveRunContext archives a run in an experiment given by run ID and experiment ID dot.
 //
 // Do not use the deprecated [RunServiceArchiveRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceArchiveRunContext(ctx context.Context, params *RunServiceArchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceArchiveRunOK, error) {
@@ -204,7 +204,7 @@ func (a *Client) RunServiceArchiveRunContext(ctx context.Context, params *RunSer
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceCreateRun creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment.
+// RunServiceCreateRun creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -221,7 +221,7 @@ func (a *Client) RunServiceCreateRun(params *RunServiceCreateRunParams, authInfo
 	return a.RunServiceCreateRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceCreateRunContext creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment.
+// RunServiceCreateRunContext creates a new run in an experiment specified by experiment ID if experiment ID is not specified the run is created in the default experiment dot.
 //
 // Do not use the deprecated [RunServiceCreateRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceCreateRunContext(ctx context.Context, params *RunServiceCreateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceCreateRunOK, error) {
@@ -266,7 +266,7 @@ func (a *Client) RunServiceCreateRunContext(ctx context.Context, params *RunServ
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceDeleteRun deletes a run in an experiment given by run ID and experiment ID.
+// RunServiceDeleteRun deletes a run in an experiment given by run ID and experiment ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -283,7 +283,7 @@ func (a *Client) RunServiceDeleteRun(params *RunServiceDeleteRunParams, authInfo
 	return a.RunServiceDeleteRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceDeleteRunContext deletes a run in an experiment given by run ID and experiment ID.
+// RunServiceDeleteRunContext deletes a run in an experiment given by run ID and experiment ID dot.
 //
 // Do not use the deprecated [RunServiceDeleteRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceDeleteRunContext(ctx context.Context, params *RunServiceDeleteRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceDeleteRunOK, error) {
@@ -328,7 +328,7 @@ func (a *Client) RunServiceDeleteRunContext(ctx context.Context, params *RunServ
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceGetRun finds a specific run by ID.
+// RunServiceGetRun finds a specific run by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -345,7 +345,7 @@ func (a *Client) RunServiceGetRun(params *RunServiceGetRunParams, authInfo runti
 	return a.RunServiceGetRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceGetRunContext finds a specific run by ID.
+// RunServiceGetRunContext finds a specific run by ID dot.
 //
 // Do not use the deprecated [RunServiceGetRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceGetRunContext(ctx context.Context, params *RunServiceGetRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceGetRunOK, error) {
@@ -390,7 +390,7 @@ func (a *Client) RunServiceGetRunContext(ctx context.Context, params *RunService
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceListRuns finds all runs in an experiment given by experiment ID if experiment id is not specified finds all runs across all experiments.
+// RunServiceListRuns finds all runs in an experiment given by experiment ID if experiment ID is not specified finds all runs across all experiments dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -407,7 +407,7 @@ func (a *Client) RunServiceListRuns(params *RunServiceListRunsParams, authInfo r
 	return a.RunServiceListRunsContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceListRunsContext finds all runs in an experiment given by experiment ID if experiment id is not specified finds all runs across all experiments.
+// RunServiceListRunsContext finds all runs in an experiment given by experiment ID if experiment ID is not specified finds all runs across all experiments dot.
 //
 // Do not use the deprecated [RunServiceListRunsParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceListRunsContext(ctx context.Context, params *RunServiceListRunsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceListRunsOK, error) {
@@ -452,7 +452,7 @@ func (a *Client) RunServiceListRunsContext(ctx context.Context, params *RunServi
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceRetryRun res initiates a failed or terminated run.
+// RunServiceRetryRun res initiates a failed or terminated run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -469,7 +469,7 @@ func (a *Client) RunServiceRetryRun(params *RunServiceRetryRunParams, authInfo r
 	return a.RunServiceRetryRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceRetryRunContext res initiates a failed or terminated run.
+// RunServiceRetryRunContext res initiates a failed or terminated run dot.
 //
 // Do not use the deprecated [RunServiceRetryRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceRetryRunContext(ctx context.Context, params *RunServiceRetryRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceRetryRunOK, error) {
@@ -514,7 +514,7 @@ func (a *Client) RunServiceRetryRunContext(ctx context.Context, params *RunServi
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceTerminateRun terminates an active run.
+// RunServiceTerminateRun terminates an active run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -531,7 +531,7 @@ func (a *Client) RunServiceTerminateRun(params *RunServiceTerminateRunParams, au
 	return a.RunServiceTerminateRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceTerminateRunContext terminates an active run.
+// RunServiceTerminateRunContext terminates an active run dot.
 //
 // Do not use the deprecated [RunServiceTerminateRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceTerminateRunContext(ctx context.Context, params *RunServiceTerminateRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceTerminateRunOK, error) {
@@ -576,7 +576,7 @@ func (a *Client) RunServiceTerminateRunContext(ctx context.Context, params *RunS
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RunServiceUnarchiveRun restores an archived run in an experiment given by run ID and experiment ID.
+// RunServiceUnarchiveRun restores an archived run in an experiment given by run ID and experiment ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -593,7 +593,7 @@ func (a *Client) RunServiceUnarchiveRun(params *RunServiceUnarchiveRunParams, au
 	return a.RunServiceUnarchiveRunContext(ctx, params, authInfo, opts...)
 }
 
-// RunServiceUnarchiveRunContext restores an archived run in an experiment given by run ID and experiment ID.
+// RunServiceUnarchiveRunContext restores an archived run in an experiment given by run ID and experiment ID dot.
 //
 // Do not use the deprecated [RunServiceUnarchiveRunParams.Context] with this method: it would be ignored.
 func (a *Client) RunServiceUnarchiveRunContext(ctx context.Context, params *RunServiceUnarchiveRunParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RunServiceUnarchiveRunOK, error) {
@@ -638,7 +638,7 @@ func (a *Client) RunServiceUnarchiveRunContext(ctx context.Context, params *RunS
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// BatchUpdateTasks updates multiple tasks in bulk.
+// BatchUpdateTasks updates multiple tasks in bulk dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -655,7 +655,7 @@ func (a *Client) BatchUpdateTasks(params *BatchUpdateTasksParams, authInfo runti
 	return a.BatchUpdateTasksContext(ctx, params, authInfo, opts...)
 }
 
-// BatchUpdateTasksContext updates multiple tasks in bulk.
+// BatchUpdateTasksContext updates multiple tasks in bulk dot.
 //
 // Do not use the deprecated [BatchUpdateTasksParams.Context] with this method: it would be ignored.
 func (a *Client) BatchUpdateTasksContext(ctx context.Context, params *BatchUpdateTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*BatchUpdateTasksOK, error) {
@@ -700,7 +700,7 @@ func (a *Client) BatchUpdateTasksContext(ctx context.Context, params *BatchUpdat
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// CreateTask creates a new task.
+// CreateTask creates a new task dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -717,7 +717,7 @@ func (a *Client) CreateTask(params *CreateTaskParams, authInfo runtime.ClientAut
 	return a.CreateTaskContext(ctx, params, authInfo, opts...)
 }
 
-// CreateTaskContext creates a new task.
+// CreateTaskContext creates a new task dot.
 //
 // Do not use the deprecated [CreateTaskParams.Context] with this method: it would be ignored.
 func (a *Client) CreateTaskContext(ctx context.Context, params *CreateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*CreateTaskOK, error) {
@@ -762,7 +762,7 @@ func (a *Client) CreateTaskContext(ctx context.Context, params *CreateTaskParams
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// FindCachedTask finds a cached successful task by namespace and fingerprint.
+// FindCachedTask finds a cached successful task by namespace and fingerprint dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -779,7 +779,7 @@ func (a *Client) FindCachedTask(params *FindCachedTaskParams, authInfo runtime.C
 	return a.FindCachedTaskContext(ctx, params, authInfo, opts...)
 }
 
-// FindCachedTaskContext finds a cached successful task by namespace and fingerprint.
+// FindCachedTaskContext finds a cached successful task by namespace and fingerprint dot.
 //
 // Do not use the deprecated [FindCachedTaskParams.Context] with this method: it would be ignored.
 func (a *Client) FindCachedTaskContext(ctx context.Context, params *FindCachedTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*FindCachedTaskOK, error) {
@@ -824,7 +824,7 @@ func (a *Client) FindCachedTaskContext(ctx context.Context, params *FindCachedTa
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// GetTask gets a specific task by ID.
+// GetTask gets a specific task by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -841,7 +841,7 @@ func (a *Client) GetTask(params *GetTaskParams, authInfo runtime.ClientAuthInfoW
 	return a.GetTaskContext(ctx, params, authInfo, opts...)
 }
 
-// GetTaskContext gets a specific task by ID.
+// GetTaskContext gets a specific task by ID dot.
 //
 // Do not use the deprecated [GetTaskParams.Context] with this method: it would be ignored.
 func (a *Client) GetTaskContext(ctx context.Context, params *GetTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*GetTaskOK, error) {
@@ -886,7 +886,7 @@ func (a *Client) GetTaskContext(ctx context.Context, params *GetTaskParams, auth
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ListTasks lists tasks with optional filtering.
+// ListTasks lists tasks with optional filtering dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -903,7 +903,7 @@ func (a *Client) ListTasks(params *ListTasksParams, authInfo runtime.ClientAuthI
 	return a.ListTasksContext(ctx, params, authInfo, opts...)
 }
 
-// ListTasksContext lists tasks with optional filtering.
+// ListTasksContext lists tasks with optional filtering dot.
 //
 // Do not use the deprecated [ListTasksParams.Context] with this method: it would be ignored.
 func (a *Client) ListTasksContext(ctx context.Context, params *ListTasksParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListTasksOK, error) {
@@ -948,7 +948,7 @@ func (a *Client) ListTasksContext(ctx context.Context, params *ListTasksParams, 
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// UpdateTask updates an existing task.
+// UpdateTask updates an existing task dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -965,7 +965,7 @@ func (a *Client) UpdateTask(params *UpdateTaskParams, authInfo runtime.ClientAut
 	return a.UpdateTaskContext(ctx, params, authInfo, opts...)
 }
 
-// UpdateTaskContext updates an existing task.
+// UpdateTaskContext updates an existing task dot.
 //
 // Do not use the deprecated [UpdateTaskParams.Context] with this method: it would be ignored.
 func (a *Client) UpdateTaskContext(ctx context.Context, params *UpdateTaskParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*UpdateTaskOK, error) {

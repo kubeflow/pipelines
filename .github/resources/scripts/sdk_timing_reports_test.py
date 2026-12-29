@@ -32,6 +32,15 @@ class SdkTimingReportsTest(unittest.TestCase):
                 with self.subTest(suite=label, exit_code=exit_code):
                     with tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)
+                        docker = root / 'docker'
+                        docker.write_text(
+                            '#!/bin/sh\n'
+                            'case "$1 $2" in\n'
+                            '  "image inspect"|"pull "*|"info "*) exit 0 ;;\n'
+                            '  *) exit 2 ;;\n'
+                            'esac\n'
+                        )
+                        docker.chmod(0o755)
                         executable = root / 'uv'
                         executable.write_text(
                             '#!/usr/bin/env python3\n'

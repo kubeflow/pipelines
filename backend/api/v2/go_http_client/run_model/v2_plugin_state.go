@@ -28,6 +28,19 @@ func NewV2PluginState(value V2PluginState) *V2PluginState {
 	return &value
 }
 
+var v2PluginStateDefault V2PluginState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"PLUGIN_STATE_UNSPECIFIED"`), &v2PluginStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2PluginState) Default() V2PluginState {
+	return v2PluginStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2PluginState.
 func (m V2PluginState) Pointer() *V2PluginState {
 	return &m

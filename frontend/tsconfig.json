@@ -3,11 +3,9 @@
     "allowSyntheticDefaultImports": true,
     "paths": {
       "src/*": ["./src/*"],
-      "third_party/*": ["./third_party/*"],
-      "@storybook/react": ["./node_modules/@storybook/react/dist/index.d.ts"],
-      "@storybook/react-vite": ["./node_modules/@storybook/react-vite/dist/index.d.ts"],
-      "storybook/test": ["./node_modules/storybook/dist/test/index.d.ts"]
+      "third_party/*": ["./third_party/*"]
     },
+    "types": ["node"],
     "outDir": "build/dist",
     "module": "esnext",
     "target": "es2015",

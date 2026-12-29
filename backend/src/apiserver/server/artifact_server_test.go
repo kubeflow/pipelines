@@ -16,6 +16,8 @@ package server
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -39,7 +41,7 @@ const (
 )
 
 func createArtifactServer(resourceManager *resource.ResourceManager) *ArtifactServer {
-	return &ArtifactServer{resourceManager: resourceManager}
+	return NewArtifactServer(resourceManager)
 }
 
 // ctxWithUser returns a context with a fake user identity header so that
@@ -227,6 +229,311 @@ func TestArtifactServer_CreateArtifact_WithIterationIndex(t *testing.T) {
 	assert.Equal(t, int64(5), *at.GetProducer().Iteration)
 }
 
+func TestArtifactServer_CreateArtifact_RejectsReuseIfExistsWithOperationID(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	// Create run.
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runid1,
+		K8SName:      "reuse-operation-run",
+		DisplayName:  "reuse-operation-run",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	// Create task for the run.
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runid1,
+		Name:      "reuse-operation-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	req := &apiv2.CreateArtifactRequest{
+		RunId:         runid1,
+		TaskId:        task.UUID,
+		ProducerKey:   "reuse-output",
+		ReuseIfExists: true,
+		OperationId:   "operation-123",
+		Artifact: &apiv2.Artifact{
+			Namespace:   "ns1",
+			Type:        apiv2.Artifact_Dataset,
+			Uri:         strPTR("gs://bucket/reuse-operation/data"),
+			Name:        "reuse-operation-dataset",
+			Description: "Artifact for reuse_if_exists and operation_id validation",
+		},
+	}
+
+	_, err = s.CreateArtifact(ctxWithUser(), req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reuse_if_exists cannot be combined with operation_id")
+}
+
+func TestArtifactServer_CreateArtifact_PreservesLegacyRetryGenerationBehavior(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "retry-generation-run"
+
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runID,
+		K8SName:      "retry-generation-run",
+		DisplayName:  "retry-generation-run",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "retry-generation-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	request := &apiv2.CreateArtifactRequest{
+		RunId:       runID,
+		TaskId:      task.UUID,
+		ProducerKey: "output",
+		Artifact: &apiv2.Artifact{
+			Namespace: "ns1",
+			Type:      apiv2.Artifact_Artifact,
+			Uri:       strPTR("gs://bucket/output"),
+			Name:      "output",
+		},
+	}
+
+	first, err := s.CreateArtifact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
+	require.NotEmpty(t, first.GetArtifactId())
+
+	// Change the persisted retry generation to simulate a new attempt.
+	run, err := clientManager.RunStore().GetRun(runID, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), run.RetryGeneration)
+
+	// Move the run to a terminal state so it can be claimed for retry.
+	run.State = model.RuntimeStateSucceeded
+	require.NoError(t, clientManager.RunStore().UpdateRun(run))
+
+	// Use the real retry-claim path. This advances RetryGeneration to 1.
+	_, _, _, newGeneration, err :=
+		clientManager.RunStore().ClaimRunForRetry(runID, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), newGeneration)
+
+	// Same artifact request, but now the authoritative attempt identity
+	// is RetryGeneration = 1, so this must create a different artifact.
+	second, err := s.CreateArtifact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, second)
+
+	require.NotEmpty(t, second.GetArtifactId())
+	require.NotEqual(t, first.GetArtifactId(), second.GetArtifactId())
+}
+
+// Covers the window between the retry claim and retry cleanup: the link still
+// exists, so the replay returns the original result.
+func TestArtifactServer_CreateArtifact_ReplayBeforeRetryCleanupReturnsOriginal(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "retry-generation-run"
+
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runID,
+		K8SName:      "retry-generation-run",
+		DisplayName:  "retry-generation-run",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "retry-generation-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	request := &apiv2.CreateArtifactRequest{
+		RunId:       runID,
+		TaskId:      task.UUID,
+		ProducerKey: "output",
+		OperationId: "operation-1",
+		Artifact: &apiv2.Artifact{
+			Namespace: "ns1",
+			Type:      apiv2.Artifact_Artifact,
+			Uri:       strPTR("gs://bucket/output"),
+			Name:      "output",
+		},
+	}
+
+	first, err := s.CreateArtifact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
+	require.NotEmpty(t, first.GetArtifactId())
+
+	firstArtifactID := first.GetArtifactId()
+
+	run, err := clientManager.RunStore().GetRun(runID, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), run.RetryGeneration)
+
+	// Move the run to a terminal state so it can be claimed for retry.
+	run.State = model.RuntimeStateSucceeded
+	require.NoError(t, clientManager.RunStore().UpdateRun(run))
+
+	// Use the real retry-claim path. This advances RetryGeneration to 1.
+	_, _, _, newGeneration, err :=
+		clientManager.RunStore().ClaimRunForRetry(runID, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), newGeneration)
+
+	// Replay the same logical write after the run's retry generation advances.
+	// The caller-supplied operation ID must preserve the original artifact.
+	replayed, err := s.CreateArtifact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, replayed)
+	require.Equal(t, firstArtifactID, replayed.GetArtifactId())
+
+	// A different operation ID represents a distinct logical write.
+	request.OperationId = "operation-2"
+
+	distinct, err := s.CreateArtifact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, distinct)
+	require.NotEmpty(t, distinct.GetArtifactId())
+	require.NotEqual(t, firstArtifactID, distinct.GetArtifactId())
+}
+
+func TestArtifactServer_ReplayAfterRetryCleanupFailsPrecondition(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "retry-cleanup-run"
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runID,
+		K8SName:      runID,
+		DisplayName:  runID,
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateFailed,
+		},
+	})
+	require.NoError(t, err)
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "retry-cleanup-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	newRequest := func(operationID, name string) *apiv2.CreateArtifactRequest {
+		return &apiv2.CreateArtifactRequest{
+			RunId:       runID,
+			TaskId:      task.UUID,
+			ProducerKey: name,
+			OperationId: operationID,
+			Artifact: &apiv2.Artifact{
+				Namespace: "ns1",
+				Type:      apiv2.Artifact_Artifact,
+				Uri:       strPTR("gs://bucket/" + name),
+				Name:      name,
+			},
+		}
+	}
+	staleRequest := newRequest("operation-1", "output")
+	_, err = s.CreateArtifact(context.Background(), staleRequest)
+	require.NoError(t, err)
+
+	// Same storage steps RetryRun performs: claim, then reset the task attempt.
+	_, _, _, generation, err := clientManager.RunStore().ClaimRunForRetry(runID, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), generation)
+	require.NoError(t, clientManager.TaskStore().ResetTasksForRetry(runID, generation, []string{task.UUID}))
+
+	_, err = s.CreateArtifact(context.Background(), staleRequest)
+	require.Error(t, err)
+	require.IsType(t, &util.UserError{}, err)
+	assert.Equal(t, codes.FailedPrecondition, err.(*util.UserError).ExternalStatusCode())
+
+	_, err = s.CreateArtifactsBulk(context.Background(), &apiv2.CreateArtifactsBulkRequest{
+		Artifacts: []*apiv2.CreateArtifactRequest{newRequest("operation-2", "fresh-output"), staleRequest},
+	})
+	require.Error(t, err)
+	require.IsType(t, &util.UserError{}, err)
+	assert.Equal(t, codes.FailedPrecondition, err.(*util.UserError).ExternalStatusCode())
+
+	artifactTasks, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		TaskIds:  []string{task.UUID},
+		PageSize: 10,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), artifactTasks.GetTotalSize(), "no stale or partially committed links")
+}
+
 func TestArtifactServer_CreateArtifact_RejectsNamespaceMismatch(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
@@ -268,6 +575,7 @@ func TestArtifactServer_CreateArtifact_RejectsNamespaceMismatch(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must be in the same namespace")
+	assert.NotContains(t, util.ToRpcStatus(err).String(), "ns1", "do not reveal the stored namespace")
 }
 
 func TestExactURIEqualsFilter(t *testing.T) {
@@ -604,14 +912,6 @@ func (s *countingArtifactTaskStore) ListArtifactTasks(filterContexts []*model.Fi
 	return s.inner.ListArtifactTasks(filterContexts, ioType, opts)
 }
 
-func (s *countingArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteOutputArtifactTasksByTaskIDs(taskIDs)
-}
-
-func (s *countingArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteInputArtifactTasksByTaskIDs(taskIDs)
-}
-
 func TestArtifactServer_ListArtifactTasks_RejectsEmptyRunIDs(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
@@ -830,6 +1130,9 @@ func TestArtifactServer_CreateArtifactTask_RequiresRunUpdateAuthorization(t *tes
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
 	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	artifacts := &countingArtifactStore{ArtifactStoreInterface: clientManager.ArtifactStore()}
+	clientManager.SetArtifactStore(artifacts)
 	clientManager.SubjectAccessReviewClientFake = &selectiveSubjectAccessReviewClient{}
 	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
 	s := createArtifactServer(resourceManager)
@@ -875,6 +1178,7 @@ func TestArtifactServer_CreateArtifactTask_RequiresRunUpdateAuthorization(t *tes
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Failed to authorize the request")
+	assert.Zero(t, artifacts.singleCalls)
 }
 
 func TestArtifactServer_CreateArtifactTasksBulk_Success(t *testing.T) {
@@ -992,6 +1296,45 @@ func TestArtifactServer_CreateArtifactTasksBulk_Success(t *testing.T) {
 	})
 	assert.NoError(t, err)
 	assert.Equal(t, int32(2), listResp.GetTotalSize())
+}
+
+func artifactTaskLinks(task *model.Task, artifact *model.Artifact, count int) []*apiv2.ArtifactTask {
+	links := make([]*apiv2.ArtifactTask, count)
+	for i := range links {
+		links[i] = &apiv2.ArtifactTask{
+			TaskId: task.UUID, RunId: task.RunUUID, ArtifactId: artifact.UUID,
+			Type: apiv2.IOType_COMPONENT_INPUT, Producer: &apiv2.IOProducer{TaskName: task.Name},
+			Key: "input-" + strconv.Itoa(i),
+		}
+	}
+	return links
+}
+
+func TestArtifactServer_CreateArtifactTasksBulk_UsesOwnershipSummaries(t *testing.T) {
+	_, clients, task, _, artifact, _ := seedArtifactTasks(t)
+	defer clients.Close()
+	tasks := &countingTaskStore{TaskStoreInterface: clients.TaskStore()}
+	artifacts := &countingArtifactStore{ArtifactStoreInterface: clients.ArtifactStore()}
+	runs := &countingRunServerStore{RunStoreInterface: clients.RunStore()}
+	clients.SetTaskStore(tasks)
+	clients.SetArtifactStore(artifacts)
+	clients.SetRunStore(runs)
+	server := createArtifactServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+
+	links := artifactTaskLinks(task, artifact, 5)
+	response, err := server.CreateArtifactTasksBulk(ctxWithUser(), &apiv2.CreateArtifactTasksBulkRequest{ArtifactTasks: links})
+	require.NoError(t, err)
+	require.Len(t, response.GetArtifactTasks(), len(links))
+	for i, link := range response.GetArtifactTasks() {
+		require.Equal(t, links[i].GetKey(), link.GetKey())
+		require.Equal(t, artifact.UUID, link.GetArtifactId())
+	}
+	assert.Equal(t, 1, tasks.batchCalls)
+	assert.Zero(t, tasks.singleCalls)
+	assert.Equal(t, 1, artifacts.batchCalls)
+	assert.Zero(t, artifacts.singleCalls)
+	assert.Empty(t, runs.hydrateTaskHistory, "link authorization needs neither task counts nor payloads")
+	assert.Equal(t, 2, runs.getRunCalls, "one ownership and authorization lookup, one imported-history check")
 }
 
 func TestArtifactServer_CreateArtifactTasksBulk_RejectsRunIDMismatch(t *testing.T) {
@@ -1281,19 +1624,25 @@ func TestArtifactServer_CreateArtifactsBulk_Success(t *testing.T) {
 	assert.GreaterOrEqual(t, int(listResp.GetTotalSize()), 3)
 }
 
-func TestArtifactServer_CreateArtifactsBulk_DeduplicatesRunAuthorization(t *testing.T) {
-	viper.Set(common.MultiUserMode, "true")
-	defer viper.Set(common.MultiUserMode, "false")
+func TestArtifactServer_CreateArtifactsBulk_ReplayedWriteDoesNotDuplicate(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
 	clientManager := resource.NewFakeClientManagerOrFatalV2()
-	recorder := &countingSubjectAccessReviewClient{}
-	clientManager.SubjectAccessReviewClientFake = recorder
-	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
 	s := createArtifactServer(resourceManager)
 
+	runID := "bulk-replay-run"
+
 	_, err := clientManager.RunStore().CreateRun(&model.Run{
-		UUID:         runid1,
-		K8SName:      "bulk-run-auth",
-		DisplayName:  "bulk-run-auth",
+		UUID:         runID,
+		K8SName:      "bulk-replay-run",
+		DisplayName:  "bulk-replay-run",
 		StorageState: model.StorageStateAvailable,
 		Namespace:    "ns1",
 		RunDetails: model.RunDetails{
@@ -1302,52 +1651,371 @@ func TestArtifactServer_CreateArtifactsBulk_DeduplicatesRunAuthorization(t *test
 			State:            model.RuntimeStateRunning,
 		},
 	})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
-	task1, err := clientManager.TaskStore().CreateTask(&model.Task{
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
 		Namespace: "ns1",
-		RunUUID:   runid1,
-		Name:      "task1",
+		RunUUID:   runID,
+		Name:      "bulk-replay-task",
 		State:     1,
 	})
-	assert.NoError(t, err)
-	task2, err := clientManager.TaskStore().CreateTask(&model.Task{
-		Namespace: "ns1",
-		RunUUID:   runid1,
-		Name:      "task2",
-		State:     1,
-	})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
-	req := &apiv2.CreateArtifactsBulkRequest{
+	request := &apiv2.CreateArtifactsBulkRequest{
 		Artifacts: []*apiv2.CreateArtifactRequest{
 			{
-				RunId:       runid1,
-				TaskId:      task1.UUID,
-				ProducerKey: "output1",
+				RunId:       runID,
+				TaskId:      task.UUID,
+				ProducerKey: "output",
+				OperationId: "bulk-replay-1",
 				Artifact: &apiv2.Artifact{
-					Namespace: "ns1",
-					Type:      apiv2.Artifact_Model,
-					Name:      "model1",
-				},
-			},
-			{
-				RunId:       runid1,
-				TaskId:      task2.UUID,
-				ProducerKey: "output2",
-				Artifact: &apiv2.Artifact{
-					Namespace: "ns1",
-					Type:      apiv2.Artifact_Dataset,
-					Name:      "dataset1",
+					Namespace:   "ns1",
+					Type:        apiv2.Artifact_Model,
+					Uri:         strPTR("gs://bucket/bulk-output"),
+					Name:        "bulk-output",
+					Description: "Bulk output",
 				},
 			},
 		},
 	}
 
+	// First bulk write creates the artifact.
+	first, err := s.CreateArtifactsBulk(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.Len(t, first.GetArtifacts(), 1)
+
+	firstArtifactID := first.GetArtifacts()[0].GetArtifactId()
+	require.NotEmpty(t, firstArtifactID)
+
+	// Replay the exact same bulk request.
+	second, err := s.CreateArtifactsBulk(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.Len(t, second.GetArtifacts(), 1)
+
+	// The replay must return the original artifact rather than create a duplicate.
+	require.Equal(t, firstArtifactID, second.GetArtifacts()[0].GetArtifactId())
+
+	// Verify exactly one artifact exists.
+	listResp, err := s.ListArtifacts(context.Background(), &apiv2.ListArtifactRequest{
+		Namespace: "ns1",
+		PageSize:  100,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), listResp.GetTotalSize())
+
+	// Verify exactly one artifact-task relationship exists.
+	artifactTasks, err := s.ListArtifactTasks(
+		context.Background(),
+		&apiv2.ListArtifactTasksRequest{
+			ArtifactIds: []string{firstArtifactID},
+			PageSize:    10,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), artifactTasks.GetTotalSize())
+}
+
+func TestArtifactServer_CreateArtifactsBulk_ReplayPayloadConflict(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "bulk-conflict-run"
+
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runID,
+		K8SName:      "bulk-conflict-run",
+		DisplayName:  "bulk-conflict-run",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "bulk-conflict-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	request := &apiv2.CreateArtifactsBulkRequest{
+		Artifacts: []*apiv2.CreateArtifactRequest{
+			{
+				RunId:       runID,
+				TaskId:      task.UUID,
+				ProducerKey: "output",
+				OperationId: "bulk-conflict-1",
+				Artifact: &apiv2.Artifact{
+					Namespace:   "ns1",
+					Type:        apiv2.Artifact_Model,
+					Uri:         strPTR("gs://bucket/original"),
+					Name:        "original",
+					Description: "Original payload",
+				},
+			},
+		},
+	}
+
+	first, err := s.CreateArtifactsBulk(context.Background(), request)
+	require.NoError(t, err)
+	require.Len(t, first.GetArtifacts(), 1)
+
+	firstArtifactID := first.GetArtifacts()[0].GetArtifactId()
+	require.NotEmpty(t, firstArtifactID)
+
+	// Change the payload while keeping the replay identity unchanged.
+	request.Artifacts[0].Artifact.Name = "changed"
+
+	_, err = s.CreateArtifactsBulk(context.Background(), request)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "different payload")
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+
+	// Verify that no second artifact was created.
+	listResp, err := s.ListArtifacts(context.Background(), &apiv2.ListArtifactRequest{
+		Namespace: "ns1",
+		PageSize:  100,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), listResp.GetTotalSize())
+
+	// Verify the original artifact is still the only artifact.
+	original, err := s.GetArtifact(context.Background(), &apiv2.GetArtifactRequest{
+		ArtifactId: firstArtifactID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "original", original.GetName())
+}
+
+func TestArtifactServer_CreateArtifactsBulk_ConflictRollsBackWholeBatch(t *testing.T) {
+	stringPtr := func(value string) *string {
+		return &value
+	}
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "bulk-atomicity-run"
+	task1, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "task1",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	task2, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "task2",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	task3, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "task3",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	run := &model.Run{
+		UUID:       runID,
+		Namespace:  "ns1",
+		RunDetails: model.RunDetails{},
+	}
+
+	_, err = clientManager.RunStore().CreateRun(run)
+	require.NoError(t, err)
+
+	// Seed the identity that item 2 will conflict with.
+	seedRequest := &apiv2.CreateArtifactsBulkRequest{
+		Artifacts: []*apiv2.CreateArtifactRequest{
+			{
+				RunId:       runID,
+				TaskId:      task2.UUID,
+				ProducerKey: "output-2",
+				OperationId: "bulk-atomicity-2",
+				Artifact: &apiv2.Artifact{
+					Namespace:   "ns1",
+					Type:        apiv2.Artifact_Model,
+					Uri:         stringPtr("gs://bucket/original"),
+					Name:        "original",
+					Description: "original payload",
+				},
+			},
+		},
+	}
+
+	seedResponse, err := s.CreateArtifactsBulk(context.Background(), seedRequest)
+	require.NoError(t, err)
+	require.Len(t, seedResponse.GetArtifacts(), 1)
+
+	originalArtifactID := seedResponse.GetArtifacts()[0].GetArtifactId()
+	require.NotEmpty(t, originalArtifactID)
+
+	// The second request contains:
+	//   item 1 -> new
+	//   item 2 -> conflicting replay
+	//   item 3 -> new
+	request := &apiv2.CreateArtifactsBulkRequest{
+		Artifacts: []*apiv2.CreateArtifactRequest{
+			{
+				RunId:       runID,
+				TaskId:      task1.UUID,
+				ProducerKey: "output-1",
+				OperationId: "bulk-atomicity-1",
+				Artifact: &apiv2.Artifact{
+					Namespace: "ns1",
+					Type:      apiv2.Artifact_Model,
+					Uri:       stringPtr("gs://bucket/new-1"),
+					Name:      "new-1",
+				},
+			},
+			{
+				RunId:       runID,
+				TaskId:      task2.UUID,
+				ProducerKey: "output-2",
+				OperationId: "bulk-atomicity-2",
+				Artifact: &apiv2.Artifact{
+					Namespace:   "ns1",
+					Type:        apiv2.Artifact_Model,
+					Uri:         stringPtr("gs://bucket/changed"),
+					Name:        "changed",
+					Description: "conflicting payload",
+				},
+			},
+			{
+				RunId:       runID,
+				TaskId:      task3.UUID,
+				ProducerKey: "output-3",
+				OperationId: "bulk-atomicity-3",
+				Artifact: &apiv2.Artifact{
+					Namespace: "ns1",
+					Type:      apiv2.Artifact_Model,
+					Uri:       stringPtr("gs://bucket/new-3"),
+					Name:      "new-3",
+				},
+			},
+		},
+	}
+
+	_, err = s.CreateArtifactsBulk(context.Background(), request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "different payload")
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+
+	// The entire bulk transaction must have rolled back.
+	listResp, err := s.ListArtifacts(
+		context.Background(),
+		&apiv2.ListArtifactRequest{
+			Namespace: "ns1",
+			PageSize:  100,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), listResp.GetTotalSize())
+	require.Equal(t, originalArtifactID, listResp.GetArtifacts()[0].GetArtifactId())
+
+	// Only the pre-existing artifact-task relationship must remain.
+	for _, taskID := range []string{task1.UUID, task2.UUID, task3.UUID} {
+		artifactTasks, err := s.ListArtifactTasks(
+			context.Background(),
+			&apiv2.ListArtifactTasksRequest{
+				TaskIds:  []string{taskID},
+				PageSize: 10,
+			},
+		)
+		require.NoError(t, err)
+
+		if taskID == task2.UUID {
+			require.Equal(t, int32(1), artifactTasks.GetTotalSize())
+			assert.Equal(
+				t,
+				originalArtifactID,
+				artifactTasks.GetArtifactTasks()[0].GetArtifactId(),
+			)
+		} else {
+			assert.Equal(t, int32(0), artifactTasks.GetTotalSize())
+		}
+	}
+
+	// The original artifact must remain unchanged.
+	original, err := s.GetArtifact(
+		context.Background(),
+		&apiv2.GetArtifactRequest{
+			ArtifactId: originalArtifactID,
+		},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "original", original.GetName())
+	assert.Equal(t, "gs://bucket/original", original.GetUri())
+	assert.Equal(t, "original payload", original.GetDescription())
+}
+
+func TestArtifactServer_CreateArtifactsBulk_DeduplicatesRunAuthorization(t *testing.T) {
+	_, clientManager, first, second, _, _ := seedArtifactTasks(t)
+	defer clientManager.Close()
+	tasks := &countingTaskStore{TaskStoreInterface: clientManager.TaskStore()}
+	runs := &countingRunServerStore{RunStoreInterface: clientManager.RunStore()}
+	clientManager.SetTaskStore(tasks)
+	clientManager.SetRunStore(runs)
+	recorder := &countingSubjectAccessReviewClient{}
+	clientManager.SubjectAccessReviewClientFake = recorder
+	s := createArtifactServer(resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{}))
+
+	output := func(task *model.Task, key string) *apiv2.CreateArtifactRequest {
+		return &apiv2.CreateArtifactRequest{
+			RunId: task.RunUUID, TaskId: task.UUID, ProducerKey: key,
+			Artifact: &apiv2.Artifact{Namespace: "ns1", Type: apiv2.Artifact_Model, Name: key},
+		}
+	}
+	req := &apiv2.CreateArtifactsBulkRequest{Artifacts: []*apiv2.CreateArtifactRequest{
+		output(first, "first"), output(second, "second"), output(first, "third"),
+	}}
+	resp, err := s.CreateArtifactsBulk(ctxWithUser(), req)
+	require.NoError(t, err)
+	require.Len(t, resp.Artifacts, 3)
+	assert.Equal(t, 3, recorder.count, "one artifact create and one update per distinct run")
+	assert.Equal(t, 1, tasks.batchCalls)
+	assert.Zero(t, tasks.singleCalls)
+	assert.Empty(t, runs.hydrateTaskHistory, "authorization needs neither task counts nor payloads")
+	assert.Equal(t, 4, runs.getRunCalls, "one authorization and one imported-history check per run")
+
+	// Authorization of the first task must not skip ownership checks on a later task.
+	other, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "private", RunUUID: first.RunUUID, Name: "other", State: 1,
+	})
+	require.NoError(t, err)
+	req.Artifacts = []*apiv2.CreateArtifactRequest{output(first, "ok"), output(other, "mismatched")}
 	_, err = s.CreateArtifactsBulk(ctxWithUser(), req)
-	assert.NoError(t, err)
-	// One SAR for artifact create on the namespace, one SAR for run update authorization.
-	assert.Equal(t, 2, recorder.count)
+	require.ErrorContains(t, err, "must be in the same namespace")
+	assert.NotContains(t, util.ToRpcStatus(err).String(), "private")
 }
 
 func TestArtifactServer_CreateArtifactsBulk_WithIterationIndex(t *testing.T) {
@@ -1671,12 +2339,14 @@ func TestArtifactServer_AuthorizeArtifactTaskAccess_BulkSuccessAndErrors(t *test
 
 type countingTaskStore struct {
 	storage.TaskStoreInterface
-	batchCalls  int
-	singleCalls int
+	requestedIDs []string
+	batchCalls   int
+	singleCalls  int
 }
 
 func (c *countingTaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	c.batchCalls++
+	c.requestedIDs = append(c.requestedIDs, taskIDs...)
 	return c.TaskStoreInterface.GetTasksByIDs(taskIDs)
 }
 
@@ -1699,16 +2369,6 @@ func (c *countingArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[str
 func (c *countingArtifactStore) GetArtifact(id string) (*model.Artifact, error) {
 	c.singleCalls++
 	return c.ArtifactStoreInterface.GetArtifact(id)
-}
-
-type countingRunStore struct {
-	storage.RunStoreInterface
-	getRunCalls int
-}
-
-func (c *countingRunStore) GetRun(id string, isNamespaceOptional bool) (*model.Run, error) {
-	c.getRunCalls++
-	return c.RunStoreInterface.GetRun(id, isNamespaceOptional)
 }
 
 type runSelectiveSubjectAccessReviewClient struct {
@@ -1815,7 +2475,7 @@ func TestArtifactServer_ListArtifactTasks_BatchesTaskAndArtifactLookups(t *testi
 	artifactStoreWrapper := &countingArtifactStore{ArtifactStoreInterface: clientManager.ArtifactStore()}
 	clientManager.SetArtifactStore(artifactStoreWrapper)
 
-	runStoreWrapper := &countingRunStore{RunStoreInterface: clientManager.RunStore()}
+	runStoreWrapper := &countingRunServerStore{RunStoreInterface: clientManager.RunStore()}
 	clientManager.SetRunStore(runStoreWrapper)
 
 	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
@@ -1840,8 +2500,8 @@ func TestArtifactServer_ListArtifactTasks_BatchesTaskAndArtifactLookups(t *testi
 	assert.Equal(t, 1, artifactStoreWrapper.batchCalls, "expected exactly 1 artifact batch lookup")
 	assert.Equal(t, 0, artifactStoreWrapper.singleCalls, "expected 0 per-ID artifact lookups")
 
-	// Assert: run lookups counted separately
-	assert.GreaterOrEqual(t, runStoreWrapper.getRunCalls, 1, "run lookups counted separately")
+	assert.Equal(t, 2, runStoreWrapper.getRunCalls, "one ownership lookup per distinct run")
+	assert.Empty(t, runStoreWrapper.hydrateTaskHistory, "authorization only needs run ownership")
 
 	// Assert: list query counted separately
 	assert.Equal(t, 1, atsWrapper.listCalls, "list query counted separately")
@@ -1919,4 +2579,325 @@ func TestArtifactServer_ListArtifactTasks_PartialDenialOnTasks(t *testing.T) {
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.PermissionDenied), "expected PermissionDenied, got %v", err)
 	assert.Nil(t, resp, "expected no associations returned on denial")
 	assert.Equal(t, 0, atsWrapper.listCalls, "expected storage list query not to be executed on denial")
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsEmptyNamespaceArtifactInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         serverRunID1,
+		K8SName:      "r1",
+		DisplayName:  "r1",
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   serverRunID1,
+		Name:      "t1",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	emptyNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u1"),
+		Name:        "legacy-art",
+		Description: "single-user/legacy artifact",
+	})
+	require.NoError(t, err)
+
+	dashNsArtifact, err := clientManager.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace:   "-",
+		Type:        model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:         strPTR("u2"),
+		Name:        "dash-art",
+		Description: "dash sentinel artifact",
+	})
+	require.NoError(t, err)
+
+	_, err = clientManager.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+		ArtifactID:  emptyNsArtifact.UUID,
+		TaskID:      task.UUID,
+		RunUUID:     serverRunID1,
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	// Single-user mode continues to allow querying legacy empty-namespace artifacts.
+	singleResp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		ArtifactIds: []string{emptyNsArtifact.UUID},
+	})
+	require.NoError(t, err)
+	require.Len(t, singleResp.GetArtifactTasks(), 1)
+	assert.Equal(t, 1, atsWrapper.listCalls)
+
+	// Multi-user mode must fail closed for both authenticated and unauthenticated requests.
+	viper.Set(common.MultiUserMode, "true")
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		artifactID string
+	}{
+		{"empty namespace unauthenticated", context.Background(), emptyNsArtifact.UUID},
+		{"empty namespace authenticated", ctxWithUser(), emptyNsArtifact.UUID},
+		{"dash namespace unauthenticated", context.Background(), dashNsArtifact.UUID},
+		{"dash namespace authenticated", ctxWithUser(), dashNsArtifact.UUID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atsWrapper.listCalls = 0
+			resp, err := s.ListArtifactTasks(tc.ctx, &apiv2.ListArtifactTasksRequest{
+				ArtifactIds: []string{tc.artifactID},
+			})
+			require.Error(t, err)
+			assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+			assert.Contains(t, err.Error(), "empty namespace")
+			assert.Nil(t, resp)
+			assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
+		})
+	}
+}
+
+func TestArtifactServer_ListArtifactTasks_RejectsTaskWithEmptyRunIDInMultiUser(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	orphanTask, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "",
+		RunUUID:   "",
+		Name:      "orphan",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	atsWrapper := &countingArtifactTaskStore{inner: clientManager.ArtifactTaskStore()}
+	clientManager.SetArtifactTaskStore(atsWrapper)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	s := createArtifactServer(resourceManager)
+
+	resp, err := s.ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{
+		TaskIds: []string{orphanTask.UUID},
+	})
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "expected InvalidArgument, got %v", err)
+	assert.Contains(t, err.Error(), "empty run ID")
+	assert.Contains(t, err.Error(), orphanTask.UUID)
+	assert.Nil(t, resp)
+	assert.Equal(t, 0, atsWrapper.listCalls, "storage list query must not run on authz rejection")
+}
+
+func TestArtifactServer_RejectsOverlongOperationID(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+	})
+
+	clientManager := resource.NewFakeClientManagerOrFatalV2()
+	resourceManager := resource.NewResourceManager(
+		clientManager,
+		&resource.ResourceManagerOptions{CollectMetrics: false},
+	)
+	s := createArtifactServer(resourceManager)
+
+	runID := "operation-id-length-run"
+	_, err := clientManager.RunStore().CreateRun(&model.Run{
+		UUID:         runID,
+		K8SName:      runID,
+		DisplayName:  runID,
+		StorageState: model.StorageStateAvailable,
+		Namespace:    "ns1",
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:   1,
+			ScheduledAtInSec: 1,
+			State:            model.RuntimeStateRunning,
+		},
+	})
+	require.NoError(t, err)
+	task, err := clientManager.TaskStore().CreateTask(&model.Task{
+		Namespace: "ns1",
+		RunUUID:   runID,
+		Name:      "operation-id-length-task",
+		State:     1,
+	})
+	require.NoError(t, err)
+
+	newRequest := func(operationID, name string) *apiv2.CreateArtifactRequest {
+		return &apiv2.CreateArtifactRequest{
+			RunId:       runID,
+			TaskId:      task.UUID,
+			ProducerKey: name,
+			OperationId: operationID,
+			Artifact: &apiv2.Artifact{
+				Namespace: "ns1",
+				Type:      apiv2.Artifact_Artifact,
+				Uri:       strPTR("gs://bucket/" + name),
+				Name:      name,
+			},
+		}
+	}
+
+	_, err = s.CreateArtifact(context.Background(), newRequest(strings.Repeat("a", 191), "max-length"))
+	require.NoError(t, err)
+
+	_, err = s.CreateArtifact(context.Background(), newRequest(strings.Repeat("a", 192), "too-long"))
+	require.Error(t, err)
+	require.IsType(t, &util.UserError{}, err)
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+
+	_, err = s.CreateArtifact(context.Background(), newRequest("op\x00id", "nul"))
+	require.Error(t, err)
+	require.IsType(t, &util.UserError{}, err)
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+
+	_, err = s.CreateArtifactsBulk(context.Background(), &apiv2.CreateArtifactsBulkRequest{
+		Artifacts: []*apiv2.CreateArtifactRequest{newRequest(strings.Repeat("b", 192), "bulk-too-long")},
+	})
+	require.Error(t, err)
+	require.IsType(t, &util.UserError{}, err)
+	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
+}
+
+// The producer task name is filled in from the current task row, so renaming the
+// task between the original write and its replay must not turn an identical
+// replay into a payload conflict.
+func TestArtifactServer_ReplayAfterTaskRenameReturnsOriginal(t *testing.T) {
+	for name, bulk := range map[string]bool{"single": false, "bulk": true} {
+		t.Run(name, func(t *testing.T) {
+			viper.Set(common.MultiUserMode, "false")
+			t.Cleanup(func() {
+				viper.Set(common.MultiUserMode, "false")
+			})
+
+			clientManager := resource.NewFakeClientManagerOrFatalV2()
+			resourceManager := resource.NewResourceManager(
+				clientManager,
+				&resource.ResourceManagerOptions{CollectMetrics: false},
+			)
+			s := createArtifactServer(resourceManager)
+
+			runID := "rename-replay-run"
+			_, err := clientManager.RunStore().CreateRun(&model.Run{
+				UUID:         runID,
+				K8SName:      runID,
+				DisplayName:  runID,
+				StorageState: model.StorageStateAvailable,
+				Namespace:    "ns1",
+				RunDetails: model.RunDetails{
+					CreatedAtInSec:   1,
+					ScheduledAtInSec: 1,
+					State:            model.RuntimeStateRunning,
+				},
+			})
+			require.NoError(t, err)
+
+			task, err := clientManager.TaskStore().CreateTask(&model.Task{
+				Namespace: "ns1",
+				RunUUID:   runID,
+				Name:      "train",
+				State:     1,
+			})
+			require.NoError(t, err)
+
+			request := &apiv2.CreateArtifactRequest{
+				RunId:       runID,
+				TaskId:      task.UUID,
+				ProducerKey: "output",
+				OperationId: "rename-replay-1",
+				Artifact: &apiv2.Artifact{
+					Namespace: "ns1",
+					Type:      apiv2.Artifact_Model,
+					Uri:       strPTR("gs://bucket/rename-output"),
+					Name:      "rename-output",
+				},
+			}
+			write := func() (string, error) {
+				if bulk {
+					resp, err := s.CreateArtifactsBulk(context.Background(), &apiv2.CreateArtifactsBulkRequest{
+						Artifacts: []*apiv2.CreateArtifactRequest{request},
+					})
+					if err != nil {
+						return "", err
+					}
+					return resp.GetArtifacts()[0].GetArtifactId(), nil
+				}
+				resp, err := s.CreateArtifact(context.Background(), request)
+				if err != nil {
+					return "", err
+				}
+				return resp.GetArtifactId(), nil
+			}
+
+			firstID, err := write()
+			require.NoError(t, err)
+
+			_, err = clientManager.TaskStore().UpdateTask(&model.Task{UUID: task.UUID, Name: "train-renamed"})
+			require.NoError(t, err)
+
+			replayID, err := write()
+			require.NoError(t, err, "an identical replay after a task rename must not be a payload conflict")
+			assert.Equal(t, firstID, replayID)
+		})
+	}
+}
+
+func TestArtifactServer_LargeBulkWritesPreserveOrder(t *testing.T) {
+	const count = 1001
+	_, clients, task, _, artifact, _ := seedArtifactTasks(t)
+	defer clients.Close()
+	recorder := &countingSubjectAccessReviewClient{}
+	clients.SubjectAccessReviewClientFake = recorder
+	server := createArtifactServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+
+	t.Run("outputs", func(t *testing.T) {
+		requests := make([]*apiv2.CreateArtifactRequest, count)
+		for i := range requests {
+			requests[i] = &apiv2.CreateArtifactRequest{
+				RunId: task.RunUUID, TaskId: task.UUID, ProducerKey: "models",
+				Artifact: &apiv2.Artifact{Namespace: task.Namespace, Name: "model-" + strconv.Itoa(i), Type: apiv2.Artifact_Model},
+			}
+		}
+		before := recorder.count
+		response, err := server.CreateArtifactsBulk(ctxWithUser(), &apiv2.CreateArtifactsBulkRequest{Artifacts: requests})
+		require.NoError(t, err)
+		require.Equal(t, 2, recorder.count-before, "authorize the namespace and the run once each")
+		require.Len(t, response.GetArtifacts(), count)
+		ids := make(map[string]bool)
+		for i, result := range response.GetArtifacts() {
+			require.Equal(t, requests[i].GetArtifact().GetName(), result.GetName())
+			require.NotEmpty(t, result.GetArtifactId())
+			ids[result.GetArtifactId()] = true
+		}
+		require.Len(t, ids, count)
+	})
+
+	t.Run("links", func(t *testing.T) {
+		links := artifactTaskLinks(task, artifact, count)
+		before := recorder.count
+		response, err := server.CreateArtifactTasksBulk(ctxWithUser(), &apiv2.CreateArtifactTasksBulkRequest{ArtifactTasks: links})
+		require.NoError(t, err)
+		require.Equal(t, 2, recorder.count-before)
+		require.Len(t, response.GetArtifactTasks(), count)
+		for i, result := range response.GetArtifactTasks() {
+			require.Equal(t, links[i].GetKey(), result.GetKey())
+			require.Equal(t, artifact.UUID, result.GetArtifactId())
+			require.NotEmpty(t, result.GetId())
+		}
+	})
 }

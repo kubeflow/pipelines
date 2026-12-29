@@ -76,7 +76,7 @@ func TestRecurringRunStateLifecycle(t *testing.T) {
 	require.Equal(t, second, current)
 	require.NoError(t, store.DeleteJob("1"))
 	_, err = store.GetRecurringRunState("1")
-	require.ErrorContains(t, err, "recreate it through the KFP API")
+	require.ErrorContains(t, err, "complete recurring-run adoption in KFP 2.18 before upgrading")
 }
 
 func TestRecurringRunStateRequiresEnabledRegisteredJob(t *testing.T) {
@@ -86,14 +86,14 @@ func TestRecurringRunStateRequiresEnabledRegisteredJob(t *testing.T) {
 	require.Error(t, err)
 	_, err = store.ClaimRecurringRun("1", "", 0, 100, 110, "")
 	require.ErrorContains(t, err, "idempotency key")
-	require.NoError(t, store.ChangeJobMode("1", false))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 0))
 	_, err = store.ClaimRecurringRun("1", "tick", 0, 100, 110, "")
 	require.ErrorContains(t, err, "disabled")
-	require.NoError(t, store.ChangeJobMode("1", true))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", true, 0))
 	_, err = db.Exec(`DELETE FROM recurring_run_states WHERE JobUUID = ?`, "1")
 	require.NoError(t, err)
 	_, err = store.ClaimRecurringRun("1", "tick", 0, 100, 110, "")
-	require.ErrorContains(t, err, "recreate it through the KFP API")
+	require.ErrorContains(t, err, "complete recurring-run adoption in KFP 2.18 before upgrading")
 	// Missing state is never reconstructed from an editable Kubernetes report.
 	_, err = store.GetJob("1")
 	require.NoError(t, err)

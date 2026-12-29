@@ -41,7 +41,7 @@ class ArgoVersionConsistencyTest(unittest.TestCase):
 
     def test_ci_and_documented_versions_match_version_files(self):
         self.assertEqual(
-            sync_argo_versions.sync(REPOSITORY_ROOT, check=True),
+            sync_argo_versions.sync(REPOSITORY_ROOT, check=True, scope='all'),
             [],
         )
 

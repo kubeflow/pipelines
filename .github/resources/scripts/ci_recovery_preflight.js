@@ -12,8 +12,36 @@
 'use strict';
 
 const {applicable, loadBaseInventory, baseArrivedAt} = require('./ci_expected_workflows');
-const {currentWorkflowRuns} = require('./ci_check_runs');
+const {allWorkflowRunsCompleted, currentWorkflowRuns} = require('./ci_check_runs');
+const TERMINAL_CHECK_STATES = new Set(['SUCCESS', 'FAILURE', 'SKIPPED', 'NEUTRAL', 'CANCELLED',
+  'ACTION_REQUIRED', 'TIMED_OUT', 'STALE', 'STARTUP_FAILURE']);
 const SHA = /^[0-9a-f]{40}$/;
+
+// These summaries decide only when to revisit a still-red head. They cannot
+// identify the latest required workflow attempt or authorize a status write.
+function idleFailedHead(pr, status, now) {
+  if (status?.state !== 'failure' || status.creator?.__typename !== 'Bot' ||
+      status.creator.login !== 'github-actions' || pr.labels.some(label => label.name === 'ci-passed')) return false;
+  if (typeof pr.updated_at !== 'string' || typeof status.createdAt !== 'string') return false;
+  const published = Date.parse(status.createdAt);
+  const updated = Date.parse(pr.updated_at);
+  if (!(updated < published && published <= now - 60 * 60 * 1000)) return false;
+  const checks = status.checks;
+  if (!Number.isSafeInteger(checks?.checkRunCount) || !Array.isArray(checks.checkRunCountsByState)) return false;
+  // Commit statuses such as Tide and queue admission can stay pending until
+  // merge. Only actual check runs represent executable work for this hint.
+  const seen = new Set();
+  let total = 0;
+  let failed = false;
+  for (const entry of checks.checkRunCountsByState) {
+    if (!Number.isSafeInteger(entry?.count) || entry.count < 0 || seen.has(entry.state) ||
+        (entry.count > 0 && !TERMINAL_CHECK_STATES.has(entry.state))) return false;
+    seen.add(entry.state);
+    total += entry.count;
+    if (entry.state === 'FAILURE' && entry.count > 0) failed = true;
+  }
+  return failed && total === checks.checkRunCount;
+}
 
 function recoveryPreflight({github, context, root}) {
   // Discovery can only retain an existing non-green result, never publish or
@@ -59,7 +87,7 @@ function recoveryPreflight({github, context, root}) {
     })());
     return bases.get(key);
   }
-  return async (pr, status, queueAdmission) => {
+  return async (pr, status, queueAdmission, deferIdle = false) => {
     // Pending heads need full reconciliation for registration deadlines and
     // failures in path-filtered lanes or external checks. Only an existing
     // failure can remain untouched when a required blocker is still present.
@@ -70,6 +98,9 @@ function recoveryPreflight({github, context, root}) {
     try {
       if (!SHA.test(pr.head?.sha || '') || !pr.head?.ref || !pr.head.repo?.full_name ||
           pr.base?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return false;
+      if (deferIdle) {
+        return await allWorkflowRunsCompleted({github, ...context.repo, sha: pr.head.sha});
+      }
       const {required, arrivedAt} = await baseEvidence(pr, queueAdmission);
       if (!required.length) return false;
       const runs = await currentWorkflowRuns({github, ...context.repo, sha: pr.head.sha, event: 'pull_request'});
@@ -95,4 +126,4 @@ function recoveryPreflight({github, context, root}) {
   };
 }
 
-module.exports = {recoveryPreflight};
+module.exports = {recoveryPreflight, idleFailedHead};

@@ -15,6 +15,7 @@ import (
 	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/typeutils"
 	"github.com/go-openapi/validate"
+
 	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_model"
 )
 
@@ -56,32 +57,32 @@ type PipelineServiceUpdatePipelineVersionOK struct {
 	Payload *pipeline_model.V2PipelineVersion
 }
 
-// IsSuccess returns true when this pipeline service update pipeline version o k response has a 2xx status code
+// IsSuccess returns true when this pipeline service update pipeline version OK response has a 2xx status code
 func (o *PipelineServiceUpdatePipelineVersionOK) IsSuccess() bool {
 	return true
 }
 
-// IsRedirect returns true when this pipeline service update pipeline version o k response has a 3xx status code
+// IsRedirect returns true when this pipeline service update pipeline version OK response has a 3xx status code
 func (o *PipelineServiceUpdatePipelineVersionOK) IsRedirect() bool {
 	return false
 }
 
-// IsClientError returns true when this pipeline service update pipeline version o k response has a 4xx status code
+// IsClientError returns true when this pipeline service update pipeline version OK response has a 4xx status code
 func (o *PipelineServiceUpdatePipelineVersionOK) IsClientError() bool {
 	return false
 }
 
-// IsServerError returns true when this pipeline service update pipeline version o k response has a 5xx status code
+// IsServerError returns true when this pipeline service update pipeline version OK response has a 5xx status code
 func (o *PipelineServiceUpdatePipelineVersionOK) IsServerError() bool {
 	return false
 }
 
-// IsCode returns true when this pipeline service update pipeline version o k response a status code equal to that given
+// IsCode returns true when this pipeline service update pipeline version OK response a status code equal to that given
 func (o *PipelineServiceUpdatePipelineVersionOK) IsCode(code int) bool {
 	return code == 200
 }
 
-// Code gets the status code for the pipeline service update pipeline version o k response
+// Code gets the status code for the pipeline service update pipeline version OK response
 func (o *PipelineServiceUpdatePipelineVersionOK) Code() int {
 	return 200
 }
@@ -219,9 +220,10 @@ type PipelineServiceUpdatePipelineVersionBody struct {
 	// This is ignored in CreatePipelineAndVersion API.
 	Name string `json:"name,omitempty"`
 
-	// Input. Required. The URL to the source of the pipeline version.
-	// This is required when creating the pipeine version through
-	// CreatePipelineVersion or CreatePipelineAndVersion API.
+	// The source URL is required for CreatePipelineVersion and
+	// CreatePipelineAndVersion. The server uses the query string to download
+	// the package. The stored URL omits user information, query and fragment,
+	// so it may no longer be usable for downloads.
 	PackageURL *pipeline_model.V2URL `json:"package_url,omitempty"`
 
 	// Output. The pipeline spec for the pipeline version.

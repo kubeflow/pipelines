@@ -32,6 +32,10 @@ For each backend release, including patch releases:
    published index records and manifests from the resolved source commit.
 5. Require a successful complete release workflow before creating/announcing
    the GitHub release. Retain links to its native validation and smoke evidence.
+   Download the two `mlmd-migrate-linux-<architecture>-<attempt>` artifacts
+   from that successful attempt and attach their `mlmd-migrate-linux-*.tar.gz`
+   files as backend GitHub release assets. Check that each archive's
+   `build-info.txt` identifies the release tag's commit.
 
 The release workflow performs these checks after publishing images; it is not an
 atomic publish-or-rollback transaction. A validation failure blocks release

@@ -44,11 +44,11 @@ type RunGarbageCollector struct {
 	clientset kubernetes.Interface
 	namespace string
 	nowFunc   func() int64
-	// indexReady reports whether idx_run_gc_lifecycle currently exists and is
-	// usable. It is re-evaluated on every collection tick so an operator can
-	// apply the index migration without restarting the API server. A nil
-	// checker means "always ready" (tests).
-	indexReady func() bool
+	// indexReady reports whether both retention indexes exist and are usable.
+	// It is re-evaluated on every collection pass, independently of background
+	// preparation. A nil checker means "always ready" (tests).
+	indexReady   func() bool
+	indexPrepare func(context.Context) (bool, error)
 }
 
 // leaderLifecycle keeps lease renewal active until a graceful shutdown has
@@ -170,6 +170,21 @@ func (l *leaderLifecycle) drainCallback(ctx context.Context) bool {
 	}
 }
 
+// onStoppedLeading runs as soon as the lease is lost or released, while a batch
+// may still be running, so it clears the leader gauge before runLoop returns.
+func (l *leaderLifecycle) onStoppedLeading() {
+	leader.Set(0)
+	if l.isGracefulStop() {
+		glog.Info("Run GC: collection loop drained, graceful shutdown complete")
+		return
+	}
+	// Losing the lease never terminates the process: GC is opt-in
+	// housekeeping inside the user-facing API server, and the
+	// store passes are safe under overlap (SELECT FOR UPDATE plus
+	// predicate re-checks). Start re-enters the election.
+	glog.Errorf("Run GC: lost leader lease unexpectedly; collection stopped, re-entering election in %v", reelectionBackoff)
+}
+
 func (l *leaderLifecycle) isGracefulStop() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -181,13 +196,15 @@ func NewRunGarbageCollector(
 	clientset kubernetes.Interface,
 	namespace string,
 	indexReady func() bool,
+	indexPrepare func(context.Context) (bool, error),
 ) *RunGarbageCollector {
 	return &RunGarbageCollector{
-		runStore:   runStore,
-		clientset:  clientset,
-		namespace:  namespace,
-		nowFunc:    func() int64 { return time.Now().Unix() },
-		indexReady: indexReady,
+		runStore:     runStore,
+		clientset:    clientset,
+		namespace:    namespace,
+		nowFunc:      func() int64 { return time.Now().Unix() },
+		indexReady:   indexReady,
+		indexPrepare: indexPrepare,
 	}
 }
 
@@ -196,7 +213,12 @@ func NewRunGarbageCollector(
 func (gc *RunGarbageCollector) Start(ctx context.Context) {
 	archiveRetention := common.GetRunsRetentionTime()
 	deleteRetention := common.GetArchivedRunsRetentionTime()
-	if archiveRetention == 0 && deleteRetention == 0 {
+	prepareOnly, err := common.GetRunsGCIndexPrepareOnly()
+	if err != nil {
+		glog.Errorf("Run GC disabled: %v", err)
+		return
+	}
+	if archiveRetention == 0 && deleteRetention == 0 && !prepareOnly {
 		glog.Info("Run GC disabled: both RUNS_RETENTION_TIME and ARCHIVED_RUNS_RETENTION_TIME are empty")
 		return
 	}
@@ -244,17 +266,7 @@ func (gc *RunGarbageCollector) Start(ctx context.Context) {
 				glog.Info("Run GC: acquired leader lease, starting collection loop")
 				lifecycle.onStartedLeading(leaderContext)
 			},
-			OnStoppedLeading: func() {
-				if lifecycle.isGracefulStop() {
-					glog.Info("Run GC: collection loop drained, graceful shutdown complete")
-					return
-				}
-				// Losing the lease never terminates the process: GC is opt-in
-				// housekeeping inside the user-facing API server, and the
-				// store passes are safe under overlap (SELECT FOR UPDATE plus
-				// predicate re-checks). Start re-enters the election below.
-				glog.Errorf("Run GC: lost leader lease unexpectedly; collection stopped, re-entering election in %v", reelectionBackoff)
-			},
+			OnStoppedLeading: lifecycle.onStoppedLeading,
 			OnNewLeader: func(identity string) {
 				if identity != id {
 					glog.Infof("Run GC: new leader elected: %s", identity)
@@ -296,22 +308,88 @@ func (gc *RunGarbageCollector) Start(ctx context.Context) {
 }
 
 func (gc *RunGarbageCollector) runLoop(ctx context.Context) {
-	interval := common.GetRunsGCInterval()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	// Run once immediately, then on each tick.
-	gc.collect(ctx)
-
-	for {
-		select {
-		case <-ctx.Done():
-			glog.Info("Run GC: context canceled, exiting collection loop")
+	// Only the lease holder runs this loop, and it returns when the lease is
+	// lost or shutdown drains it.
+	leader.Set(1)
+	defer leader.Set(0)
+	state := indexPreparationState{}
+	for ctx.Err() == nil {
+		delay := gc.runCycle(ctx, &state)
+		if !sleepUnlessDone(ctx, delay) {
 			return
-		case <-ticker.C:
-			gc.collect(ctx)
 		}
 	}
+}
+
+type indexPreparationState struct {
+	failures int
+	prepared bool
+}
+
+// runCycle separates index preparation from retention catch-up. The interval
+// starts after a completed build, rather than a ticker firing immediately
+// because building took longer than the interval. Every new leader also waits
+// once, covering a previous leader that finished building just before losing
+// its lease.
+func (gc *RunGarbageCollector) runCycle(ctx context.Context, state *indexPreparationState) time.Duration {
+	started := time.Now()
+	interval := common.GetRunsGCInterval()
+	if ctx.Err() != nil {
+		return interval
+	}
+	if gc.indexPrepare != nil {
+		prepareOnly, err := common.GetRunsGCIndexPrepareOnly()
+		if err != nil {
+			glog.Errorf("Run GC disabled: %v", err)
+			skippedPasses.WithLabelValues(skipConfigError).Inc()
+		}
+		// Retention cleared at runtime disables GC; that is not a skip.
+		if err != nil || (!prepareOnly && common.GetRunsRetentionTime() == 0 && common.GetArchivedRunsRetentionTime() == 0) {
+			*state = indexPreparationState{}
+			return interval
+		}
+		built, err := gc.indexPrepare(ctx)
+		if err != nil {
+			// An interrupted attempt may have completed one index; require a
+			// fresh separation interval after readiness is restored.
+			state.prepared = false
+			delay := indexRetryDelay(state.failures)
+			if state.failures < 4 {
+				state.failures++
+			}
+			if ctx.Err() == nil {
+				glog.Warningf("Run GC: index preparation failed; collection paused, retrying in %v: %v", delay, err)
+				// The preparer rejects an invalid build timeout before building.
+				reason := skipIndexPreparationFailed
+				if _, configErr := common.GetRunsGCIndexBuildTimeout(); configErr != nil {
+					reason = skipConfigError
+				}
+				skippedPasses.WithLabelValues(reason).Inc()
+			}
+			return delay
+		}
+		state.failures = 0
+		// This wait separates a completed build from catch-up; it is not a skip.
+		if built || !state.prepared {
+			state.prepared = true
+			glog.Infof("Run GC: index preparation completed; waiting %v before any retention catch-up", interval)
+			return interval
+		}
+	}
+	if indexCheckFailed := gc.collect(ctx); indexCheckFailed {
+		// The final catalog check failed independently of preparation.
+		state.prepared = false
+		return interval
+	}
+	// Ordinary ticks are measured from the start of the pass. If the drain
+	// overran the interval, run the pending tick without another full wait.
+	return max(0, interval-time.Since(started))
+}
+
+func indexRetryDelay(failures int) time.Duration {
+	// Positive jitter avoids synchronized retries, capped at fifteen minutes.
+	delay := min(time.Minute<<min(failures, 4), 12*time.Minute)
+	return wait.Jitter(delay, 0.25)
 }
 
 // sleepUnlessDone pauses between drain batches but returns false immediately
@@ -325,40 +403,89 @@ func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (gc *RunGarbageCollector) collect(ctx context.Context) {
+// collectionPause reports whether collection must stop. A configuration reload
+// can pause a drain between any two batches. The reason is empty when the
+// leader context ended, which is not a skip.
+func collectionPause(ctx context.Context) (paused bool, reason string) {
+	if ctx.Err() != nil {
+		return true, ""
+	}
+	prepareOnly, err := common.GetRunsGCIndexPrepareOnly()
+	if err != nil {
+		glog.Errorf("Run GC: collection paused: %v", err)
+		return true, skipConfigError
+	}
+	if prepareOnly {
+		return true, skipPrepareOnly
+	}
+	return false, ""
+}
+
+func (gc *RunGarbageCollector) collect(ctx context.Context) (indexCheckFailed bool) {
+	if paused, reason := collectionPause(ctx); paused {
+		recordSkip(reason)
+		return false
+	}
 	// Re-check the index on every tick so applying the index migration takes
 	// effect without an API-server restart, and dropping the index stops the
 	// unindexed scans instead of silently continuing them.
 	if gc.indexReady != nil && !gc.indexReady() {
 		glog.Warning("Run GC: skipping collection pass, a required index (idx_run_gc_lifecycle, idx_run_gc_archived) is missing or not usable. " +
-			"Apply the online index migration in docs/agents/development.md.")
-		return
+			"Background preparation will retry; see docs/agents/development.md for diagnostics.")
+		recordSkip(skipIndexUnavailable)
+		return true
 	}
+	started := time.Now()
+	outcome := gc.drain(ctx)
+	gc.recordPass(outcome, time.Since(started))
+	return false
+}
 
+type drainOutcome struct {
+	// enabled is false when neither pass is configured.
+	enabled bool
+	// interrupted is true when a pause or cancellation stopped the pass
+	// before it finished; pauseReason is empty for cancellation.
+	interrupted bool
+	pauseReason string
+	failed      bool
+}
+
+func (gc *RunGarbageCollector) drain(ctx context.Context) drainOutcome {
 	now := gc.nowFunc()
 	batchSize := common.GetRunsGCBatchSize()
+	outcome := drainOutcome{}
+	interrupt := func(reason string) drainOutcome {
+		outcome.interrupted = true
+		outcome.pauseReason = reason
+		return outcome
+	}
 
 	// Pass 1: drain expired terminal runs into archived state.
 	archiveRetention := common.GetRunsRetentionTime()
 	if archiveRetention > 0 {
+		outcome.enabled = true
 		expirationCutoffEpoch := now - int64(archiveRetention/time.Second)
 		for {
-			if ctx.Err() != nil {
-				return
+			if paused, reason := collectionPause(ctx); paused {
+				return interrupt(reason)
 			}
 			archivedRunCount, archiveError := gc.runStore.ArchiveExpiredRuns(expirationCutoffEpoch, batchSize)
 			if archiveError != nil {
 				glog.Errorf("Run GC archive pass failed: %v", archiveError)
+				passErrors.WithLabelValues(passArchive).Inc()
+				outcome.failed = true
 				break
 			}
 			if archivedRunCount > 0 {
+				runsArchived.Add(float64(archivedRunCount))
 				glog.Infof("Run GC: archived %d expired runs (cutoff: %v ago)", archivedRunCount, archiveRetention)
 			}
 			if archivedRunCount < int64(batchSize) {
 				break
 			}
 			if !sleepUnlessDone(ctx, drainPause) {
-				return
+				return interrupt("")
 			}
 		}
 	}
@@ -366,25 +493,52 @@ func (gc *RunGarbageCollector) collect(ctx context.Context) {
 	// Pass 2: drain expired archived runs into permanent deletion.
 	deleteRetention := common.GetArchivedRunsRetentionTime()
 	if deleteRetention > 0 {
+		outcome.enabled = true
 		expirationCutoffEpoch := now - int64(deleteRetention/time.Second)
 		for {
-			if ctx.Err() != nil {
-				return
+			if paused, reason := collectionPause(ctx); paused {
+				return interrupt(reason)
 			}
 			deletedRunCount, deleteError := gc.runStore.DeleteExpiredArchivedRuns(expirationCutoffEpoch, batchSize)
 			if deleteError != nil {
 				glog.Errorf("Run GC delete pass failed: %v", deleteError)
+				passErrors.WithLabelValues(passDelete).Inc()
+				outcome.failed = true
 				break
 			}
 			if deletedRunCount > 0 {
+				runsDeleted.Add(float64(deletedRunCount))
 				glog.Infof("Run GC: deleted %d expired archived runs (cutoff: %v ago)", deletedRunCount, deleteRetention)
 			}
 			if deletedRunCount < int64(batchSize) {
 				break
 			}
 			if !sleepUnlessDone(ctx, drainPause) {
-				return
+				return interrupt("")
 			}
+		}
+	}
+	return outcome
+}
+
+func recordSkip(reason string) {
+	if reason != "" {
+		skippedPasses.WithLabelValues(reason).Inc()
+	}
+}
+
+// recordPass records a finished or interrupted pass. Only a pass that ran to
+// completion is timed, and only one without batch errors is a success.
+func (gc *RunGarbageCollector) recordPass(outcome drainOutcome, elapsed time.Duration) {
+	switch {
+	case outcome.interrupted:
+		recordSkip(outcome.pauseReason)
+	case !outcome.enabled:
+		// Retention was cleared at runtime: GC is disabled, not collecting.
+	default:
+		passDuration.Observe(elapsed.Seconds())
+		if !outcome.failed {
+			lastSuccess.Set(float64(gc.nowFunc()))
 		}
 	}
 }

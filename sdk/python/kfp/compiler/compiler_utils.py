@@ -189,6 +189,101 @@ def get_condition_channels_for_tasks(
     return conditions
 
 
+def _pop_channels_owned_by_loop(
+    channels_to_add: collections.deque,
+    loop_argument: pipeline_channel.PipelineChannel,
+) -> None:
+    """Drops the channels a loop group consumes, going top-down.
+
+    channels_to_add runs from the task's channel (front) to the pipeline
+    input or task output it comes from (back). Below a loop, only the
+    loop's own item and what is derived from it are needed, e.g.
+    ParallelFor(item.children) as child passes child, not item.children.
+    """
+    if any(c is loop_argument for c in channels_to_add):
+        while channels_to_add[-1] is not loop_argument:
+            channels_to_add.pop()
+
+
+def enclosing_for_loop_groups(
+    task_name: str,
+    task_name_to_parent_groups: Mapping[str, List[str]],
+    name_to_for_loop_group: Mapping[str, tasks_group.ParallelFor],
+) -> List[tasks_group.ParallelFor]:
+    """Returns the ParallelFor groups enclosing a task, innermost first."""
+    return [
+        name_to_for_loop_group[group_name]
+        for group_name in reversed(
+            task_name_to_parent_groups.get(task_name, [])
+        )
+        if group_name in name_to_for_loop_group
+    ]
+
+
+def restore_loop_channel(
+    channel: pipeline_channel.PipelineChannel,
+    enclosing_loops: List[tasks_group.ParallelFor],
+    pipeline_tasks: Mapping[str, pipeline_task.PipelineTask],
+) -> pipeline_channel.PipelineChannel:
+    """Restores a loop argument whose identity was lost, e.g. in an f-string.
+
+    Only the loops enclosing the task are searched, innermost first,
+    since loops over the same list share a full_name. A direct reference
+    to a real output of the producer task is kept as is.
+
+    Raises:
+        ValueError: If an f-string inside a loop matches a loop item and also
+            a real output with the same name, or the items of more than one
+            enclosing loop, since the serialized placeholder cannot tell
+            them apart.
+    """
+    if not isinstance(channel, pipeline_channel.PipelineChannel) or isinstance(
+        channel,
+        (
+            for_loop.LoopParameterArgument,
+            for_loop.LoopArtifactArgument,
+            for_loop.LoopArgumentVariable,
+        ),
+    ):
+        return channel
+    producer = (
+        pipeline_tasks.get(channel.task_name) if channel.task_name else None
+    )
+    real_output = (
+        producer.outputs.get(channel.name) if producer is not None else None
+    )
+    if real_output is channel:
+        return channel
+    matches = []
+    for loop_group in enclosing_loops:
+        loop_arg = loop_group.loop_argument
+        candidates = [loop_arg] + list(
+            getattr(loop_arg, '_referenced_subvars', {}).values()
+        )
+        matches.extend(
+            candidate
+            for candidate in candidates
+            if candidate.full_name == channel.full_name
+        )
+    if not matches:
+        return channel
+    if real_output is not None:
+        raise ValueError(
+            f'Cannot tell whether {channel.pattern} refers to the '
+            f'ParallelFor item or to output {channel.name!r} of task '
+            f'{producer.name!r}, because both have the same name. '
+            'Pass the value directly instead of interpolating it in '
+            'a string, or rename the output.'
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f'Cannot tell which ParallelFor item {channel.pattern} refers to, '
+            'because enclosing loops over the same items share its name. '
+            'Pass the item directly instead of interpolating it in a string.'
+        )
+    return matches[0]
+
+
 def get_inputs_for_all_groups(
     pipeline: pipeline_context.Pipeline,
     task_name_to_parent_groups: Mapping[str, List[str]],
@@ -226,6 +321,19 @@ def get_inputs_for_all_groups(
         task_condition_inputs = list(condition_channels[task.name])
 
         for channel in task.channel_inputs + task_condition_inputs:
+            # If a loop argument's identity is lost (e.g. during string
+            # interpolation), restore it by matching against known loop
+            # arguments.
+            channel = restore_loop_channel(
+                channel,
+                enclosing_for_loop_groups(
+                    task.name,
+                    task_name_to_parent_groups,
+                    name_to_for_loop_group,
+                ),
+                pipeline.tasks,
+            )
+
             # If the value is already provided (immediate value), then no
             # need to expose it as input for its parent groups.
             if getattr(channel, 'value', None):
@@ -308,18 +416,11 @@ def get_inputs_for_all_groups(
                     inputs[group_name].add((channels_to_add[-1], producer_task))
 
                     if group_name in name_to_for_loop_group:
-                        loop_group = name_to_for_loop_group[group_name]
-
-                        # Pop out the last elements from channels_to_add if it
-                        # is found in the current (loop) DAG. Downstreams
-                        # would only need the more specific versions for it.
-                        if (
-                            channels_to_add[-1].full_name
-                            in loop_group.loop_argument.full_name
-                        ):
-                            channels_to_add.pop()
-                            if not channels_to_add:
-                                break
+                        # Downstreams only need the more specific channels.
+                        _pop_channels_owned_by_loop(
+                            channels_to_add,
+                            name_to_for_loop_group[group_name].loop_argument,
+                        )
 
             else:
                 # The PipelineChannel is not produced by a task. It's either
@@ -379,6 +480,8 @@ def get_inputs_for_all_groups(
                             if (
                                 channels_to_add[0].full_name
                                 in loop_group.loop_argument.full_name
+                                or loop_group.loop_argument.full_name
+                                in channels_to_add[0].full_name
                             ):
                                 channels_to_add.popleft()
                                 if not channels_to_add:
@@ -389,15 +492,12 @@ def get_inputs_for_all_groups(
                     for group_name in task_name_to_parent_groups[task.name]:
                         inputs[group_name].add((channels_to_add[-1], None))
                         if group_name in name_to_for_loop_group:
-                            loop_group = name_to_for_loop_group[group_name]
-
-                            if (
-                                channels_to_add[-1].full_name
-                                in loop_group.loop_argument.full_name
-                            ):
-                                channels_to_add.pop()
-                                if not channels_to_add:
-                                    break
+                            _pop_channels_owned_by_loop(
+                                channels_to_add,
+                                name_to_for_loop_group[
+                                    group_name
+                                ].loop_argument,
+                            )
 
     return inputs
 

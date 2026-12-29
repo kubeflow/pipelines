@@ -55,52 +55,52 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// BatchCreateArtifactTasks creates multiple artifact task relationships in bulk.
+	// BatchCreateArtifactTasks creates multiple artifact task relationships in bulk dot.
 	BatchCreateArtifactTasks(params *BatchCreateArtifactTasksParams, opts ...ClientOption) (*BatchCreateArtifactTasksOK, error)
 
-	// BatchCreateArtifactTasksContext creates multiple artifact task relationships in bulk.
+	// BatchCreateArtifactTasksContext creates multiple artifact task relationships in bulk dot.
 	BatchCreateArtifactTasksContext(ctx context.Context, params *BatchCreateArtifactTasksParams, opts ...ClientOption) (*BatchCreateArtifactTasksOK, error)
 
-	// BatchCreateArtifacts creates multiple artifacts in bulk.
+	// BatchCreateArtifacts creates multiple artifacts in bulk dot.
 	BatchCreateArtifacts(params *BatchCreateArtifactsParams, opts ...ClientOption) (*BatchCreateArtifactsOK, error)
 
-	// BatchCreateArtifactsContext creates multiple artifacts in bulk.
+	// BatchCreateArtifactsContext creates multiple artifacts in bulk dot.
 	BatchCreateArtifactsContext(ctx context.Context, params *BatchCreateArtifactsParams, opts ...ClientOption) (*BatchCreateArtifactsOK, error)
 
-	// CreateArtifact creates a new artifact.
+	// CreateArtifact creates a new artifact dot.
 	CreateArtifact(params *CreateArtifactParams, opts ...ClientOption) (*CreateArtifactOK, error)
 
-	// CreateArtifactContext creates a new artifact.
+	// CreateArtifactContext creates a new artifact dot.
 	CreateArtifactContext(ctx context.Context, params *CreateArtifactParams, opts ...ClientOption) (*CreateArtifactOK, error)
 
-	// CreateArtifactTask creates an artifact task relationship.
+	// CreateArtifactTask creates an artifact task relationship dot.
 	CreateArtifactTask(params *CreateArtifactTaskParams, opts ...ClientOption) (*CreateArtifactTaskOK, error)
 
-	// CreateArtifactTaskContext creates an artifact task relationship.
+	// CreateArtifactTaskContext creates an artifact task relationship dot.
 	CreateArtifactTaskContext(ctx context.Context, params *CreateArtifactTaskParams, opts ...ClientOption) (*CreateArtifactTaskOK, error)
 
-	// GetArtifact finds a specific artifact by ID.
+	// GetArtifact finds a specific artifact by ID dot.
 	GetArtifact(params *GetArtifactParams, opts ...ClientOption) (*GetArtifactOK, error)
 
-	// GetArtifactContext finds a specific artifact by ID.
+	// GetArtifactContext finds a specific artifact by ID dot.
 	GetArtifactContext(ctx context.Context, params *GetArtifactParams, opts ...ClientOption) (*GetArtifactOK, error)
 
-	// ListArtifactTasks lists artifact task relationships.
+	// ListArtifactTasks lists artifact task relationships dot.
 	ListArtifactTasks(params *ListArtifactTasksParams, opts ...ClientOption) (*ListArtifactTasksOK, error)
 
-	// ListArtifactTasksContext lists artifact task relationships.
+	// ListArtifactTasksContext lists artifact task relationships dot.
 	ListArtifactTasksContext(ctx context.Context, params *ListArtifactTasksParams, opts ...ClientOption) (*ListArtifactTasksOK, error)
 
-	// ListArtifacts finds all artifacts within the specified namespace.
+	// ListArtifacts finds all artifacts within the specified namespace dot.
 	ListArtifacts(params *ListArtifactsParams, opts ...ClientOption) (*ListArtifactsOK, error)
 
-	// ListArtifactsContext finds all artifacts within the specified namespace.
+	// ListArtifactsContext finds all artifacts within the specified namespace dot.
 	ListArtifactsContext(ctx context.Context, params *ListArtifactsParams, opts ...ClientOption) (*ListArtifactsOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// BatchCreateArtifactTasks creates multiple artifact task relationships in bulk.
+// BatchCreateArtifactTasks creates multiple artifact task relationships in bulk dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -117,7 +117,7 @@ func (a *Client) BatchCreateArtifactTasks(params *BatchCreateArtifactTasksParams
 	return a.BatchCreateArtifactTasksContext(ctx, params, opts...)
 }
 
-// BatchCreateArtifactTasksContext creates multiple artifact task relationships in bulk.
+// BatchCreateArtifactTasksContext creates multiple artifact task relationships in bulk dot.
 //
 // Do not use the deprecated [BatchCreateArtifactTasksParams.Context] with this method: it would be ignored.
 func (a *Client) BatchCreateArtifactTasksContext(ctx context.Context, params *BatchCreateArtifactTasksParams, opts ...ClientOption) (*BatchCreateArtifactTasksOK, error) {
@@ -161,7 +161,7 @@ func (a *Client) BatchCreateArtifactTasksContext(ctx context.Context, params *Ba
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// BatchCreateArtifacts creates multiple artifacts in bulk.
+// BatchCreateArtifacts creates multiple artifacts in bulk dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -178,7 +178,7 @@ func (a *Client) BatchCreateArtifacts(params *BatchCreateArtifactsParams, opts .
 	return a.BatchCreateArtifactsContext(ctx, params, opts...)
 }
 
-// BatchCreateArtifactsContext creates multiple artifacts in bulk.
+// BatchCreateArtifactsContext creates multiple artifacts in bulk dot.
 //
 // Do not use the deprecated [BatchCreateArtifactsParams.Context] with this method: it would be ignored.
 func (a *Client) BatchCreateArtifactsContext(ctx context.Context, params *BatchCreateArtifactsParams, opts ...ClientOption) (*BatchCreateArtifactsOK, error) {
@@ -222,7 +222,7 @@ func (a *Client) BatchCreateArtifactsContext(ctx context.Context, params *BatchC
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// CreateArtifact creates a new artifact.
+// CreateArtifact creates a new artifact dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -239,7 +239,7 @@ func (a *Client) CreateArtifact(params *CreateArtifactParams, opts ...ClientOpti
 	return a.CreateArtifactContext(ctx, params, opts...)
 }
 
-// CreateArtifactContext creates a new artifact.
+// CreateArtifactContext creates a new artifact dot.
 //
 // Do not use the deprecated [CreateArtifactParams.Context] with this method: it would be ignored.
 func (a *Client) CreateArtifactContext(ctx context.Context, params *CreateArtifactParams, opts ...ClientOption) (*CreateArtifactOK, error) {
@@ -283,7 +283,7 @@ func (a *Client) CreateArtifactContext(ctx context.Context, params *CreateArtifa
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// CreateArtifactTask creates an artifact task relationship.
+// CreateArtifactTask creates an artifact task relationship dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -300,7 +300,7 @@ func (a *Client) CreateArtifactTask(params *CreateArtifactTaskParams, opts ...Cl
 	return a.CreateArtifactTaskContext(ctx, params, opts...)
 }
 
-// CreateArtifactTaskContext creates an artifact task relationship.
+// CreateArtifactTaskContext creates an artifact task relationship dot.
 //
 // Do not use the deprecated [CreateArtifactTaskParams.Context] with this method: it would be ignored.
 func (a *Client) CreateArtifactTaskContext(ctx context.Context, params *CreateArtifactTaskParams, opts ...ClientOption) (*CreateArtifactTaskOK, error) {
@@ -344,7 +344,7 @@ func (a *Client) CreateArtifactTaskContext(ctx context.Context, params *CreateAr
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// GetArtifact finds a specific artifact by ID.
+// GetArtifact finds a specific artifact by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -361,7 +361,7 @@ func (a *Client) GetArtifact(params *GetArtifactParams, opts ...ClientOption) (*
 	return a.GetArtifactContext(ctx, params, opts...)
 }
 
-// GetArtifactContext finds a specific artifact by ID.
+// GetArtifactContext finds a specific artifact by ID dot.
 //
 // Do not use the deprecated [GetArtifactParams.Context] with this method: it would be ignored.
 func (a *Client) GetArtifactContext(ctx context.Context, params *GetArtifactParams, opts ...ClientOption) (*GetArtifactOK, error) {
@@ -405,7 +405,7 @@ func (a *Client) GetArtifactContext(ctx context.Context, params *GetArtifactPara
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ListArtifactTasks lists artifact task relationships.
+// ListArtifactTasks lists artifact task relationships dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -422,7 +422,7 @@ func (a *Client) ListArtifactTasks(params *ListArtifactTasksParams, opts ...Clie
 	return a.ListArtifactTasksContext(ctx, params, opts...)
 }
 
-// ListArtifactTasksContext lists artifact task relationships.
+// ListArtifactTasksContext lists artifact task relationships dot.
 //
 // Do not use the deprecated [ListArtifactTasksParams.Context] with this method: it would be ignored.
 func (a *Client) ListArtifactTasksContext(ctx context.Context, params *ListArtifactTasksParams, opts ...ClientOption) (*ListArtifactTasksOK, error) {
@@ -466,7 +466,7 @@ func (a *Client) ListArtifactTasksContext(ctx context.Context, params *ListArtif
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// ListArtifacts finds all artifacts within the specified namespace.
+// ListArtifacts finds all artifacts within the specified namespace dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -483,7 +483,7 @@ func (a *Client) ListArtifacts(params *ListArtifactsParams, opts ...ClientOption
 	return a.ListArtifactsContext(ctx, params, opts...)
 }
 
-// ListArtifactsContext finds all artifacts within the specified namespace.
+// ListArtifactsContext finds all artifacts within the specified namespace dot.
 //
 // Do not use the deprecated [ListArtifactsParams.Context] with this method: it would be ignored.
 func (a *Client) ListArtifactsContext(ctx context.Context, params *ListArtifactsParams, opts ...ClientOption) (*ListArtifactsOK, error) {

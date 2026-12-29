@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # 1. Build api server application
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS builder
 WORKDIR /go/src/github.com/kubeflow/pipelines
 
 COPY ./go.mod ./
@@ -30,9 +30,10 @@ RUN go list -mod=readonly -m -f '{{.Version}}' github.com/argoproj/argo-workflow
 
 COPY . .
 RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/apiserver ./backend/src/apiserver
+RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
 
 # 2. Compile preloaded pipeline samples
-FROM python:3.14-slim AS compiler
+FROM python:3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS compiler
 RUN apt-get update -y && apt-get install --no-install-recommends -y -q default-jdk python3-setuptools python3-dev jq wget curl protobuf-compiler make git
 RUN pip install uv
 
@@ -42,6 +43,7 @@ COPY sdk/python ./sdk/python
 COPY kubernetes_platform/python ./kubernetes_platform/python
 COPY kubernetes_platform/proto ./kubernetes_platform/proto
 COPY api/Makefile ./api/Makefile
+COPY backend/api/v2/google/rpc/status.proto ./backend/api/v2/google/rpc/status.proto
 COPY api/v2alpha1/python ./api/v2alpha1/python
 COPY api/v2alpha1/pipeline_spec.proto ./api/v2alpha1/pipeline_spec.proto
 # Ensure clean checkouts include generated pipeline spec Python module.
@@ -84,7 +86,7 @@ RUN set -ex; \
     done
 
 # 3. Start api web server
-FROM debian:stable-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
+FROM debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 
 ARG COMMIT_SHA=unknown
 ENV COMMIT_SHA=${COMMIT_SHA}
@@ -103,9 +105,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY backend/src/apiserver/config/ /config
 COPY --from=builder /bin/apiserver /bin/apiserver
+COPY --from=builder /bin/mlmd-migrate /bin/mlmd-migrate
 
 COPY --from=compiler /samples/ /samples/
-RUN chmod +x /bin/apiserver
+RUN chmod +x /bin/apiserver && /bin/mlmd-migrate --help
 
 # Pin sample doc links to the commit that built the backend image
 RUN sed -E "s#/(blob|tree)/(master|main)/#/\1/${COMMIT_SHA}/#g" -i /config/sample_config.json && \

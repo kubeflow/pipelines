@@ -22,6 +22,7 @@ import types
 import unittest
 import zoneinfo
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from kfp import dsl
@@ -796,15 +797,19 @@ class ArtifactPreviewTest(unittest.TestCase):
     ) -> None:
         """Skip one recursive configuration while finalizing all native
         outputs."""
-        # Python 3.13's JSON C-stack limit can exceed sys.getrecursionlimit().
-        depth = 32_000
-        config = (
-            '{"model_type":"bert","transformers_version":"5.20.0",'
-            '"nested":' + '[' * depth + '0' + ']' * depth + '}'
-        )
-        self.assertLess(len(config.encode()), previews.MAX_BYTES)
-        with self.assertRaises(RecursionError):
-            json.loads(config, object_pairs_hook=previews._json_object)
+        config = '{"model_type":"bert","transformers_version":"5.20.0"}'
+        # Whether deep nesting raises RecursionError within MAX_BYTES depends
+        # on the interpreter (3.13 does, 3.14 does not), so raise it from the
+        # parser hook for the model configuration only.
+        json_object = previews._json_object
+
+        def recursive_json_object(
+            pairs: list[tuple[str, Any]],
+        ) -> dict[str, Any]:
+            if any(key == 'model_type' for key, _ in pairs):
+                raise RecursionError('maximum recursion depth exceeded')
+            return json_object(pairs)
+
         dataset = dsl.Dataset(uri=str(self.root / 'dataset'))
 
         def produce(
@@ -817,11 +822,15 @@ class ArtifactPreviewTest(unittest.TestCase):
             Path(dataset.path).mkdir()
             (Path(dataset.path) / 'data.csv').write_text('value\n1\n')
 
-        with self.assertLogs(previews.__name__, level='WARNING') as messages:
+        with (
+            mock.patch.object(previews, '_json_object', recursive_json_object),
+            self.assertLogs(previews.__name__, level='WARNING') as messages,
+        ):
             result = executor.Executor(
                 self.runtime_input(model=self.model, dataset=dataset), produce
             ).execute()
         self.assertIn("output 'model'", '\n'.join(messages.output))
+        self.assertIn('maximum recursion depth', '\n'.join(messages.output))
         metadata = json.loads(Path(result).read_text())['artifacts']
         self.assertNotIn(
             '_kfp_preview', metadata['model']['artifacts'][0]['metadata']

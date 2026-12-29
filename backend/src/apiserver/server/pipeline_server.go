@@ -17,12 +17,13 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
 
-	"github.com/golang/glog"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -147,7 +148,14 @@ func (s *BasePipelineServer) createPipeline(ctx context.Context, pipeline *model
 // Creates a pipeline and a pipeline version in a single transaction.
 func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Context, pipeline *model.Pipeline, pipelineURLStr string, versionTags map[string]string) (*model.Pipeline, *model.PipelineVersion, error) {
 	// Resolve name and namespace
-	pipelineFileName := path.Base(pipelineURLStr)
+	source, err := parsePipelineURL(pipelineURLStr)
+	if err != nil {
+		return nil, nil, err
+	}
+	pipelineFileName := path.Base(source.Path)
+	if pipelineFileName == "." || pipelineFileName == "/" {
+		pipelineFileName = source.Hostname()
+	}
 
 	pipeline.Name = buildPipelineName(pipeline.Name, pipeline.DisplayName, pipelineFileName)
 	if pipeline.DisplayName == "" {
@@ -155,7 +163,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 	}
 
 	pipeline.Namespace = s.resourceManager.ReplaceNamespace(pipeline.Namespace)
-	err := validation.ValidateNamespaceRequired(pipeline.Namespace)
+	err = validation.ValidateNamespaceRequired(pipeline.Namespace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,52 +181,77 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 
 	// Create a pipeline version with the same name and description
 	pipelineVersion := &model.PipelineVersion{
-		Name:            pipeline.Name,
-		DisplayName:     pipeline.DisplayName,
-		PipelineSpecURI: model.LargeText(pipelineURLStr),
-		Description:     pipeline.Description,
-		Status:          model.PipelineVersionCreating,
-		Tags:            versionTags,
+		Name:        pipeline.Name,
+		DisplayName: pipeline.DisplayName,
+		Description: pipeline.Description,
+		Status:      model.PipelineVersionCreating,
+		Tags:        versionTags,
 	}
 
-	// Download and parse pipeline spec
-	pipelineURL, err := url.ParseRequestURI(pipelineURLStr)
-	if err != nil {
-		return nil, nil, util.NewInvalidInputError("invalid pipeline spec URL: %v", pipelineURLStr)
-	}
-
-	if err := validation.ValidatePipelineURL(pipelineURL.String()); err != nil {
-		glog.Warningf("Pipeline URL validation failed: %v", err)
-		return nil, nil, util.NewInvalidInputError("Pipeline URL validation failed")
-	}
-
-	resp, err := s.httpClient.Get(pipelineURL.String())
-	if err != nil {
-		// Unwrap redirect validation errors so they return 4xx, not 500
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			if userErr, ok := urlErr.Err.(*util.UserError); ok {
-				return nil, nil, userErr
-			}
-		}
-		return nil, nil, util.NewInternalServerError(err, "error downloading the pipeline spec from %v", pipelineURL.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, nil, util.NewInvalidInputError("error fetching pipeline spec from %v - request returned %v", pipelineURL.String(), resp.Status)
-	}
-	defer resp.Body.Close()
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
-	if err != nil {
-		return nil, nil, err
-	}
-	pipelineVersion.PipelineSpec = model.LargeText(pipelineFile)
-
-	// Validate the pipeline version
-	if err := s.validatePipelineVersionBeforeCreating(pipelineVersion); err != nil {
+	if err := s.downloadPipelineSpec(ctx, source, pipelineVersion); err != nil {
 		return nil, nil, err
 	}
 
 	// Create both pipeline and pipeline version is a single transaction
 	return s.resourceManager.CreatePipelineAndPipelineVersion(pipeline, pipelineVersion)
+}
+
+// Some download endpoints put the filename in a query parameter. Use this
+// only as a format hint, never as the pipeline name or stored URI.
+func queryNamesPipelineSpec(source *url.URL) bool {
+	switch path.Ext(source.Path) {
+	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
+		return false
+	}
+	for _, values := range source.Query() {
+		for _, value := range values {
+			if isYamlFile(value) || isJSONFile(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Both create routes fetch a user-supplied package. A failure to retrieve
+// the bytes is distinct from a complete but invalid package.
+func (s *BasePipelineServer) downloadPipelineFile(ctx context.Context, source *url.URL) ([]byte, error) {
+	if err := validation.ValidatePipelineURLWithContext(ctx, source.String()); err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.String(), nil)
+	if err != nil {
+		return nil, util.NewInvalidInputError("Specify a valid URL for the pipeline spec")
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, pipelineDownloadError(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return readPipelineFileWithConfiguredLimits(path.Base(source.Path), resp.Body, queryNamesPipelineSpec(source))
+	case resp.StatusCode == http.StatusServiceUnavailable:
+		return nil, util.NewUnavailableError("Pipeline source is unavailable. Retry later")
+	case resp.StatusCode == http.StatusGatewayTimeout:
+		return nil, util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source timed out. Retry later")
+	case resp.StatusCode >= 500:
+		return nil, util.NewPublicStatusError(codes.Internal, "Pipeline source returned a server error. Retry later")
+	default:
+		return nil, util.NewInvalidInputError("Pipeline download returned HTTP %d. Check the source URL and access permissions", resp.StatusCode)
+	}
+}
+
+func pipelineDownloadError(err error) error {
+	// net/http wraps redirect checks in a URL error that can contain the full URL.
+	var validationErr *util.UserError
+	if errors.As(err, &validationErr) {
+		if validationErr.ExternalStatusCode() == codes.InvalidArgument {
+			return util.NewInvalidInputError("Pipeline URL validation failed. Check the source URL")
+		}
+		return validationErr
+	}
+	return pipelineIOError(err)
 }
 
 // Creates a pipeline, but does not create a pipeline version.
@@ -255,8 +288,12 @@ func (s *BasePipelineServer) getPipeline(ctx context.Context, pipelineId string)
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
 	}
-	if err := s.canAccessPipeline(ctx, pipelineId, resourceAttributes); err != nil {
+	pipeline, err := authorizePipelineAccessAndGet(ctx, s.resourceManager, pipelineId, resourceAttributes)
+	if err != nil {
 		return nil, util.Wrapf(err, "Failed to get a pipeline due authorization error for pipeline id %v", pipelineId)
+	}
+	if pipeline != nil {
+		return pipeline, nil
 	}
 
 	return s.resourceManager.GetPipeline(pipelineId)
@@ -358,11 +395,60 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 		return nil, util.Wrapf(err, "Failed to list pipelines due invalid list options: pageToken: %v, pageSize: %v, sortBy: %v, filter: %v", pageToken, int(pageSize), sortBy, cleanedFilterSpec)
 	}
 
+	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters)
+	if err != nil {
+		return nil, util.Wrapf(err, "Failed to list pipelines due invalid list options")
+	}
+
 	pipelines, totalSize, nextPageToken, err := s.listPipelines(ctx, namespace, opts, tagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipelines in namespace %s. Check error stack", namespace)
 	}
 	return &apiv2.ListPipelinesResponse{Pipelines: toAPIPipelines(pipelines), TotalSize: int32(totalSize), NextPageToken: nextPageToken}, nil
+}
+
+// applyTagFiltersToListOptions reconciles the tag filters a client supplied
+// with the ones recorded in its page token, and records the agreed set in opts
+// so the next page token carries it.
+//
+// Tag filters are stripped from the filter spec before validatedListOptions
+// sees it, because they are applied through tag-table subqueries rather than
+// mapped to columns. That leaves them out of opts.Filter, so the page-token
+// check in validatedListOptions cannot compare them and this function has to.
+//
+// filterSpec is the filter exactly as the client sent it, before tag predicates
+// were stripped, and cleanedFilterSpec is what remained afterwards. Together
+// they distinguish a client that omitted the filter, which the page-token
+// mismatch error tells clients to do, from one that supplied a filter holding
+// only tag predicates: both leave the cleaned spec empty, but only the former
+// may inherit anything from the token.
+func applyTagFiltersToListOptions(opts *list.Options, pageToken, filterSpec, cleanedFilterSpec string, requested map[string]string) (map[string]string, error) {
+	// A token issued before TagFilters existed carries no tag metadata, so
+	// there is nothing to reconcile against. Resending the filter was the only
+	// way to paginate a tag-filtered query then, so honor what was requested.
+	if pageToken == "" || !opts.TagFiltersRecorded {
+		opts.TagFilters = requested
+		return requested, nil
+	}
+
+	// The client paginated with the token alone, so restore the stored filters.
+	if filterSpec == "" {
+		return opts.TagFilters, nil
+	}
+
+	// The client supplied a filter, so it must reproduce the complete predicate
+	// set. validatedListOptions compares the non-tag predicates, but only when
+	// the cleaned spec is non-empty. A filter holding nothing but tag predicates
+	// leaves it empty, so that comparison never runs and the token's non-tag
+	// predicates would be inherited unchecked.
+	if cleanedFilterSpec == "" && opts.Filter.HasPredicates() {
+		return nil, util.NewInvalidInputError("page token does not match the supplied filtering criteria. Either specify the same criteria or leave the latter empty if page token is specified")
+	}
+
+	if !maps.Equal(requested, opts.TagFilters) {
+		return nil, util.NewInvalidInputError("page token does not match the supplied tag filtering criteria. Either specify the same criteria or leave the latter empty if page token is specified")
+	}
+	return opts.TagFilters, nil
 }
 
 // extractTagFiltersFromFilterSpec parses a filter spec string, extracts any predicates
@@ -378,14 +464,9 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 		return "", nil, nil
 	}
 
-	decoded, err := url.QueryUnescape(filterSpec)
+	f, err := parseAPIFilter(filterSpec)
 	if err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to decode filter spec: %v", err)
-	}
-
-	f := &apiv2.Filter{}
-	if err := protojson.Unmarshal([]byte(decoded), f); err != nil {
-		return filterSpec, nil, util.NewInvalidInputError("failed to parse filter spec: %v", err)
+		return filterSpec, nil, err
 	}
 
 	var remainingPredicates []*apiv2.Predicate
@@ -462,27 +543,32 @@ func (s *PipelineServer) DeletePipeline(ctx context.Context, request *apiv2.Dele
 	return &emptypb.Empty{}, nil
 }
 
-// Validates a pipeline version before creating a record in the DB.
-// Requires Name and PipelineId to be non-empty and presence of PipelineSpec or a valid URI to the pipeline spec.
-func (s *BasePipelineServer) validatePipelineVersionBeforeCreating(p *model.PipelineVersion) error {
-	if p.Name == "" {
+func parsePipelineURL(raw string) (*url.URL, error) {
+	source, err := url.Parse(raw)
+	if err != nil || source.Hostname() == "" || source.Scheme == "" {
+		return nil, util.NewInvalidInputError("Specify a valid absolute URL for the pipeline spec")
+	}
+	return source, nil
+}
+
+// Download with the original URL, but keep user info, signed query parameters
+// and fragments out of errors, object store keys and persisted metadata.
+func (s *BasePipelineServer) downloadPipelineSpec(ctx context.Context, source *url.URL, version *model.PipelineVersion) error {
+	if version.Name == "" {
 		return util.NewInvalidInputError("name is required")
 	}
-
-	if p.PipelineSpec != "" {
-		return nil
+	data, err := s.downloadPipelineFile(ctx, source)
+	if err != nil {
+		return util.Wrap(err, "Failed to read the downloaded pipeline spec")
 	}
-	if p.PipelineSpecURI != "" {
-		if _, err := url.ParseRequestURI(string(p.PipelineSpecURI)); err == nil {
-			return nil
-		}
+	if len(data) == 0 {
+		// An empty spec would cause a fallback lookup by URI in the object store.
+		return util.NewInvalidInputError("Downloaded pipeline spec is empty. Specify a nonempty pipeline file")
 	}
-	if p.CodeSourceUrl != "" {
-		if _, err := url.ParseRequestURI(p.CodeSourceUrl); err == nil {
-			return nil
-		}
-	}
-	return util.NewInvalidInputError("Pipeline version must have a pipeline spec or a valid source code's URL. PipelineSpec: %s. PipelineSpecURI: %s. CodeSourceUrl: %s. At least one of them must have a valid pipeline spec", p.PipelineSpec, p.PipelineSpecURI, p.CodeSourceUrl)
+	publicURL := url.URL{Scheme: source.Scheme, Host: source.Host, Path: source.Path, RawPath: source.RawPath}
+	version.PipelineSpecURI = model.LargeText(publicURL.String())
+	version.PipelineSpec = model.LargeText(data)
+	return nil
 }
 
 func NewPipelineServer(resourceManager *resource.ResourceManager, options *PipelineServerOptions) *PipelineServer {
@@ -547,46 +633,13 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 		return nil, util.Wrapf(err, "Failed to create a pipeline version due authorization error for pipeline id %v", pv.PipelineId)
 	}
 
-	// Read pipeline file
-	// nolint:staticcheck // [ST1003] Field name matches upstream legacy naming
-	pipelineUrl, err := url.ParseRequestURI(string(pv.PipelineSpecURI))
+	source, err := parsePipelineURL(string(pv.PipelineSpecURI))
 	if err != nil {
-		return nil, util.NewInvalidInputError("Failed to create a pipeline version due to invalid pipeline spec URI. PipelineSpecURI: %v. Please specify a valid URL", pv.PipelineSpecURI)
+		return nil, err
 	}
-
-	if err := validation.ValidatePipelineURL(pipelineUrl.String()); err != nil {
-		glog.Warningf("Pipeline URL validation failed: %v", err)
-		return nil, util.NewInvalidInputError("Pipeline URL validation failed")
+	if err := s.downloadPipelineSpec(ctx, source, pv); err != nil {
+		return nil, err
 	}
-	resp, err := s.httpClient.Get(pipelineUrl.String())
-	if err != nil {
-		// Unwrap redirect validation errors so they return 4xx, not 500
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			if userErr, ok := urlErr.Err.(*util.UserError); ok {
-				return nil, userErr
-			}
-		}
-		return nil, util.NewInternalServerError(err, "Failed to create a pipeline version due error downloading the pipeline spec from %v", pipelineUrl.String())
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, util.NewInvalidInputError("Failed to fetch pipeline spec with url: %v. Request returned %v", pipelineUrl.String(), resp.Status)
-	}
-	defer resp.Body.Close()
-	pipelineFileName := path.Base(pipelineUrl.String())
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(pipelineFileName, resp.Body)
-	if err != nil {
-		return nil, util.Wrap(err, "Failed to create a pipeline version due error reading the pipeline spec")
-	}
-	pv.PipelineSpec = model.LargeText(pipelineFile)
-	if pv.Name == "" {
-		pv.Name = pipelineFileName
-	}
-
-	// Validate the pipeline version
-	if err := s.validatePipelineVersionBeforeCreating(pv); err != nil {
-		return nil, util.Wrap(err, "Failed to create a pipeline version due to data validation error. Check the error stack")
-	}
-
 	return s.resourceManager.CreatePipelineVersion(pv)
 }
 
@@ -639,9 +692,12 @@ func (s *BasePipelineServer) getPipelineVersion(ctx context.Context, pipelineVer
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
 	}
-	err := s.canAccessPipelineVersion(ctx, pipelineVersionId, resourceAttributes)
+	pipelineVersion, err := authorizePipelineVersionAccessAndGet(ctx, s.resourceManager, pipelineVersionId, resourceAttributes)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to get a pipeline version due to authorization error for pipeline version id %v", pipelineVersionId)
+	}
+	if pipelineVersion != nil {
+		return pipelineVersion, nil
 	}
 	return s.resourceManager.GetPipelineVersion(pipelineVersionId)
 }
@@ -709,6 +765,11 @@ func (s *PipelineServer) ListPipelineVersions(ctx context.Context, request *apiv
 	opts, err := validatedListOptions(&model.PipelineVersion{}, pageToken, int(pageSize), sortBy, cleanedFilterSpec)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipeline versions due invalid list options: pageToken: %v, pageSize: %v, sortBy: %v, filter: %v", pageToken, int(pageSize), sortBy, cleanedFilterSpec)
+	}
+
+	tagFilters, err = applyTagFiltersToListOptions(opts, pageToken, filterSpec, cleanedFilterSpec, tagFilters)
+	if err != nil {
+		return nil, util.Wrapf(err, "Failed to list pipeline versions due invalid list options")
 	}
 
 	pipelineVersions, totalSize, nextPageToken, err := s.listPipelineVersions(ctx, pipelineId, opts, tagFilters)
@@ -861,19 +922,32 @@ func (s *BasePipelineServer) canAccessPipelineVersion(ctx context.Context, versi
 }
 
 func authorizePipelineVersionAccess(ctx context.Context, resourceManager *resource.ResourceManager, versionID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	_, err := authorizePipelineVersionAccessAndGet(ctx, resourceManager, versionID, resourceAttributes)
+	return err
+}
+
+// authorizePipelineVersionAccessAndGet applies pipeline version authorization
+// and returns the version loaded to resolve its parent pipeline. Callers that
+// also need the version model can reuse the row instead of reading it twice.
+func authorizePipelineVersionAccessAndGet(ctx context.Context, resourceManager *resource.ResourceManager, versionID string, resourceAttributes *authorizationv1.ResourceAttributes) (*model.PipelineVersion, error) {
 	if !common.IsMultiUserMode() {
 		// Skip authorization if not multi-user mode.
-		return nil
+		return nil, nil
 	}
+	var pipelineVersion *model.PipelineVersion
 	pipelineID := ""
 	if versionID != "" {
-		pipelineVersion, err := resourceManager.GetPipelineVersion(versionID)
+		var err error
+		pipelineVersion, err = resourceManager.GetPipelineVersion(versionID)
 		if err != nil {
-			return util.Wrapf(err, "Failed to access pipeline version %s. Check if it exists", versionID)
+			return nil, util.Wrapf(err, "Failed to access pipeline version %s. Check if it exists", versionID)
 		}
 		pipelineID = pipelineVersion.PipelineId
 	}
-	return authorizePipelineAccess(ctx, resourceManager, pipelineID, resourceAttributes)
+	if err := authorizePipelineAccess(ctx, resourceManager, pipelineID, resourceAttributes); err != nil {
+		return nil, err
+	}
+	return pipelineVersion, nil
 }
 
 // Checks if a user can access a pipeline.

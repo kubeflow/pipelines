@@ -55,46 +55,46 @@ type ClientOption func(*runtime.ClientOperation)
 // ClientService is the interface for Client methods.
 type ClientService interface {
 
-	// RecurringRunServiceCreateRecurringRun creates a new recurring run in an experiment given the experiment ID.
+	// RecurringRunServiceCreateRecurringRun creates a new recurring run in an experiment given the experiment ID dot.
 	RecurringRunServiceCreateRecurringRun(params *RecurringRunServiceCreateRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceCreateRecurringRunOK, error)
 
-	// RecurringRunServiceCreateRecurringRunContext creates a new recurring run in an experiment given the experiment ID.
+	// RecurringRunServiceCreateRecurringRunContext creates a new recurring run in an experiment given the experiment ID dot.
 	RecurringRunServiceCreateRecurringRunContext(ctx context.Context, params *RecurringRunServiceCreateRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceCreateRecurringRunOK, error)
 
-	// RecurringRunServiceDeleteRecurringRun deletes a recurring run.
+	// RecurringRunServiceDeleteRecurringRun deletes a recurring run dot.
 	RecurringRunServiceDeleteRecurringRun(params *RecurringRunServiceDeleteRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDeleteRecurringRunOK, error)
 
-	// RecurringRunServiceDeleteRecurringRunContext deletes a recurring run.
+	// RecurringRunServiceDeleteRecurringRunContext deletes a recurring run dot.
 	RecurringRunServiceDeleteRecurringRunContext(ctx context.Context, params *RecurringRunServiceDeleteRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDeleteRecurringRunOK, error)
 
-	// RecurringRunServiceDisableRecurringRun stops a recurring run and all its associated runs the recurring run is not deleted.
+	// RecurringRunServiceDisableRecurringRun stops a recurring run and all its associated runs the recurring run is not deleted dot.
 	RecurringRunServiceDisableRecurringRun(params *RecurringRunServiceDisableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDisableRecurringRunOK, error)
 
-	// RecurringRunServiceDisableRecurringRunContext stops a recurring run and all its associated runs the recurring run is not deleted.
+	// RecurringRunServiceDisableRecurringRunContext stops a recurring run and all its associated runs the recurring run is not deleted dot.
 	RecurringRunServiceDisableRecurringRunContext(ctx context.Context, params *RecurringRunServiceDisableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDisableRecurringRunOK, error)
 
-	// RecurringRunServiceEnableRecurringRun restarts a recurring run that was previously stopped all runs associated with the recurring run will continue.
+	// RecurringRunServiceEnableRecurringRun restarts a recurring run that was previously stopped all runs associated with the recurring run will continue dot.
 	RecurringRunServiceEnableRecurringRun(params *RecurringRunServiceEnableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceEnableRecurringRunOK, error)
 
-	// RecurringRunServiceEnableRecurringRunContext restarts a recurring run that was previously stopped all runs associated with the recurring run will continue.
+	// RecurringRunServiceEnableRecurringRunContext restarts a recurring run that was previously stopped all runs associated with the recurring run will continue dot.
 	RecurringRunServiceEnableRecurringRunContext(ctx context.Context, params *RecurringRunServiceEnableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceEnableRecurringRunOK, error)
 
-	// RecurringRunServiceGetRecurringRun finds a specific recurring run by ID.
+	// RecurringRunServiceGetRecurringRun finds a specific recurring run by ID dot.
 	RecurringRunServiceGetRecurringRun(params *RecurringRunServiceGetRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceGetRecurringRunOK, error)
 
-	// RecurringRunServiceGetRecurringRunContext finds a specific recurring run by ID.
+	// RecurringRunServiceGetRecurringRunContext finds a specific recurring run by ID dot.
 	RecurringRunServiceGetRecurringRunContext(ctx context.Context, params *RecurringRunServiceGetRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceGetRecurringRunOK, error)
 
-	// RecurringRunServiceListRecurringRuns finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments.
+	// RecurringRunServiceListRecurringRuns finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments dot.
 	RecurringRunServiceListRecurringRuns(params *RecurringRunServiceListRecurringRunsParams, opts ...ClientOption) (*RecurringRunServiceListRecurringRunsOK, error)
 
-	// RecurringRunServiceListRecurringRunsContext finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments.
+	// RecurringRunServiceListRecurringRunsContext finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments dot.
 	RecurringRunServiceListRecurringRunsContext(ctx context.Context, params *RecurringRunServiceListRecurringRunsParams, opts ...ClientOption) (*RecurringRunServiceListRecurringRunsOK, error)
 
 	SetTransport(transport runtime.ContextualTransport)
 }
 
-// RecurringRunServiceCreateRecurringRun creates a new recurring run in an experiment given the experiment ID.
+// RecurringRunServiceCreateRecurringRun creates a new recurring run in an experiment given the experiment ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -111,7 +111,7 @@ func (a *Client) RecurringRunServiceCreateRecurringRun(params *RecurringRunServi
 	return a.RecurringRunServiceCreateRecurringRunContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceCreateRecurringRunContext creates a new recurring run in an experiment given the experiment ID.
+// RecurringRunServiceCreateRecurringRunContext creates a new recurring run in an experiment given the experiment ID dot.
 //
 // Do not use the deprecated [RecurringRunServiceCreateRecurringRunParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceCreateRecurringRunContext(ctx context.Context, params *RecurringRunServiceCreateRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceCreateRecurringRunOK, error) {
@@ -155,7 +155,7 @@ func (a *Client) RecurringRunServiceCreateRecurringRunContext(ctx context.Contex
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RecurringRunServiceDeleteRecurringRun deletes a recurring run.
+// RecurringRunServiceDeleteRecurringRun deletes a recurring run dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -172,7 +172,7 @@ func (a *Client) RecurringRunServiceDeleteRecurringRun(params *RecurringRunServi
 	return a.RecurringRunServiceDeleteRecurringRunContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceDeleteRecurringRunContext deletes a recurring run.
+// RecurringRunServiceDeleteRecurringRunContext deletes a recurring run dot.
 //
 // Do not use the deprecated [RecurringRunServiceDeleteRecurringRunParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceDeleteRecurringRunContext(ctx context.Context, params *RecurringRunServiceDeleteRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDeleteRecurringRunOK, error) {
@@ -216,7 +216,7 @@ func (a *Client) RecurringRunServiceDeleteRecurringRunContext(ctx context.Contex
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RecurringRunServiceDisableRecurringRun stops a recurring run and all its associated runs the recurring run is not deleted.
+// RecurringRunServiceDisableRecurringRun stops a recurring run and all its associated runs the recurring run is not deleted dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -233,7 +233,7 @@ func (a *Client) RecurringRunServiceDisableRecurringRun(params *RecurringRunServ
 	return a.RecurringRunServiceDisableRecurringRunContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceDisableRecurringRunContext stops a recurring run and all its associated runs the recurring run is not deleted.
+// RecurringRunServiceDisableRecurringRunContext stops a recurring run and all its associated runs the recurring run is not deleted dot.
 //
 // Do not use the deprecated [RecurringRunServiceDisableRecurringRunParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceDisableRecurringRunContext(ctx context.Context, params *RecurringRunServiceDisableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceDisableRecurringRunOK, error) {
@@ -277,7 +277,7 @@ func (a *Client) RecurringRunServiceDisableRecurringRunContext(ctx context.Conte
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RecurringRunServiceEnableRecurringRun restarts a recurring run that was previously stopped all runs associated with the recurring run will continue.
+// RecurringRunServiceEnableRecurringRun restarts a recurring run that was previously stopped all runs associated with the recurring run will continue dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -294,7 +294,7 @@ func (a *Client) RecurringRunServiceEnableRecurringRun(params *RecurringRunServi
 	return a.RecurringRunServiceEnableRecurringRunContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceEnableRecurringRunContext restarts a recurring run that was previously stopped all runs associated with the recurring run will continue.
+// RecurringRunServiceEnableRecurringRunContext restarts a recurring run that was previously stopped all runs associated with the recurring run will continue dot.
 //
 // Do not use the deprecated [RecurringRunServiceEnableRecurringRunParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceEnableRecurringRunContext(ctx context.Context, params *RecurringRunServiceEnableRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceEnableRecurringRunOK, error) {
@@ -338,7 +338,7 @@ func (a *Client) RecurringRunServiceEnableRecurringRunContext(ctx context.Contex
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RecurringRunServiceGetRecurringRun finds a specific recurring run by ID.
+// RecurringRunServiceGetRecurringRun finds a specific recurring run by ID dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -355,7 +355,7 @@ func (a *Client) RecurringRunServiceGetRecurringRun(params *RecurringRunServiceG
 	return a.RecurringRunServiceGetRecurringRunContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceGetRecurringRunContext finds a specific recurring run by ID.
+// RecurringRunServiceGetRecurringRunContext finds a specific recurring run by ID dot.
 //
 // Do not use the deprecated [RecurringRunServiceGetRecurringRunParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceGetRecurringRunContext(ctx context.Context, params *RecurringRunServiceGetRecurringRunParams, opts ...ClientOption) (*RecurringRunServiceGetRecurringRunOK, error) {
@@ -399,7 +399,7 @@ func (a *Client) RecurringRunServiceGetRecurringRunContext(ctx context.Context, 
 	return nil, runtime.NewAPIError("unexpected success response: content available as default response in error", unexpectedSuccess, unexpectedSuccess.Code())
 }
 
-// RecurringRunServiceListRecurringRuns finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments.
+// RecurringRunServiceListRecurringRuns finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments dot.
 //
 // This method does not support injected context.
 // However, timeout and opentracing contexts are honored whenever enabled.
@@ -416,7 +416,7 @@ func (a *Client) RecurringRunServiceListRecurringRuns(params *RecurringRunServic
 	return a.RecurringRunServiceListRecurringRunsContext(ctx, params, opts...)
 }
 
-// RecurringRunServiceListRecurringRunsContext finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments.
+// RecurringRunServiceListRecurringRunsContext finds all recurring runs given experiment and namespace if experiment ID is not specified find all recurring runs across all experiments dot.
 //
 // Do not use the deprecated [RecurringRunServiceListRecurringRunsParams.Context] with this method: it would be ignored.
 func (a *Client) RecurringRunServiceListRecurringRunsContext(ctx context.Context, params *RecurringRunServiceListRecurringRunsParams, opts ...ClientOption) (*RecurringRunServiceListRecurringRunsOK, error) {

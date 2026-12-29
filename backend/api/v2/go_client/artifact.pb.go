@@ -245,6 +245,10 @@ type CreateArtifactRequest struct {
 	// new artifact row so reimport=true and ordinary outputs may intentionally
 	// create duplicates.
 	ReuseIfExists bool `protobuf:"varint,7,opt,name=reuse_if_exists,json=reuseIfExists,proto3" json:"reuse_if_exists,omitempty"`
+	// Optional. A caller-generated operation ID used to make artifact creation
+	// idempotent across RPC retries. The same operation ID is scoped to the
+	// namespace, run, and task.
+	OperationId   string `protobuf:"bytes,4,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -319,6 +323,13 @@ func (x *CreateArtifactRequest) GetReuseIfExists() bool {
 		return x.ReuseIfExists
 	}
 	return false
+}
+
+func (x *CreateArtifactRequest) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
 }
 
 type CreateArtifactsBulkRequest struct {
@@ -467,7 +478,8 @@ type ListArtifactRequest struct {
 	// nextPageToken field.
 	PageSize int32 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Sorting order in form of "field_name", "field_name asc" or "field_name desc".
-	// Ascending by default.
+	// Ascending by default. Sorting by JSON-valued fields such as metadata
+	// is not supported.
 	SortBy string `protobuf:"bytes,4,opt,name=sort_by,json=sortBy,proto3" json:"sort_by,omitempty"`
 	// A url-encoded, JSON-serialized filter protocol buffer (see
 	// [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/v2/filter.proto)).
@@ -615,9 +627,11 @@ type ListArtifactTasksRequest struct {
 	// Optional, filter artifact task by a set of artifact_ids.
 	ArtifactIds []string `protobuf:"bytes,3,rep,name=artifact_ids,json=artifactIds,proto3" json:"artifact_ids,omitempty"`
 	// Optional. Only list artifact tasks that have artifacts of this type.
-	Type          IOType `protobuf:"varint,4,opt,name=type,proto3,enum=kubeflow.pipelines.backend.api.v2.IOType" json:"type,omitempty"`
-	PageToken     string `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	PageSize      int32  `protobuf:"varint,6,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	Type      IOType `protobuf:"varint,4,opt,name=type,proto3,enum=kubeflow.pipelines.backend.api.v2.IOType" json:"type,omitempty"`
+	PageToken string `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageSize  int32  `protobuf:"varint,6,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// Sort by a scalar field. Sorting by the JSON-valued producer field
+	// is not supported.
 	SortBy        string `protobuf:"bytes,7,opt,name=sort_by,json=sortBy,proto3" json:"sort_by,omitempty"`
 	Filter        string `protobuf:"bytes,8,opt,name=filter,proto3" json:"filter,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1181,14 +1195,15 @@ var File_backend_api_v2_artifact_proto protoreflect.FileDescriptor
 
 const file_backend_api_v2_artifact_proto_rawDesc = "" +
 	"\n" +
-	"\x1dbackend/api/v2/artifact.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\x9d\x02\n" +
+	"\x1dbackend/api/v2/artifact.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xc0\x02\n" +
 	"\x15CreateArtifactRequest\x12G\n" +
 	"\bartifact\x18\x01 \x01(\v2+.kubeflow.pipelines.backend.api.v2.ArtifactR\bartifact\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x17\n" +
 	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12!\n" +
 	"\fproducer_key\x18\x05 \x01(\tR\vproducerKey\x12,\n" +
 	"\x0fiteration_index\x18\x06 \x01(\x03H\x00R\x0eiterationIndex\x88\x01\x01\x12&\n" +
-	"\x0freuse_if_exists\x18\a \x01(\bR\rreuseIfExistsB\x12\n" +
+	"\x0freuse_if_exists\x18\a \x01(\bR\rreuseIfExists\x12!\n" +
+	"\foperation_id\x18\x04 \x01(\tR\voperationIdB\x12\n" +
 	"\x10_iteration_index\"t\n" +
 	"\x1aCreateArtifactsBulkRequest\x12V\n" +
 	"\tartifacts\x18\x01 \x03(\v28.kubeflow.pipelines.backend.api.v2.CreateArtifactRequestR\tartifacts\"h\n" +

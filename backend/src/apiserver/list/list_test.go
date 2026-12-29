@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	sq "github.com/Masterminds/squirrel"
@@ -121,13 +122,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "CreatedTimestamp", IsDesc: true},
 			},
 			want: &token{
-				SortByFieldName:   "CreatedTimestamp",
-				SortByFieldValue:  int64(1234),
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            true,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "CreatedTimestamp",
+				SortByFieldValue:   int64(1234),
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             true,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -135,13 +138,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "PrimaryKey", IsDesc: true},
 			},
 			want: &token{
-				SortByFieldName:   "PrimaryKey",
-				SortByFieldValue:  "uuid123",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            true,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "PrimaryKey",
+				SortByFieldValue:   "uuid123",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             true,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -149,13 +154,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "FakeName", IsDesc: false},
 			},
 			want: &token{
-				SortByFieldName:   "FakeName",
-				SortByFieldValue:  "Fake",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            false,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "FakeName",
+				SortByFieldValue:   "Fake",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             false,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -167,14 +174,16 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				},
 			},
 			want: &token{
-				SortByFieldName:   "FakeName",
-				SortByFieldValue:  "Fake",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            false,
-				Filter:            testFilter,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "FakeName",
+				SortByFieldValue:   "Fake",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             false,
+				TagFiltersRecorded: true,
+				Filter:             testFilter,
 			},
 		},
 	}
@@ -433,6 +442,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -448,6 +458,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -463,6 +474,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -478,6 +490,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -493,6 +506,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -508,6 +522,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "PrimaryKey",
@@ -1176,7 +1191,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 	// Optional fields are set, so a nil value below means a missing getter and
 	// not just an empty field.
 	listables := []Listable{
-		&model.Run{UUID: "run"},
+		&model.Run{UUID: "run", RunDetails: model.RunDetails{StateHistoryString: `[{"state":"SUCCEEDED"}]`}},
 		&model.Job{UUID: "job"},
 		&model.Experiment{UUID: "experiment"},
 		&model.Pipeline{UUID: "pipeline"},
@@ -1196,8 +1211,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 
 	// JSON columns with no getter. They could not carry a page cursor anyway.
 	noGetter := map[string]bool{
-		"Run.StateHistory": true,
-		"Task.pods":        true,
+		"Task.pods": true,
 	}
 
 	for _, listable := range listables {
@@ -1211,13 +1225,12 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 				}
 				require.NotNil(t, value, "%s.GetFieldValue(%q) returns nil, so sorting by %q cannot build a page token", modelName, modelField, apiField)
 
-				// Only scalar values can be a sort cursor, so JSON values stop here.
-				switch reflect.Indirect(reflect.ValueOf(value)).Kind() {
-				case reflect.Map, reflect.Slice:
+				opts, err := NewOptions(listable, 1, apiField, nil)
+				switch value.(type) {
+				case model.JSONData, model.JSONSlice:
+					require.ErrorContains(t, err, "cannot sort by JSON")
 					return
 				}
-
-				opts, err := NewOptions(listable, 1, apiField, nil)
 				require.NoError(t, err)
 				pageToken, err := opts.NextPageToken(listable)
 				require.NoError(t, err)
@@ -1247,4 +1260,198 @@ func TestNewOptionsFromToken_RejectsRetiredMetricSort(t *testing.T) {
 	_, err = NewOptionsFromToken(encoded, 10)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Metric sorting is no longer supported")
+}
+
+func TestNewOptions_NamedStringAndPointerOrder(t *testing.T) {
+	text := model.LargeText("Bravo")
+	for _, tc := range []struct {
+		name, sort  string
+		row         Listable
+		stringField bool
+	}{
+		{"pipeline description", "description", &model.Pipeline{UUID: "id", Description: text}, true},
+		{"version description", "description", &model.PipelineVersion{UUID: "id", Description: text}, true},
+		{"nil named-string pointer", "lifecycle_message", &model.Task{UUID: "id"}, true},
+		{"named-string pointer", "lifecycle_message", &model.Task{UUID: "id", LifecycleMessage: &text}, true},
+		{"nil string pointer", "parent_task_id", &model.Task{UUID: "id"}, true},
+		{"timestamp", "start_time", &model.Task{UUID: "id"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := NewOptions(tc.row, 2, tc.sort, nil)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.stringField, opts.SortByFieldIsString)
+			first, _, err := opts.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			token, err := opts.NextPageToken(tc.row)
+			assert.NoError(t, err)
+			next, err := NewOptionsFromToken(token, 2)
+			assert.NoError(t, err)
+			resumed, _, err := next.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			assert.Equal(t, strings.Split(first, " ORDER BY ")[1], strings.Split(resumed, " ORDER BY ")[1])
+		})
+	}
+}
+
+func TestNextPageToken_TagFilters(t *testing.T) {
+	l := &fakeListable{PrimaryKey: "uuid123", FakeName: "Fake", CreatedTimestamp: 1234}
+	decode := func(s string) map[string]interface{} {
+		b, err := base64.StdEncoding.DecodeString(s)
+		require.NoError(t, err)
+		m := map[string]interface{}{}
+		require.NoError(t, json.Unmarshal(b, &m))
+		return m
+	}
+
+	// Tag filters survive a token round trip.
+	opts, err := NewOptions(l, 10, "", nil)
+	require.NoError(t, err)
+	opts.TagFilters = map[string]string{"team": "ml", "env": "prod"}
+	s, err := opts.NextPageToken(l)
+	require.NoError(t, err)
+	got, err := NewOptionsFromToken(s, 10)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"team": "ml", "env": "prod"}, got.TagFilters)
+
+	// Without tag filters the field is omitted, keeping the previous layout,
+	// and a token from before the field existed decodes with no tag filters.
+	for _, empty := range []map[string]string{nil, {}} {
+		opts.TagFilters = empty
+		s, err = opts.NextPageToken(l)
+		require.NoError(t, err)
+		assert.NotContains(t, decode(s), "TagFilters")
+		got, err = NewOptionsFromToken(s, 10)
+		require.NoError(t, err)
+		assert.Empty(t, got.TagFilters)
+	}
+}
+
+func TestPageTokenFilterValues(t *testing.T) {
+	tags := map[string]string{}
+	for i := range model.MaxTagsPerEntity + 1 {
+		tags[fmt.Sprintf("key%d", i)] = "value"
+	}
+	encoded, err := json.Marshal(tags)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		criteria string
+		valid    bool
+	}{
+		{"qualified column", `"Filter":{"NEQ":{"pipelines.Name":["a","b"]}}`, true},
+		{"unqualified column", `"Filter":{"EQ":{"Name":["a"]}}`, true},
+		{"multiple qualifiers", `"Filter":{"NEQ":{"extra.pipelines.Name":["a"]}}`, true},
+		{"empty qualifier", `"Filter":{"EQ":{".Name":["a"]}}`, false},
+		{"empty column", `"Filter":{"EQ":{"pipelines.":["a"]}}`, false},
+		{"many values", `"Filter":{"NEQ":{"pipelines.Name":[` + strings.Repeat("0,", 6000) + `0]}}`, true},
+		{"array key", `"KeyFieldValue":[` + strings.Repeat("0,", 5000) + `0]`, false},
+		{"object cursor", `"KeyFieldValue":{"nested":true}`, false},
+		{"tag key", `"TagFilters":{"env":"test"}`, true},
+		{"long tag key", fmt.Sprintf(`"TagFilters":{%q:"test"}`, strings.Repeat("x", model.MaxTagKeyLength+1)), true},
+		{"many tags", `"TagFilters":` + string(encoded), true},
+		{"empty list", `"Filter":{"IN":{"Name":[null]}}`, true},
+		{"missing list", `"Filter":{"IN":{"Name":["a"]}}`, false},
+		{"object comparison", `"Filter":{"NEQ":{"Name":[{}]}}`, false},
+		{"mixed nested list", `"Filter":{"IN":{"ID":[[1,{}]]}}`, false},
+		{"nested value", `"Filter":{"IN":{"pipelines.Name":[[["x"]]]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"KeyFieldName":"ID","SortByFieldName":"Name",` + tc.criteria + `}`
+			_, err := NewOptionsFromToken(base64.StdEncoding.EncodeToString([]byte(raw)), 10)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestRejectJSONSortBeforePagination(t *testing.T) {
+	for _, tc := range []struct {
+		row        Listable
+		api, field string
+	}{
+		{&model.Artifact{}, "metadata", "Metadata"},
+		{&model.ArtifactTask{}, "producer", "Producer"},
+		{&model.Task{}, "inputs", "InputParameters"},
+		{&model.Task{}, "outputs", "OutputParameters"},
+		{&model.Task{}, "pods", "pods"},
+		{&model.Task{}, "state_history", "StateHistory"},
+		{&model.Task{}, "status_metadata", "StatusMetadata"},
+		{&model.Task{}, "type_attributes", "TypeAttrs"},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			require.NotNil(t, reflect.TypeOf(tc.row.GetFieldValue(tc.field)), "missing JSON field accessor")
+			_, err := NewOptions(tc.row, 1, tc.api+" desc", nil)
+			require.ErrorContains(t, err, "cannot sort by JSON")
+			// Older servers could issue a token even if the lookahead value was NULL.
+			old := &token{
+				KeyFieldName: "UUID", KeyFieldValue: "next",
+				SortByFieldName: tc.field, SortBySQLColumn: tc.field,
+				SortByFieldIsNull: true, OrderingVersion: storedValueOrderingVersion,
+			}
+			raw, err := old.marshal()
+			require.NoError(t, err)
+			opts, err := NewOptionsFromToken(raw, 1)
+			require.NoError(t, err)
+			require.ErrorContains(t, opts.ValidateOrdering(tc.row), "cannot sort by JSON")
+		})
+	}
+}
+
+func TestRejectStructuredCursorForScalarSort(t *testing.T) {
+	for _, value := range []any{[]any{"value"}, map[string]any{"key": "value"}} {
+		opts, err := NewOptions(&model.Artifact{}, 1, "", nil)
+		require.NoError(t, err)
+		opts.SortByFieldValue = value
+		require.Error(t, opts.ValidateOrdering(&model.Artifact{}))
+	}
+}
+
+func TestCombinedAliasTokenRestartBoundary(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for _, second := range []string{"a", "b"} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "id", Value: &api.Predicate_StringValue{StringValue: "a"}},
+			{Operation: api.Predicate_NOT_EQUALS, Key: "artifact_id", Value: &api.Predicate_StringValue{StringValue: second}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		// Previous readers return restart-required for any envelope outside kfp1 and kfp2.
+		require.Equal(t, second != "a", strings.HasPrefix(encoded, "kfp3:"))
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
+		again, err := next.NextPageToken(row)
+		require.NoError(t, err)
+		require.Equal(t, second != "a", strings.HasPrefix(again, "kfp3:"))
+	}
+}
+
+func TestIntegerCriteriaRoundTrip(t *testing.T) {
+	row := &model.Artifact{UUID: "next"}
+	for n, protected := range map[int64]bool{
+		10: false, 9007199254740993: true, 9007199254740994: false,
+		-9007199254740994: false, 1 << 60: true, math.MaxInt64: true, math.MinInt64: true,
+	} {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_NOT_EQUALS, Key: "created_at", Value: &api.Predicate_IntValue{IntValue: 5}},
+			{Operation: api.Predicate_IN, Key: "last_update", Value: &api.Predicate_LongValues_{LongValues: &api.Predicate_LongValues{Values: []int64{n}}}},
+		}})
+		require.NoError(t, err)
+		first, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		encoded, err := first.NextPageToken(row)
+		require.NoError(t, err)
+		require.Equal(t, protected, strings.HasPrefix(encoded, "kfp3:"), "value %d", n)
+		next, err := NewOptionsFromToken(encoded, 1)
+		require.NoError(t, err)
+		require.NoError(t, next.ValidateOrdering(row))
+		require.True(t, next.Matches(first))
+	}
 }

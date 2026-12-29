@@ -67,6 +67,10 @@ type ListTasksParams struct {
 	Filter *string
 
 	// OrderBy.
+	//
+	// Sort by a scalar task field. Sorting by JSON-valued fields (inputs,
+	// outputs, pods, state_history, status_metadata and type_attributes)
+	// is not supported.
 	OrderBy *string
 
 	// PageSize.
@@ -194,7 +198,7 @@ func (o *ListTasksParams) WithParentID(parentID *string) *ListTasksParams {
 	return o
 }
 
-// SetParentID adds the parentId to the list tasks params.
+// SetParentID adds the parentID to the list tasks params.
 func (o *ListTasksParams) SetParentID(parentID *string) {
 	o.ParentID = parentID
 }
@@ -205,7 +209,7 @@ func (o *ListTasksParams) WithRunID(runID string) *ListTasksParams {
 	return o
 }
 
-// SetRunID adds the runId to the list tasks params.
+// SetRunID adds the runID to the list tasks params.
 func (o *ListTasksParams) SetRunID(runID string) {
 	o.RunID = runID
 }

@@ -23,7 +23,6 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-OUTPUT = ROOT / '.github/resources/ci-workflow-inventory.json'
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -157,6 +156,19 @@ def build_inventory(records):
     return {'version': 1, 'workflows': workflows}
 
 
+def local_inventory() -> dict:
+    return build_inventory(
+        [
+            {
+                'path': path.relative_to(ROOT).as_posix(),
+                'content': path.read_text(encoding='utf-8'),
+            }
+            for path in sorted((ROOT / '.github/workflows').iterdir())
+            if path.suffix in ('.yml', '.yaml')
+        ]
+    )
+
+
 def main():
     if sys.argv[1:] == ['--stdin']:
         inventory = build_inventory(json.load(sys.stdin))
@@ -174,19 +186,7 @@ def main():
             sys.stdout,
         )
     elif not sys.argv[1:]:
-        inventory = build_inventory(
-            [
-                {
-                    'path': path.relative_to(ROOT).as_posix(),
-                    'content': path.read_text(encoding='utf-8'),
-                }
-                for path in sorted((ROOT / '.github/workflows').iterdir())
-                if path.suffix in ('.yml', '.yaml')
-            ]
-        )
-        OUTPUT.write_text(
-            json.dumps(inventory, indent=2) + '\n', encoding='utf-8'
-        )
+        print(json.dumps(local_inventory(), indent=2))
     else:
         raise ValueError('Expected no arguments or --stdin')
 

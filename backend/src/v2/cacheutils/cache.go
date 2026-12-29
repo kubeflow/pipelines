@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -97,4 +98,57 @@ func GenerateCacheKey(
 	}
 
 	return &cacheKey, nil
+}
+
+// AutomaticFingerprint hashes the resolved inputs and container contract.
+// For KFP 2.18 verification, pass a nil pipelineName and set each input
+// artifact's Name to its MLMD ID, leaving ArtifactId unset.
+func AutomaticFingerprint(
+	executorInput *pipelinespec.ExecutorInput,
+	outputs *pipelinespec.ComponentOutputsSpec,
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	pvcNames []string,
+	pipelineName *string,
+) (string, error) {
+	outputParametersTypeMap := make(map[string]string)
+	for outputParamName, outputParamSpec := range outputs.GetParameters() {
+		outputParametersTypeMap[outputParamName] = outputParamSpec.GetParameterType().String()
+	}
+	userCmdArgs := make([]string, 0, len(container.Command)+len(container.Args))
+	userCmdArgs = append(userCmdArgs, container.Command...)
+	userCmdArgs = append(userCmdArgs, container.Args...)
+	// Fold pipeline identity into the fingerprint so namespace-wide cache lookups
+	// do not accidentally reuse results across different pipelines.
+	if pipelineName != nil {
+		userCmdArgs = append(userCmdArgs, fmt.Sprintf("__kfp_pipeline_name=%s", *pipelineName))
+	}
+
+	// Deduplicate PVC names and sort them to ensure consistent fingerprint generation.
+	pvcNamesMap := map[string]struct{}{}
+	for _, pvcName := range pvcNames {
+		pvcNamesMap[pvcName] = struct{}{}
+	}
+
+	sortedPVCNames := make([]string, 0, len(pvcNamesMap))
+	for pvcName := range pvcNamesMap {
+		sortedPVCNames = append(sortedPVCNames, pvcName)
+	}
+	sort.Strings(sortedPVCNames)
+
+	// Env is passed in its original order and is not deduplicated, because a
+	// $(VAR) reference expands from the entries defined before it.
+	cacheKey, err := GenerateCacheKey(
+		executorInput.GetInputs(),
+		executorInput.GetOutputs(),
+		outputParametersTypeMap,
+		userCmdArgs,
+		container.Image,
+		sortedPVCNames,
+		container.GetEnv(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("failure while generating CacheKey: %w", err)
+	}
+	fingerPrint, err := GenerateFingerPrint(cacheKey)
+	return fingerPrint, err
 }

@@ -1,0 +1,11 @@
+{
+  "name": "domutils",
+  "private": true,
+  "version": "0.0.0-kfp-compat",
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "domhandler": "5.0.3",
+    "domutils-v4": "npm:domutils@4.1.2"
+  }
+}

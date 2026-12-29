@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,9 +29,12 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -52,21 +54,6 @@ func createPipelineServer(resourceManager *resource.ResourceManager, httpClient 
 	}
 }
 
-func setupLargePipelineURL() string {
-	// Set up the environment variables for the pipeline URL.
-	// The URL points to a sample pipeline YAML file in the Kubeflow Pipelines repository.
-	// The branch and repo can be overridden by environment variables for testing purposes.
-	branch := os.Getenv("GIT_BRANCH")
-	repo := os.Getenv("GIT_REPO")
-	if repo == "" {
-		repo = "kubeflow/pipelines"
-	}
-	if branch == "" {
-		branch = "main"
-	}
-	largePipelineURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/test_data/sdk_compiled_pipelines/valid/xgboost_sample_pipeline.yaml", repo, branch)
-	return largePipelineURL
-}
 func TestBuildPipelineName_QueryStringNotEmpty(t *testing.T) {
 	pipelineName := buildPipelineName("pipeline one", "", "file one")
 	assert.Equal(t, "pipeline one", pipelineName)
@@ -87,22 +74,8 @@ func TestBuildPipelineName_display_name(t *testing.T) {
 	assert.Equal(t, "My display name", newName)
 }
 
-func getMockServer(t *testing.T) *httptest.Server {
-	httpServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		// Send response to be tested
-		file, err := os.Open("test" + req.URL.String())
-		assert.Nil(t, err)
-		bytes, err := io.ReadAll(file)
-		assert.Nil(t, err)
-
-		rw.WriteHeader(http.StatusOK)
-		rw.Write(bytes)
-	}))
-	return httpServer
-}
-
 func TestPipelineServer_CreatePipeline(t *testing.T) {
-	httpServer := getMockServer(t)
+	httpServer := httptest.NewServer(http.FileServer(http.Dir("test")))
 	defer httpServer.Close()
 	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
 	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
@@ -202,7 +175,7 @@ func TestPipelineServer_CreatePipeline(t *testing.T) {
 }
 
 func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
-	httpServer := getMockServer(t)
+	httpServer := httptest.NewServer(http.FileServer(http.Dir("test")))
 	defer httpServer.Close()
 	tests := []struct {
 		name    string
@@ -276,7 +249,7 @@ func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
 				},
 				PipelineVersion: &apiv2.PipelineVersion{
 					PackageUrl: &apiv2.Url{
-						PipelineUrl: setupLargePipelineURL(),
+						PipelineUrl: httpServer.URL + "/xgboost_sample_pipeline.yaml",
 					},
 				},
 			},
@@ -362,16 +335,20 @@ func TestPipelineServer_CreatePipelineAndVersion_v2(t *testing.T) {
 		resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
 		pipelineServer := createPipelineServer(resourceManager, httpServer.Client())
 		t.Run(tt.name, func(t *testing.T) {
+			// Keep every fixture request on the local test server, including in merge queues.
+			fixtureURL := tt.request.GetPipelineVersion().GetPackageUrl().GetPipelineUrl()
+			require.True(t, strings.HasPrefix(fixtureURL, httpServer.URL+"/"), "non-local fixture: %s", fixtureURL)
 			got, err := pipelineServer.CreatePipelineAndVersion(context.Background(), tt.request)
 			if tt.wantErr {
-				assert.NotNil(t, err)
+				require.Error(t, err)
 				assert.Nil(t, got)
 				assert.Contains(t, err.Error(), tt.errMsg)
 			} else {
-				assert.Nil(t, err)
-				assert.Equal(t, tt.want, got)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
 				pv, err := resourceManager.GetDefaultPipelineVersion(got.GetPipelineId())
-				assert.Nil(t, err)
+				require.NoError(t, err)
+				require.NotNil(t, pv)
 				assert.NotEmpty(t, pv.PipelineSpec)
 				assert.NotEmpty(t, pv.PipelineSpecURI)
 				tt.wantPv.PipelineSpecURI = pv.PipelineSpecURI
@@ -487,12 +464,69 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			wantErr:    true,
 			errMsg:     "only EQUALS operation is supported",
 		},
+		{
+			name:       "raw JSON tag predicate preserves plus sign",
+			filterSpec: `{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml+gpu"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "raw JSON tag predicate preserves literal percent",
+			filterSpec: `{"predicates":[{"key":"tags.note","operation":"EQUALS","string_value":"100%_done"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"note": "100%_done"},
+		},
+		{
+			name:       "raw JSON tag predicate preserves literal percent-hex",
+			filterSpec: `{"predicates":[{"key":"tags.note","operation":"EQUALS","string_value":"a%20b"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"note": "a%20b"},
+		},
+		{
+			name:       "raw JSON tag predicate supports legacy camelCase stringValue",
+			filterSpec: `{"predicates":[{"key":"tags.team","operation":"EQUALS","stringValue":"ml+gpu"}]}`,
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "pre-encoded JSON tag predicates decode special characters once",
+			filterSpec: makeFilter(tagPredicate("tags.team", "ml+gpu"), tagPredicate("tags.pct", "100%_done"), tagPredicate("tags.note", "a%20b")),
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml+gpu", "pct": "100%_done", "note": "a%20b"},
+		},
+		{
+			name:       "raw JSON mixed tag and non-tag preserves special characters",
+			filterSpec: `{"predicates":[{"key":"display_name","operation":"EQUALS","stringValue":"model+v2"},{"key":"description","operation":"EQUALS","stringValue":"100%_done"},{"key":"namespace","operation":"EQUALS","stringValue":"a%20b"},{"key":"tags.note","operation":"EQUALS","string_value":"a%20b"}]}`,
+			wantFilter: "non-empty",
+			wantTags:   map[string]string{"note": "a%20b"},
+		},
+		{
+			name:       "pre-encoded JSON mixed tag and non-tag preserves special characters",
+			filterSpec: makeFilter(`{"key":"display_name","operation":"EQUALS","stringValue":"model+v2"}`, `{"key":"description","operation":"EQUALS","stringValue":"100%_done"}`, `{"key":"namespace","operation":"EQUALS","stringValue":"a%20b"}`, tagPredicate("tags.team", "ml+gpu")),
+			wantFilter: "non-empty",
+			wantTags:   map[string]string{"team": "ml+gpu"},
+		},
+		{
+			name:       "invalid percent escape returns invalid input error",
+			filterSpec: "%zz",
+			wantErr:    true,
+			errMsg:     "failed to parse valid filter",
+		},
+		{
+			name:       "malformed JSON returns invalid input error",
+			filterSpec: `{"predicates":[`,
+			wantErr:    true,
+			errMsg:     "failed to parse valid filter",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			remainingFilter, tagFilters, err := extractTagFiltersFromFilterSpec(tt.filterSpec)
 			if tt.wantErr {
-				assert.NotNil(t, err)
+				require.Error(t, err)
+				var userErr *util.UserError
+				require.ErrorAs(t, err, &userErr)
+				assert.Equal(t, codes.InvalidArgument, userErr.ExternalStatusCode())
 				assert.Contains(t, err.Error(), tt.errMsg)
 				return
 			}
@@ -504,6 +538,14 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			}
 			if tt.wantFilter != "" {
 				assert.NotEmpty(t, remainingFilter)
+			}
+			if strings.Contains(tt.name, "mixed tag and non-tag preserves special characters") {
+				parsed, parseErr := parseAPIFilter(remainingFilter)
+				require.NoError(t, parseErr)
+				require.Len(t, parsed.GetPredicates(), 3)
+				assert.Equal(t, "model+v2", parsed.GetPredicates()[0].GetStringValue())
+				assert.Equal(t, "100%_done", parsed.GetPredicates()[1].GetStringValue())
+				assert.Equal(t, "a%20b", parsed.GetPredicates()[2].GetStringValue())
 			}
 			// For the "no tag predicates" case, the original filter should be returned unchanged
 			if tt.wantTags == nil && tt.filterSpec != "" {
@@ -648,4 +690,68 @@ type errorRoundTripper struct {
 
 func (rt errorRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, rt.err
+}
+
+type countingPipelineStore struct {
+	storage.PipelineStoreInterface
+	getPipelineCalls        int
+	getPipelineVersionCalls int
+}
+
+func (s *countingPipelineStore) GetPipeline(pipelineID string) (*model.Pipeline, error) {
+	s.getPipelineCalls++
+	return s.PipelineStoreInterface.GetPipeline(pipelineID)
+}
+
+func (s *countingPipelineStore) GetPipelineVersion(pipelineVersionID string) (*model.PipelineVersion, error) {
+	s.getPipelineVersionCalls++
+	return s.PipelineStoreInterface.GetPipelineVersion(pipelineVersionID)
+}
+
+func TestGetPipelineAndVersion_MultiUser_SingleLookup(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	countingStore := &countingPipelineStore{PipelineStoreInterface: clientManager.PipelineStore()}
+	clientManager.SetPipelineStore(countingStore)
+	resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+	server := createPipelineServer(resourceManager, nil)
+
+	p, pv, err := resourceManager.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{
+			Name:        "single-lookup-pipeline",
+			DisplayName: "single-lookup-pipeline",
+			Namespace:   "ns1",
+		},
+		&model.PipelineVersion{
+			Name:         "v1",
+			DisplayName:  "v1",
+			PipelineSpec: model.LargeText(testIRPipeline),
+			Status:       model.PipelineVersionReady,
+		},
+	)
+	require.NoError(t, err)
+
+	countingStore.getPipelineCalls = 0
+	countingStore.getPipelineVersionCalls = 0
+	gotPipeline, err := server.GetPipeline(ctx, &apiv2.GetPipelineRequest{PipelineId: p.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, p.UUID, gotPipeline.GetPipelineId())
+	assert.Equal(t, 1, countingStore.getPipelineCalls, "expected exactly 1 pipeline DB lookup on authorized GetPipeline")
+
+	countingStore.getPipelineCalls = 0
+	countingStore.getPipelineVersionCalls = 0
+	gotVersion, err := server.GetPipelineVersion(ctx, &apiv2.GetPipelineVersionRequest{
+		PipelineId:        p.UUID,
+		PipelineVersionId: pv.UUID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, pv.UUID, gotVersion.GetPipelineVersionId())
+	assert.Equal(t, 1, countingStore.getPipelineVersionCalls, "expected exactly 1 pipeline version DB lookup on authorized GetPipelineVersion")
+	assert.Equal(t, 1, countingStore.getPipelineCalls, "expected exactly 1 parent pipeline DB lookup on authorized GetPipelineVersion")
 }

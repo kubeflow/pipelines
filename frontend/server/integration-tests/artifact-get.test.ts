@@ -111,7 +111,7 @@ describe('/artifacts', () => {
           anonymous,
         });
 
-        await requests(app.app)
+        const response = await requests(app.app)
           .get('/artifacts/get')
           .query({
             source: 's3',
@@ -119,7 +119,12 @@ describe('/artifacts', () => {
             key: 'hello/world.txt',
             artifactUriQuery: query.toString(),
           })
-          .expect(400, /Artifact store endpoint is not allowed/);
+          .expect(400);
+
+        expect(response.text).toContain(
+          'Artifact store endpoint is not allowed: "https://untrusted.example". ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+        );
+        expect(response.text).not.toContain('untrusted.example/base');
 
         expect(getK8sSecret).not.toHaveBeenCalled();
         expect(fromNodeProviderChain).not.toHaveBeenCalled();
@@ -1358,16 +1363,16 @@ s3:
         Provider: 's3',
       };
 
-      await requests(app.app)
+      const response = await requests(app.app)
         .get(
           `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
             providerInfo,
           )}`,
         )
-        .expect(
-          400,
-          /Artifact store endpoint is not allowed; add its exact origin to ALLOWED_ARTIFACT_ENDPOINTS/,
-        );
+        .expect(400);
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://s3.us-east-2.amazonaws.com". ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+      );
       expect(mockedS3Client).not.toBeCalled();
     });
 
@@ -1421,16 +1426,16 @@ s3:
         Provider: 's3',
       };
 
-      await requests(app.app)
+      const response = await requests(app.app)
         .get(
           `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
             providerInfo,
           )}`,
         )
-        .expect(
-          400,
-          /Artifact store endpoint is not allowed; add its exact origin to ALLOWED_ARTIFACT_ENDPOINTS/,
-        );
+        .expect(400);
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://s3-attacker-123.us-east-1.elb.amazonaws.com". ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+      );
       expect(mockedS3Client).not.toBeCalled();
     });
 
@@ -1450,16 +1455,16 @@ s3:
         Provider: 's3',
       };
 
-      await requests(app.app)
+      const response = await requests(app.app)
         .get(
           `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
             providerInfo,
           )}`,
         )
-        .expect(
-          400,
-          /Artifact store endpoint is not allowed; add its exact origin to ALLOWED_ARTIFACT_ENDPOINTS/,
-        );
+        .expect(400);
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://tenant-bucket.s3.us-east-1.amazonaws.com". ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+      );
       expect(mockedS3Client).not.toBeCalled();
     });
 
@@ -1546,17 +1551,95 @@ s3:
         Provider: 's3',
       };
 
-      await requests(app.app)
+      const response = await requests(app.app)
         .get(
           `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
             providerInfo,
           )}`,
         )
-        .expect(
-          400,
-          /Artifact store endpoint is not allowed; add its exact origin to ALLOWED_ARTIFACT_ENDPOINTS/,
-        );
+        .expect(400);
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://objects.example.com:9000". ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+      );
       expect(mockedS3Client).not.toBeCalled();
+    });
+
+    it('names only the origin of a rejected endpoint and directs the reader to their cluster operator', async () => {
+      const mockedS3Client: Mock = MockS3Client as any;
+      const configs = loadConfigs(argv, {
+        AWS_ACCESS_KEY_ID: 'server-key',
+        AWS_SECRET_ACCESS_KEY: 'server-secret',
+      });
+      app = new UIServer(configs);
+      const providerInfo = {
+        Params: {
+          disableSSL: 'false',
+          endpoint: 'https://objects.example.com:9443/tenant-a/private-prefix',
+          fromEnv: 'true',
+        },
+        Provider: 's3',
+      };
+
+      const response = await requests(app.app)
+        .get(
+          `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
+            providerInfo,
+          )}`,
+        )
+        .expect(400);
+
+      expect(response.text).toContain(
+        'Artifact store endpoint is not allowed: "https://objects.example.com:9443". ' +
+          'ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+      );
+      expect(response.text).toContain('ask your cluster operator to allow it');
+      for (const pathSegment of ['tenant-a', 'private-prefix']) {
+        expect(response.text).not.toContain(pathSegment);
+      }
+      expect(mockedS3Client).not.toHaveBeenCalled();
+      expect(fromNodeProviderChain).not.toHaveBeenCalled();
+      expect(getK8sSecret).not.toHaveBeenCalled();
+    });
+
+    it('names the requested origin, not the target of an operator endpoint rewrite', async () => {
+      vi.stubEnv(
+        'MINIO_ENDPOINT_REWRITE',
+        'objects.example.com:9443=http://store-internal.corp:8333',
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        app = new UIServer(loadConfigs(argv, {}));
+        const providerInfo = {
+          Params: {
+            disableSSL: 'false',
+            endpoint: 'https://objects.example.com:9443',
+            fromEnv: 'true',
+          },
+          Provider: 's3',
+        };
+
+        const response = await requests(app.app)
+          .get(
+            `/artifacts/get?source=s3&bucket=ml-pipeline&key=hello%2Fworld.txt&namespace=kubeflow&providerInfo=${JSON.stringify(
+              providerInfo,
+            )}`,
+          )
+          .expect(400);
+
+        expect(response.text).toContain(
+          'Artifact store endpoint is not allowed: "https://objects.example.com:9443". ' +
+            'ALLOWED_ARTIFACT_ENDPOINTS is an operator-managed cluster setting.',
+        );
+        expect(response.text).not.toContain('store-internal');
+        expect(warn).toHaveBeenCalledWith(
+          '[artifacts] rejected artifact store origin http://store-internal.corp:8333, rewritten from https://objects.example.com:9443',
+        );
+        expect(MockS3Client).not.toHaveBeenCalled();
+        expect(getK8sSecret).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        vi.unstubAllEnvs();
+      }
     });
 
     it('validates request TLS fields even when provider credentials come from env', async () => {
@@ -2438,6 +2521,157 @@ s3:
     });
 
     it.each([
+      'https://other.example/reports/file',
+      'https://files.example/private/file',
+      'https://files.example/reports/%2e%2e%2fprivate/file',
+    ])('rejects scheme-less gateway redirects outside the base: %s', async (destination) => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', destination]]),
+        body: toWebStream(''),
+      });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'https', bucket: 'dataset', key: 'report.txt' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['http', 'https://files.example/private/file'],
+      ['https', 'https://files.example/private/file'],
+      ['https', 'http://files.example/reports/file'],
+      ['http', 'https://files.example:8443/reports/file'],
+      ['http', 'https://files.example./private/file'],
+    ])('keeps the gateway boundary for source=%s and redirect=%s', async (source, destination) => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', destination]]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(
+        loadConfigs(argv, {
+          HTTP_BASE_URL: 'files.example/reports/',
+          ALLOWED_ARTIFACT_REDIRECT_ORIGINS: new URL(destination).origin,
+        }),
+      );
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source, bucket: 'dataset', key: 'file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows an in-base TLS upgrade and strips origin-bound headers', async () => {
+      const destination = 'https://files.example/reports/signed/file';
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', destination]]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('signed artifact') });
+      app = new UIServer(
+        loadConfigs(argv, {
+          HTTP_BASE_URL: 'files.example/reports/',
+          HTTP_AUTHORIZATION_KEY: 'Authorization',
+          HTTP_AUTHORIZATION_DEFAULT_VALUE: 'gateway-token',
+        }),
+      );
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'dataset', key: 'file' })
+        .expect(200, 'signed artifact');
+      expect(mockedFetch).toHaveBeenLastCalledWith(destination, {
+        headers: {},
+        redirect: 'manual',
+      });
+    });
+
+    it('preserves the exact origin of an absolute HTTP base on redirects', async () => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', 'https://files.example/reports/file']]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'http://files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'files.example', key: 'reports/file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a downgrade after the gateway upgrades to HTTPS', async () => {
+      for (const scheme of ['https', 'http']) {
+        mockedFetch.mockResolvedValueOnce({
+          status: 302,
+          headers: new Map([['location', `${scheme}://files.example/reports/file`]]),
+          body: toWebStream(''),
+        });
+      }
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'dataset', key: 'file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not treat a domain regex as permission for cross-origin redirects', async () => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', 'https://cdn.host/signed/file']]),
+        body: toWebStream(''),
+      });
+      app = new UIServer(
+        loadConfigs(argv, {
+          HTTP_BASE_URL: 'allowed.host/',
+          ALLOWED_ARTIFACT_DOMAIN_REGEX: '^(allowed|cdn)\\.host$',
+        }),
+      );
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'https', bucket: 'dataset', key: 'file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows a redirect inside a scheme-less gateway base path', async () => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', '/reports/signed/file']]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('signed artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'https', bucket: 'dataset', key: 'file' })
+        .expect(200, 'signed artifact');
+      expect(mockedFetch).toHaveBeenLastCalledWith('https://files.example/reports/signed/file', {
+        headers: {},
+        redirect: 'manual',
+      });
+    });
+
+    it.each([
+      ['files.example/reports//', 'https://files.example/reports//dataset/file'],
+      ['files.example//', 'https://files.example//dataset/file'],
+    ])('preserves a scheme-less base with repeated trailing slashes: %s', async (base, uri) => {
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('gateway artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: base }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'https', bucket: 'dataset', key: 'file' })
+        .expect(200, 'gateway artifact');
+      expect(mockedFetch).toHaveBeenCalledWith(uri, { headers: {}, redirect: 'manual' });
+    });
+
+    it.each([
       ['https://files.example/reports//', 'reports//report.txt', '/reports/redirected.txt'],
       ['https://files.example/reports///', 'reports///report.txt', '/reports//redirected.txt'],
       ['https://files.example//', '/report.txt', '/redirected.txt'],
@@ -2839,6 +3073,7 @@ s3:
       });
       const configs = loadConfigs(argv, {
         ALLOWED_ARTIFACT_DOMAIN_REGEX: '^(allowed|cdn)\\.host$',
+        ALLOWED_ARTIFACT_REDIRECT_ORIGINS: 'https://cdn.host',
         HTTP_AUTHORIZATION_DEFAULT_VALUE: 'cross-origin-secret',
         HTTP_AUTHORIZATION_KEY: 'Authorization',
         HTTP_BASE_URL: 'allowed.host/',

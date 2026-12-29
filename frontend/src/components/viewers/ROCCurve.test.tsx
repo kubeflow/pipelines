@@ -129,17 +129,25 @@ describe('ROCCurve', () => {
   });
 
   it('fits a narrow container and preserves zoom when resized', () => {
-    let notifyResize: (width: number) => void = () => {};
+    const resizeListeners = new WeakMap<Element, () => void>();
     class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        notifyResize = (width) =>
-          callback(
-            [{ contentRect: { width, height: width * 0.65 } } as ResizeObserverEntry],
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        resizeListeners.set(target, () =>
+          this.callback(
+            [
+              {
+                target,
+                contentRect: new DOMRectReadOnly(0, 0, target.clientWidth, target.clientHeight),
+              } as ResizeObserverEntry,
+            ],
             this as unknown as ResizeObserver,
-          );
+          ),
+        );
       }
-      observe() {}
-      unobserve() {}
+      unobserve(target: Element) {
+        resizeListeners.delete(target);
+      }
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
@@ -148,6 +156,17 @@ describe('ROCCurve', () => {
       const { container } = render(
         <ROCCurve ref={ref} configs={[{ data, type: PlotType.ROC }]} responsive disableAnimation />,
       );
+      const chartContainer = container.querySelector<HTMLElement>(
+        '.recharts-responsive-container',
+      )!;
+      // jsdom has no layout. Give the observed element the dimensions a browser would measure.
+      const notifyResize = (width: number) => {
+        Object.defineProperties(chartContainer, {
+          clientWidth: { configurable: true, value: width },
+          clientHeight: { configurable: true, value: width * 0.65 },
+        });
+        resizeListeners.get(chartContainer)!();
+      };
       act(() => notifyResize(420));
       expect(container.querySelector('.recharts-surface')).toHaveAttribute('width', '420');
       expect(

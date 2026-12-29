@@ -22,7 +22,6 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
-	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -58,13 +57,6 @@ type ArtifactTaskStoreInterface interface {
 	// It returns the current page of artifact-task rows, the total count across all pages,
 	// the next page token, and an error.
 	ListArtifactTasks(filterContexts []*model.FilterContext, ioType *model.IOType, opts *list.Options) ([]*model.ArtifactTask, int, string, error)
-
-	// DeleteOutputArtifactTasksByTaskIDs deletes attempt-local output links for the given tasks.
-	DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error
-
-	// DeleteInputArtifactTasksByTaskIDs deletes attempt-local input links for the given tasks.
-	// Required on retry so CreateArtifactTasks can recreate UniqueLink rows for the new attempt.
-	DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error
 }
 
 type ArtifactTaskStore struct {
@@ -87,57 +79,36 @@ func (s *ArtifactTaskStore) CreateArtifactTask(artifactTask *model.ArtifactTask)
 }
 
 func createArtifactTaskWithExecutor(exec func(string, ...any) (sql.Result, error), uuid util.UUIDGeneratorInterface, artifactTask *model.ArtifactTask, d dialect.DBDialect) (*model.ArtifactTask, error) {
-	q := d.QuoteIdentifier
-	qb := d.QueryBuilder()
-	// Set up UUID for artifact-task relationship.
-	newArtifactTask := *artifactTask
-	if err := newArtifactTask.SyncIterationFromProducer(); err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err.Error())
+	created, row, err := prepareArtifactTaskRow(uuid, *artifactTask)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertArtifactRows(exec, d, artifactTaskTableName, artifactTaskColumns, [][]any{row}); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// prepareArtifactTaskRow builds the returned copy and its values in artifactTaskColumns order.
+func prepareArtifactTaskRow(uuid util.UUIDGeneratorInterface, link model.ArtifactTask) (*model.ArtifactTask, []any, error) {
+	if err := link.SyncIterationFromProducer(); err != nil {
+		return nil, nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err)
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
+		return nil, nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
 	}
-	newArtifactTask.UUID = id.String()
-
-	// Serialize Producer to JSON if present
-	producerValue, err := newArtifactTask.Producer.Value()
+	link.UUID = id.String()
+	producer, err := link.Producer.Value()
 	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err.Error())
+		return nil, nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err)
 	}
-
-	sql, args, err := qb.
-		Insert(q(artifactTaskTableName)).
-		SetMap(
-			sq.Eq{
-				q("UUID"):        newArtifactTask.UUID,
-				q("ArtifactID"):  newArtifactTask.ArtifactID,
-				q("TaskID"):      newArtifactTask.TaskID,
-				q("Type"):        newArtifactTask.Type,
-				q("Iteration"):   newArtifactTask.Iteration,
-				q("RunUUID"):     newArtifactTask.RunUUID,
-				q("Producer"):    producerValue,
-				q("ArtifactKey"): newArtifactTask.ArtifactKey,
-			},
-		).
-		ToSql()
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create query to insert artifact-task to artifact_tasks table: %v",
-			err.Error())
-	}
-
-	_, err = exec(sql, args...)
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to add artifact-task to artifact_tasks table: %v",
-			err.Error())
-	}
-
-	return &newArtifactTask, nil
+	return &link, []any{
+		link.UUID, link.ArtifactID, link.TaskID, link.Type, link.Iteration, link.RunUUID, producer, link.ArtifactKey,
+	}, nil
 }
 
 func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactTask) ([]*model.ArtifactTask, error) {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
 	if len(artifactTasks) == 0 {
 		return []*model.ArtifactTask{}, nil
 	}
@@ -152,49 +123,32 @@ func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactT
 		}
 	}()
 
-	var newArtifactTasks []*model.ArtifactTask
+	// Lock the runs of a multi-run batch in the order artifact batches use,
+	// before the inserts take foreign-key locks in request order.
+	runUUIDs := map[string]struct{}{}
 	for _, artifactTask := range artifactTasks {
-		newArtifactTask := *artifactTask
-		if err := newArtifactTask.SyncIterationFromProducer(); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to derive artifact-task iteration: %v", err.Error())
+		runUUIDs[artifactTask.RunUUID] = struct{}{}
+	}
+	if len(runUUIDs) > 1 {
+		if err := lockRunsInSortedOrder(tx, s.dbDialect, runUUIDs); err != nil {
+			return nil, err
 		}
-		id, err := s.uuid.NewRandom()
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to create an artifact-task id")
-		}
-		newArtifactTask.UUID = id.String()
+	}
 
-		// Serialize Producer to JSON if present
-		producerValue, err := newArtifactTask.Producer.Value()
+	newArtifactTasks := make([]*model.ArtifactTask, 0, len(artifactTasks))
+	var pending artifactInsertBatch
+	for _, artifactTask := range artifactTasks {
+		link, row, err := prepareArtifactTaskRow(s.uuid, *artifactTask)
 		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to marshal producer JSON: %v", err.Error())
+			return nil, err
 		}
-
-		toSQL, args, err := qb.
-			Insert(q(artifactTaskTableName)).
-			SetMap(
-				sq.Eq{
-					q("UUID"):        newArtifactTask.UUID,
-					q("ArtifactID"):  newArtifactTask.ArtifactID,
-					q("TaskID"):      newArtifactTask.TaskID,
-					q("Type"):        newArtifactTask.Type,
-					q("Iteration"):   newArtifactTask.Iteration,
-					q("RunUUID"):     newArtifactTask.RunUUID,
-					q("Producer"):    producerValue,
-					q("ArtifactKey"): newArtifactTask.ArtifactKey,
-				},
-			).
-			ToSql()
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to create query to insert artifact-task: %v", err.Error())
+		if err := pending.add(tx, s.dbDialect, nil, row); err != nil {
+			return nil, err
 		}
-
-		_, err = tx.Exec(toSQL, args...)
-		if err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to add artifact-task: %v", err.Error())
-		}
-
-		newArtifactTasks = append(newArtifactTasks, &newArtifactTask)
+		newArtifactTasks = append(newArtifactTasks, link)
+	}
+	if err := pending.flush(tx, s.dbDialect); err != nil {
+		return nil, err
 	}
 
 	err = tx.Commit()
@@ -434,59 +388,4 @@ func (s *ArtifactTaskStore) GetArtifactTask(id string) (*model.ArtifactTask, err
 	}
 
 	return artifactTasks[0], nil
-}
-
-func (s *ArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	outputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_OUTPUT),
-		model.IOType(apiv2.IOType_ITERATOR_OUTPUT),
-		model.IOType(apiv2.IOType_ONE_OF_OUTPUT),
-		model.IOType(apiv2.IOType_TASK_FINAL_STATUS_OUTPUT),
-	}
-	sql, args, err := qb.
-		Delete(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): outputLinkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete output artifact-tasks: %v", err.Error())
-	}
-	if _, err := s.db.Exec(sql, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete output artifact-tasks: %v", err.Error())
-	}
-	return nil
-}
-
-func (s *ArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	inputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_COMPONENT_INPUT),
-		model.IOType(apiv2.IOType_COLLECTED_INPUTS),
-		model.IOType(apiv2.IOType_TASK_OUTPUT_INPUT),
-		model.IOType(apiv2.IOType_RUNTIME_VALUE_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT_RAW),
-		model.IOType(apiv2.IOType_COMPONENT_DEFAULT_INPUT),
-	}
-	sql, args, err := qb.
-		Delete(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): inputLinkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete input artifact-tasks: %v", err.Error())
-	}
-	if _, err := s.db.Exec(sql, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete input artifact-tasks: %v", err.Error())
-	}
-	return nil
 }

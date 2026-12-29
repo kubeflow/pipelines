@@ -81,6 +81,8 @@ class GoModuleDownloadRetryTest(unittest.TestCase):
                             print('github.com/kubeflow/pipelines/backend/example')
                             sys.exit(0)
                         if args[:3] == ['test', '-v', '-cover']:
+                            result = os.environ['FAKE_RETENTION_RESULT']
+                            print('--- ' + result + ': TestRetentionIndexesMySQLInterruptedBuild (0.01s)')
                             sys.exit(int(os.environ.get('FAKE_TEST_EXIT', '0')))
                     sys.exit('Unexpected Go command: ' + repr(args))
                 counter = Path(os.environ['FAKE_GO_COUNT'])
@@ -292,20 +294,29 @@ class GoModuleDownloadRetryTest(unittest.TestCase):
         test_step = next(
             step for step in steps if step.get('name') == 'Run Backend Tests'
         )
-        for tidy_status, test_status, expected in (
-            (0, 0, 0),
-            (23, 0, 23),
-            (0, 29, 29),
+        self.assertEqual(test_step['shell'], 'bash')
+        self.assertEqual(
+            test_step['env']['KFP_RETENTION_MYSQL_INTERRUPTION_TEST'], 'true'
+        )
+        for tidy_status, test_status, retention, expected in (
+            (0, 0, 'PASS', 0),
+            (23, 0, 'PASS', 23),
+            (0, 29, 'PASS', 29),
+            (0, 0, 'SKIP', 1),
         ):
-            with self.subTest(tidy=tidy_status, tests=test_status):
+            with self.subTest(
+                tidy=tidy_status, tests=test_status, retention=retention
+            ):
                 result = self.run_download(
                     environment={
                         'FAKE_BACKEND_MODE': '1',
                         'FAKE_GOPATH': str(self.directory),
                         'FAKE_TIDY_EXIT': str(tidy_status),
                         'FAKE_TEST_EXIT': str(test_status),
+                        'FAKE_RETENTION_RESULT': retention,
+                        'RUNNER_TEMP': str(self.directory),
                     },
-                    command=['bash', '-e', '-c', test_step['run']],
+                    command=['bash', '-eo', 'pipefail', '-c', test_step['run']],
                     cwd=ROOT,
                 )
 

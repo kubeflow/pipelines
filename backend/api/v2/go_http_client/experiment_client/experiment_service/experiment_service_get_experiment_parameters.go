@@ -130,7 +130,7 @@ func (o *ExperimentServiceGetExperimentParams) WithExperimentID(experimentID str
 	return o
 }
 
-// SetExperimentID adds the experimentId to the experiment service get experiment params.
+// SetExperimentID adds the experimentID to the experiment service get experiment params.
 func (o *ExperimentServiceGetExperimentParams) SetExperimentID(experimentID string) {
 	o.ExperimentID = experimentID
 }

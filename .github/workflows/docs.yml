@@ -71,7 +71,7 @@ jobs:
 
       - uses: ./.github/actions/setup-python
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install protobuf dependencies & kfp-pipeline-spec
         id: install-protobuf-deps
@@ -98,7 +98,7 @@ jobs:
 
       - uses: ./.github/actions/setup-python
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install protobuf dependencies & kfp-pipeline-spec
         id: install-protobuf-deps

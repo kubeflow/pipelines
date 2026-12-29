@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/json"
 )
 
@@ -600,6 +601,55 @@ func TestGetRun(t *testing.T) {
 	runDetail, err := runStore.GetRun("1", false)
 	assert.Nil(t, err)
 	assert.Equal(t, expectedRun.ToV2(), runDetail.ToV2())
+}
+
+func TestFullRunReadsWithoutCacheProvenance(t *testing.T) {
+	db, testDialect, _ := initializeRunStore()
+	defer db.Close()
+	_, err := db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID")
+	require.NoError(t, err)
+	store := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+
+	producer := "cached-producer"
+	cached, err := store.taskStore.CreateTask(&model.Task{
+		RunUUID: "3", Namespace: "n3", Name: "cache-hit",
+		State: model.TaskStatus(api.PipelineTask_CACHED), CachedTaskUUID: &producer,
+	})
+	require.NoError(t, err)
+
+	run, err := store.GetRun("3", true)
+	require.NoError(t, err)
+	require.Len(t, run.Tasks, 1)
+	require.Equal(t, cached.UUID, run.Tasks[0].UUID)
+	require.Equal(t, model.TaskStatus(api.PipelineTask_CACHED), run.Tasks[0].State)
+	require.Nil(t, run.Tasks[0].CachedTaskUUID)
+
+	opts, err := list.NewOptions(&model.Run{}, 4, "", nil)
+	require.NoError(t, err)
+	filter := &model.FilterContext{ReferenceKey: &model.ReferenceKey{
+		Type: model.ExperimentResourceType, ID: defaultFakeExpIdTwo,
+	}}
+	runs, _, _, err := store.ListRuns(filter, opts, true)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, run.Tasks, runs[0].Tasks)
+
+	_, err = db.Exec("ALTER TABLE tasks ADD COLUMN CachedTaskUUID varchar(191)")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE tasks SET CachedTaskUUID = ? WHERE UUID = ?", producer, cached.UUID)
+	require.NoError(t, err)
+	store = NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	task, err := store.taskStore.GetTask(cached.UUID)
+	require.NoError(t, err)
+	require.Equal(t, &producer, task.CachedTaskUUID)
+
+	upgradedRun, err := store.GetRun("3", true)
+	require.NoError(t, err)
+	require.Equal(t, run.Tasks, upgradedRun.Tasks)
+	upgradedRuns, _, _, err := store.ListRuns(filter, opts, true)
+	require.NoError(t, err)
+	require.Len(t, upgradedRuns, 1)
+	require.Equal(t, run.Tasks, upgradedRuns[0].Tasks)
 }
 
 func TestGetRun_NotFoundError(t *testing.T) {
@@ -1204,6 +1254,67 @@ func TestTerminateRun_EmptyStateHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, run.StateHistory, 1)
 	assert.Equal(t, model.RuntimeStateCancelling, run.StateHistory[0].State)
+}
+
+func TestRunStateHistory_StoredErrorIsReadable(t *testing.T) {
+	db, _, runStore := initializeRunStore()
+	defer db.Close()
+	// Written by earlier versions for a state history entry carrying an error.
+	_, err := db.Exec(
+		"UPDATE run_details SET StateHistory = ? WHERE UUID = ?",
+		`[{"State":"FAILED","Error":{}},{"UpdateTimeInSec":1,"State":"RUNNING"}]`, "1")
+	require.NoError(t, err)
+	expectedStateHistory := []*model.RuntimeStatus{
+		{State: model.RuntimeStateFailed},
+		{UpdateTimeInSec: 1, State: model.RuntimeStateRunning},
+	}
+
+	run, err := runStore.GetRun("1", false)
+	require.NoError(t, err)
+	assert.Equal(t, expectedStateHistory, run.StateHistory)
+
+	opts, err := list.NewOptions(&model.Run{}, 10, "", nil)
+	require.NoError(t, err)
+	runs, _, _, err := runStore.ListRuns(&model.FilterContext{}, opts, false)
+	require.NoError(t, err)
+	assert.Len(t, runs, 3)
+
+	require.NoError(t, runStore.TerminateRun("1"))
+	run, err = runStore.GetRun("1", false)
+	require.NoError(t, err)
+	require.Len(t, run.StateHistory, 3)
+	assert.Equal(t, model.RuntimeStateCancelling, run.StateHistory[2].State)
+}
+
+func TestCreateRun_StoredStateHistoryErrorRoundTrips(t *testing.T) {
+	db, _, runStore := initializeRunStore()
+	defer db.Close()
+
+	_, err := runStore.CreateRun(&model.Run{
+		UUID:         "4",
+		ExperimentId: defaultFakeExpId,
+		K8SName:      "run4",
+		DisplayName:  "run4",
+		Namespace:    "n4",
+		StorageState: model.StorageStateAvailable,
+		RunDetails: model.RunDetails{
+			CreatedAtInSec: 4,
+			State:          model.RuntimeStateFailed,
+			StateHistory: []*model.RuntimeStatus{
+				{UpdateTimeInSec: 4, State: model.RuntimeStateFailed, Error: status.Error(codes.FailedPrecondition, "stored failure")},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	run, err := runStore.GetRun("4", false)
+	require.NoError(t, err)
+	require.Len(t, run.StateHistory, 1)
+	assert.Equal(t, model.RuntimeStateFailed, run.StateHistory[0].State)
+	saved := status.Convert(run.StateHistory[0].Error)
+	require.NotNil(t, saved)
+	assert.Equal(t, codes.FailedPrecondition, saved.Code())
+	assert.Equal(t, "stored failure", saved.Message())
 }
 
 func TestTerminateRun_FinishedRunKeepsStateHistory(t *testing.T) {
@@ -2981,4 +3092,56 @@ func TestScanRowsToRuns_IterationError(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, runs)
 	})
+}
+
+func TestGetRunLogScope(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		db, d := NewFakeDBOrFatal()
+		defer db.Close()
+		checkRunLogScope(t, db, d)
+	})
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			checkRunLogScope(t, dbs[0], d)
+		})
+	}
+}
+
+func checkRunLogScope(t *testing.T, db *sql.DB, d dialect.DBDialect) {
+	t.Helper()
+	clock := util.NewFakeTimeForEpoch()
+	experiments, err := NewExperimentStore(db, clock, util.NewUUIDGenerator(), d)
+	require.NoError(t, err)
+	exp, err := experiments.CreateExperiment(&model.Experiment{Name: "parent", Namespace: "experiment-ns"})
+	require.NoError(t, err)
+	store := NewRunStore(db, clock, d)
+	refs := NewResourceReferenceStore(db, nil, d)
+	for _, tc := range []struct {
+		id, namespace, expected string
+	}{
+		{"column", "run-ns", "run-ns"},
+		{"reference", "", "legacy-ns"},
+		{"experiment", model.NoNamespace, "experiment-ns"},
+	} {
+		_, err := store.CreateRun(&model.Run{UUID: tc.id, DisplayName: tc.id, K8SName: "workflow-" + tc.id, Namespace: tc.namespace})
+		require.NoError(t, err)
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		err = refs.CreateResourceReferences(tx, []*model.ResourceReference{
+			{ResourceUUID: tc.id, ResourceType: model.RunResourceType, ReferenceType: model.ExperimentResourceType, ReferenceUUID: exp.UUID, Relationship: model.OwnerRelationship},
+			{ResourceUUID: tc.id, ResourceType: model.RunResourceType, ReferenceType: model.NamespaceResourceType, ReferenceUUID: "legacy-ns", Relationship: model.OwnerRelationship},
+		})
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		require.NoError(t, tx.Commit())
+		namespace, workflow, err := store.GetRunLogScope(t.Context(), tc.id)
+		require.NoError(t, err)
+		require.Equal(t, tc.expected, namespace)
+		require.Equal(t, "workflow-"+tc.id, workflow)
+	}
+	_, _, err = store.GetRunLogScope(t.Context(), "missing")
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
 }

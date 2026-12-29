@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 
 	sq "github.com/Masterminds/squirrel"
@@ -33,6 +34,7 @@ type ResourceReferenceStoreInterface interface {
 	// Retrieve the resource reference for a given resource id, type and a reference type.
 	GetResourceReference(resourceId string, resourceType model.ResourceType,
 		referenceType model.ResourceType) (*model.ResourceReference, error)
+	GetResourceReferenceContext(ctx context.Context, resourceID string, resourceType model.ResourceType, referenceType model.ResourceType) (*model.ResourceReference, error)
 }
 
 type ResourceReferenceStore struct {
@@ -144,6 +146,10 @@ func (s *ResourceReferenceStore) DeleteResourceReferences(tx *sql.Tx, id string,
 func (s *ResourceReferenceStore) GetResourceReference(resourceId string, resourceType model.ResourceType,
 	referenceType model.ResourceType,
 ) (*model.ResourceReference, error) {
+	return s.GetResourceReferenceContext(context.Background(), resourceId, resourceType, referenceType)
+}
+
+func (s *ResourceReferenceStore) GetResourceReferenceContext(ctx context.Context, resourceID string, resourceType model.ResourceType, referenceType model.ResourceType) (*model.ResourceReference, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	quotedCols := make([]string, len(resourceReferenceColumns))
@@ -153,7 +159,7 @@ func (s *ResourceReferenceStore) GetResourceReference(resourceId string, resourc
 	sql, args, err := qb.Select(quotedCols...).
 		From(q("resource_references")).
 		Where(sq.Eq{
-			q("ResourceUUID"):  resourceId,
+			q("ResourceUUID"):  resourceID,
 			q("ResourceType"):  resourceType,
 			q("ReferenceType"): referenceType,
 		}).
@@ -161,13 +167,13 @@ func (s *ResourceReferenceStore) GetResourceReference(resourceId string, resourc
 	if err != nil {
 		return nil, util.NewInternalServerError(err,
 			"Failed to create query to get resource reference. "+
-				"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceId, resourceType, referenceType)
+				"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceID, resourceType, referenceType)
 	}
-	row, err := s.db.Query(sql, args...)
+	row, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err,
 			"Failed to get resource reference. "+
-				"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceId, resourceType, referenceType)
+				"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceID, resourceType, referenceType)
 	}
 	defer row.Close()
 	reference, err := s.scanRows(row)
@@ -176,7 +182,7 @@ func (s *ResourceReferenceStore) GetResourceReference(resourceId string, resourc
 	}
 	if len(reference) == 0 {
 		return nil, util.NewResourcesNotFoundError(
-			"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceId, resourceType, referenceType)
+			"Resource ID: %s. Resource Type: %s. Reference Type: %s", resourceID, resourceType, referenceType)
 	}
 	return &reference[0], nil
 }

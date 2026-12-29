@@ -427,6 +427,23 @@ func TaskAttemptNodes(workflow *v1alpha1.Workflow, taskName string) []v1alpha1.N
 	return attempts
 }
 
+// ExpectTaskExecutedOnce asserts that the executor of taskName ran exactly one
+// pod and that the pod succeeded. It counts Argo pods rather than KFP task
+// records because the task store resolves repeated executions of one logical
+// task to a single record, so only the pods show a duplicate execution.
+func ExpectTaskExecutedOnce(workflow *v1alpha1.Workflow, taskName string) {
+	executions := TaskAttemptNodes(workflow, taskName)
+	names := make([]string, 0, len(executions))
+	for _, execution := range executions {
+		names = append(names, fmt.Sprintf("%s (%s)", execution.Name, execution.Phase))
+	}
+	gomega.Expect(executions).To(gomega.HaveLen(1),
+		"Task %s in workflow %s must execute exactly once, but ran %d pod(s): %v", taskName, workflow.Name, len(executions), names)
+	gomega.Expect(executions[0].Phase).To(gomega.Equal(v1alpha1.NodeSucceeded),
+		"Task %s in workflow %s ran but did not succeed: %s", taskName, workflow.Name, executions[0].Message)
+	logger.Log("Task %s executed once in workflow %s: %v", taskName, workflow.Name, names)
+}
+
 // ValidateTaskRetried asserts a task's executor ran at least minAttempts
 // times, failed before its final attempt and succeeded on the last one, while
 // its driver ran exactly once through the plugin.

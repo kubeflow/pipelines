@@ -16,7 +16,7 @@ spec:
     spec:
       serviceAccountName: kubeflow-pipelines-cloudsql-proxy
       containers:
-        - image: gcr.io/cloudsql-docker/gce-proxy:1.38.6@sha256:c1aa645bfae30ec8be01cebf264f1e20206fbbb598b91779ce796324f41784d7
+        - image: gcr.io/cloudsql-docker/gce-proxy:1.38.9@sha256:d677e7392a8e1ee633ad3fc26d8ce85df943e27b08f92a59fe415abdd2f9d22c
           name: cloudsqlproxy
           env:
             - name: GCP_CLOUDSQL_INSTANCE_NAME

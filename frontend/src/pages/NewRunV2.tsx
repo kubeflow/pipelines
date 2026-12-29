@@ -825,21 +825,23 @@ function PipelineSelector(props: PipelineSelectorProps) {
         label='Pipeline'
         disabled={true}
         variant='outlined'
-        InputProps={{
-          classes: { disabled: css.nonEditableInput },
-          endAdornment: (
-            <InputAdornment position='end'>
-              <Button
-                color='secondary'
-                id='choosePipelineBtn'
-                onClick={() => setPipelineSelectorOpen(true)}
-                style={{ padding: '3px 5px', margin: 0 }}
-              >
-                Choose
-              </Button>
-            </InputAdornment>
-          ),
-          readOnly: true,
+        slotProps={{
+          input: {
+            classes: { disabled: css.nonEditableInput },
+            endAdornment: (
+              <InputAdornment position='end'>
+                <Button
+                  color='secondary'
+                  id='choosePipelineBtn'
+                  onClick={() => setPipelineSelectorOpen(true)}
+                  style={{ padding: '3px 5px', margin: 0 }}
+                >
+                  Choose
+                </Button>
+              </InputAdornment>
+            ),
+            readOnly: true,
+          },
         }}
       />
 
@@ -884,23 +886,25 @@ function PipelineVersionSelector(props: PipelineVersionSelectorProps) {
         label={'Pipeline Version'}
         disabled={true}
         variant='outlined'
-        InputProps={{
-          classes: { disabled: css.nonEditableInput },
-          inputProps: { 'data-testid': 'pipeline-version-input-field' },
-          endAdornment: (
-            <InputAdornment position='end'>
-              <Button
-                color='secondary'
-                id='choosePipelineVersionBtn'
-                onClick={() => setPipelineVersionSelectorOpen(true)}
-                style={{ padding: '3px 5px', margin: 0 }}
-                disabled={!props.pipeline || props.useLatestVersion}
-              >
-                Choose
-              </Button>
-            </InputAdornment>
-          ),
-          readOnly: true,
+        slotProps={{
+          input: {
+            classes: { disabled: css.nonEditableInput },
+            inputProps: { 'data-testid': 'pipeline-version-input-field' },
+            endAdornment: (
+              <InputAdornment position='end'>
+                <Button
+                  color='secondary'
+                  id='choosePipelineVersionBtn'
+                  onClick={() => setPipelineVersionSelectorOpen(true)}
+                  style={{ padding: '3px 5px', margin: 0 }}
+                  disabled={!props.pipeline || props.useLatestVersion}
+                >
+                  Choose
+                </Button>
+              </InputAdornment>
+            ),
+            readOnly: true,
+          },
         }}
       />
       {/* Pipeline version selector dialog */}
@@ -908,7 +912,7 @@ function PipelineVersionSelector(props: PipelineVersionSelectorProps) {
         open={pipelineVersionSelectorOpen}
         classes={{ paper: css.selectorDialog }}
         onClose={() => setPipelineVersionSelectorOpen(false)}
-        PaperProps={{ id: 'pipelineVersionSelectorDialog' }}
+        slotProps={{ paper: { id: 'pipelineVersionSelectorDialog' } }}
       >
         <DialogContent>
           <ResourceSelector
@@ -937,11 +941,13 @@ function PipelineVersionSelector(props: PipelineVersionSelectorProps) {
             columns={PIPELINE_VERSION_SELECTOR_COLUMNS}
             emptyMessage='No pipeline versions found. Select or upload a pipeline then try again.'
             initialSortColumn={PipelineVersionSortKeys.CREATED_AT}
-            selectionChanged={async (selectedVersionId: string) => {
+            selectionCleared={() => setPendingPipelineVersion(undefined)}
+            selectionChanged={async (selectedVersionId: string, isCurrent?: () => boolean) => {
               const selectedPipelineVersion = await Apis.pipelineServiceApiV2.getPipelineVersion(
                 props.pipeline?.pipeline_id!,
                 selectedVersionId,
               );
+              if (isCurrent?.() === false) return;
               setPendingPipelineVersion(selectedPipelineVersion);
             }}
             // TODO(jlyaoyuli): enable pipeline upload function in the selector dialog
@@ -996,21 +1002,23 @@ function ExperimentSelector(props: ExperimentSelectorProps) {
         label='Experiment'
         disabled={true}
         variant='outlined'
-        InputProps={{
-          classes: { disabled: css.nonEditableInput },
-          endAdornment: (
-            <InputAdornment position='end'>
-              <Button
-                color='secondary'
-                id='chooseExperimentBtn'
-                onClick={() => setExperimentSelectorOpen(true)}
-                style={{ padding: '3px 5px', margin: 0 }}
-              >
-                Choose
-              </Button>
-            </InputAdornment>
-          ),
-          readOnly: true,
+        slotProps={{
+          input: {
+            classes: { disabled: css.nonEditableInput },
+            endAdornment: (
+              <InputAdornment position='end'>
+                <Button
+                  color='secondary'
+                  id='chooseExperimentBtn'
+                  onClick={() => setExperimentSelectorOpen(true)}
+                  style={{ padding: '3px 5px', margin: 0 }}
+                >
+                  Choose
+                </Button>
+              </InputAdornment>
+            ),
+            readOnly: true,
+          },
         }}
       />
 
@@ -1019,7 +1027,7 @@ function ExperimentSelector(props: ExperimentSelectorProps) {
         open={experimentSelectorOpen}
         classes={{ paper: css.selectorDialog }}
         onClose={() => setExperimentSelectorOpen(false)}
-        PaperProps={{ id: 'experimentSelectorDialog' }}
+        slotProps={{ paper: { id: 'experimentSelectorDialog' } }}
       >
         {props.isOpenNewExperiment ? (
           <NewExperimentFC onCancel={props.onCancelNewExperiment} {...props} />
@@ -1066,9 +1074,14 @@ function ExperimentSelector(props: ExperimentSelectorProps) {
                 columns={EXPERIMENT_SELECTOR_COLUMNS}
                 emptyMessage='No experiments found. Create an experiment and then try again.'
                 initialSortColumn={ExperimentSortKeys.CREATED_AT}
-                selectionChanged={async (selectedExperimentId: string) => {
+                selectionCleared={() => setPendingExperiment(undefined)}
+                selectionChanged={async (
+                  selectedExperimentId: string,
+                  isCurrent?: () => boolean,
+                ) => {
                   const selectedExperiment =
                     await Apis.experimentServiceApiV2.getExperiment(selectedExperimentId);
+                  if (isCurrent?.() === false) return;
                   setPendingExperiment(selectedExperiment);
                 }}
               />

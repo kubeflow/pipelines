@@ -12,6 +12,18 @@ import { chromium } from 'playwright';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const python = process.env.KFP_PYTHON || path.join(repo, '.venv/bin/python');
 
+test('the bundled compiler runtime carries its license notice', async () => {
+  const licenses = await readFile(
+    path.join(repo, 'sdk/python/kfp/cli/viewer_assets/LICENSES.txt'),
+    'utf8',
+  );
+  const compiler = licenses
+    .split(/^## /m)
+    .find((section) => section.startsWith('react-compiler-runtime - '));
+  assert.match(compiler, /Copyright \(c\) Meta Platforms, Inc\. and affiliates\./);
+  assert.match(compiler, /Permission is hereby granted/);
+});
+
 async function until(predicate, message) {
   for (let attempt = 0; attempt < 150; attempt++) {
     if (await predicate()) return;
@@ -106,6 +118,15 @@ def pipeline():
       await offline.goto(pathToFileURL(html).href);
       await offline.locator('.react-flow__node').first().waitFor();
       await offline.locator('.react-flow__minimap-node').first().waitFor();
+      const edge = offline.locator('.react-flow__edge-path').first();
+      await edge.waitFor({ state: 'attached' });
+      for (const colorScheme of ['dark', 'light']) {
+        await offline.emulateMedia({ colorScheme });
+        assert.equal(
+          await edge.evaluate((path) => getComputedStyle(path).stroke),
+          'rgb(177, 177, 183)',
+        );
+      }
       assert.equal(await offline.locator('.react-flow__node-EXECUTION').count(), 4);
       assert.equal(await offline.locator('.react-flow__node-ARTIFACT').count(), 1);
       assert.equal(await offline.locator('.react-flow__node-subDagGroup').count(), 1);

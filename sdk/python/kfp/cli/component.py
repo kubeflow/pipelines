@@ -92,6 +92,8 @@ def _registered_modules():
     component_factory.REGISTERED_MODULES = registered_modules
     try:
         yield registered_modules
+    except component_factory.InvalidTrustedHostError as error:
+        raise click.ClickException(str(error)) from error
     finally:
         component_factory.REGISTERED_MODULES = None
 
@@ -273,16 +275,24 @@ class ComponentBuilder:
             raise sys.exit(1)
         logging.info(f'Using target image: {self._target_image}')
 
-        pip_index_urls = []
-        pip_trusted_hosts = []
-        for comp in self._components:
-            if comp.pip_index_urls is not None:
-                pip_index_urls.extend(comp.pip_index_urls)
-            if comp.pip_trusted_hosts is not None:
-                pip_trusted_hosts.extend(comp.pip_trusted_hosts)
+        pip_index_urls = [
+            url
+            for comp in self._components
+            for url in comp.pip_index_urls or []
+        ]
         if pip_index_urls:
             self._pip_index_urls = list(dict.fromkeys(pip_index_urls))
-        if pip_trusted_hosts:
+            pip_trusted_hosts = []
+            for comp in self._components:
+                try:
+                    component_factory.validate_pip_trusted_hosts(
+                        comp.pip_trusted_hosts
+                    )
+                except component_factory.InvalidTrustedHostError as error:
+                    raise click.ClickException(
+                        f'{comp.function_name}: {error}'
+                    ) from error
+                pip_trusted_hosts.extend(comp.pip_trusted_hosts or [])
             self._pip_trusted_hosts = list(dict.fromkeys(pip_trusted_hosts))
 
     def _maybe_write_file(
