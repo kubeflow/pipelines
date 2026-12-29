@@ -149,24 +149,20 @@ func (p *ParameterFormatter) createSubstitutes(match string) string {
 		match = strings.Replace(match, suffix, "", 1)
 		return time.Unix(p.nowEpoch, 0).UTC().Format(match)
 	} else if p.scheduledEpoch != disabledField && strings.HasPrefix(match, scheduledTimePrefix2) {
-		format := strings.Replace(match, scheduledTimePrefix2, "", 1)
-		format = strings.Replace(format, suffix2, "", 1)
-		formatter, err := strftime.New(format, strftime.WithUnixSeconds('s'))
-		if err != nil {
-			glog.Errorf("Could not create the strftime formatter from '%v'. Error: %v", format, err)
-			return match
-		}
-		return formatter.FormatString(time.Unix(p.scheduledEpoch, 0).UTC())
+		return formatTimeParameter(match, scheduledTimePrefix2, p.scheduledEpoch)
 	} else if p.nowEpoch != disabledField && strings.HasPrefix(match, currentTimePrefix2) {
-		format := strings.Replace(match, currentTimePrefix2, "", 1)
-		format = strings.Replace(format, suffix2, "", 1)
-		formatter, err := strftime.New(format, strftime.WithUnixSeconds('s'))
-		if err != nil {
-			glog.Errorf("Could not create the strftime formatter from '%v'. Error: %v", format, err)
-			return match
-		}
-		return formatter.FormatString(time.Unix(p.nowEpoch, 0).UTC())
-	} else {
+		return formatTimeParameter(match, currentTimePrefix2, p.nowEpoch)
+	}
+	return match
+}
+
+func formatTimeParameter(match, prefix string, epoch int64) string {
+	layout := strings.TrimSuffix(strings.TrimPrefix(match, prefix), suffix2)
+	// Each layout is used once. Format directly to avoid building a reusable formatter.
+	value, err := strftime.Format(layout, time.Unix(epoch, 0).UTC(), strftime.WithUnixSeconds('s'))
+	if err != nil {
+		glog.Errorf("Could not format time parameter: %v", err)
 		return match
 	}
+	return value
 }

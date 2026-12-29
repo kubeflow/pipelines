@@ -15,9 +15,12 @@
 package util
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lestrrat-go/strftime"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -200,4 +203,61 @@ func TestParameterFormatter_Format_LargeValue(t *testing.T) {
 	assert.Equal(t,
 		strings.Repeat("[[26", repeats),
 		formatter.Format(strings.Repeat("[[{{$.currentTime.strftime('%S')}}", repeats)))
+}
+
+func TestParameterFormatter_StrftimeCompatibility(t *testing.T) {
+	formatter := NewSWFParameterFormatter("run", 946684800, 1735787045, 0)
+	for _, tc := range []struct {
+		layout, scheduled, current string
+	}{
+		{"%Y-%m-%dT%H:%M:%S%z", "2000-01-01T00:00:00+0000", "2025-01-02T03:04:05+0000"},
+		{"%s %% %Z", "946684800 % UTC", "1735787045 % UTC"},
+		{"", "", ""},
+		{"report/年度", "report/年度", "report/年度"},
+	} {
+		input := "from={{$.scheduledTime.strftime('" + tc.layout + "')}} to={{$.currentTime.strftime('" + tc.layout + "')}}"
+		assert.Equal(t, "from="+tc.scheduled+" to="+tc.current, formatter.Format(input))
+	}
+	for _, input := range []string{"{{$.scheduledTime.strftime('%Q')}}", "{{$.currentTime.strftime('bad%')}}"} {
+		assert.Equal(t, input+" run", formatter.Format(input+" [[RunUUID]]"))
+	}
+}
+
+func timeParameterLayout(size int) string {
+	return strings.Repeat("metrics-%%/", size) + "%Y-%m-%d/%H-%M-%S"
+}
+
+func TestParameterFormatter_StrftimeAllocations(t *testing.T) {
+	formatter := NewSWFParameterFormatter("run", 946684800, 1735787045, 0)
+	layout := timeParameterLayout(16)
+	for field, epoch := range map[string]int64{"scheduledTime": 946684800, "currentTime": 1735787045} {
+		t.Run(field, func(t *testing.T) {
+			input := "{{$." + field + ".strftime('" + layout + "')}}"
+			when := time.Unix(epoch, 0).UTC()
+			option := strftime.WithUnixSeconds('s')
+			want, err := strftime.Format(layout, when, option)
+			assert.NoError(t, err)
+			assert.Equal(t, want, formatter.Format(input))
+
+			// Compare with direct formatting so this check is independent of CPU speed.
+			direct := testing.AllocsPerRun(50, func() { _, _ = strftime.Format(layout, when, option) })
+			got := testing.AllocsPerRun(50, func() { formatter.Format(input) })
+			// Allow space for extracting the layout and building the parameter.
+			assert.LessOrEqual(t, got, direct+6)
+		})
+	}
+}
+
+func BenchmarkParameterFormatterStrftime(b *testing.B) {
+	formatter := NewRunParameterFormatter("run", 1735787045)
+	for _, size := range []int{1, 4, 16} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			input := "{{$.currentTime.strftime('" + timeParameterLayout(size) + "')}}"
+			b.SetBytes(int64(len(input)))
+			b.ReportAllocs()
+			for b.Loop() {
+				formatter.Format(input)
+			}
+		})
+	}
 }
