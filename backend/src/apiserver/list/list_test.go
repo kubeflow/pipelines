@@ -1375,9 +1375,14 @@ func TestRejectJSONSortBeforePagination(t *testing.T) {
 		{&model.Artifact{}, "metadata", "Metadata"},
 		{&model.ArtifactTask{}, "producer", "Producer"},
 		{&model.Task{}, "inputs", "InputParameters"},
+		{&model.Task{}, "outputs", "OutputParameters"},
 		{&model.Task{}, "pods", "pods"},
+		{&model.Task{}, "state_history", "StateHistory"},
+		{&model.Task{}, "status_metadata", "StatusMetadata"},
+		{&model.Task{}, "type_attributes", "TypeAttrs"},
 	} {
 		t.Run(tc.api, func(t *testing.T) {
+			require.NotNil(t, reflect.TypeOf(tc.row.GetFieldValue(tc.field)), "missing JSON field accessor")
 			_, err := NewOptions(tc.row, 1, tc.api+" desc", nil)
 			require.ErrorContains(t, err, "cannot sort by JSON")
 			// Older servers could issue a token even if the lookahead value was NULL.

@@ -348,12 +348,19 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['Logs', 'System Logs'])('clears retained %s on a forbidden refresh', async (tab) => {
+    const deniedRefreshes = [
+      ['Logs', 401],
+      ['Logs', 403],
+      ['System Logs', 401],
+      ['System Logs', 403],
+    ] as const;
+
+    it.each(deniedRefreshes)('clears retained %s on a %i refresh', async (tab, status) => {
       const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
       const view = renderTask(task);
       vi.spyOn(window, 'fetch')
         .mockResolvedValueOnce(new Response('live output'))
-        .mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+        .mockResolvedValueOnce(new Response('access denied', { status }));
       fireEvent.click(screen.getByText(tab));
       expect(await screen.findByText('live output')).toBeVisible();
       view.rerender(taskView({ ...task, state: PipelineTaskTaskState.SUCCEEDED }));
@@ -361,9 +368,9 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(screen.queryByText('live output')).toBeNull();
     });
 
-    it.each(['Logs', 'System Logs'])(
-      'clears retained %s when the deadline interrupts a 403 body',
-      async (tab) => {
+    it.each(deniedRefreshes)(
+      'clears retained %s when the deadline interrupts a %i body',
+      async (tab, status) => {
         vi.useFakeTimers();
         const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
         const view = renderTask(task);
@@ -377,7 +384,7 @@ describe('RuntimeNodeDetailsV2', () => {
                 );
               },
             });
-            return new Response(body, { status: 403 });
+            return new Response(body, { status });
           });
 
         fireEvent.click(screen.getByText(tab));
@@ -1044,7 +1051,8 @@ describe('RuntimeNodeDetailsV2', () => {
   }
 
   it.each([
-    ['denial', new Response('forbidden', { status: 403 })],
+    ['401', new Response('authentication required', { status: 401 })],
+    ['403', new Response('forbidden', { status: 403 })],
     ['unmarked 404', new Response('not found', { status: 404 })],
     ['provider error', new Response('unavailable', { status: 500 })],
     ['cancellation', new DOMException('cancelled', 'AbortError')],

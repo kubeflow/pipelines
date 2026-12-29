@@ -19,6 +19,7 @@ package filter
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -203,21 +204,29 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// ErrIntegerOutOfRange identifies integer filters that cannot be restored
+// exactly, including int64 limits rounded by older page token encoders.
+var ErrIntegerOutOfRange = errors.New("filter integer out of range")
+
 func restoreNumbers(values []any) error {
 	for i, v := range values {
 		n, ok := v.(json.Number)
 		if !ok {
 			continue
 		}
-		var err error
 		if strings.ContainsAny(n.String(), ".eE") {
-			values[i], err = n.Float64()
-		} else {
-			values[i], err = n.Int64()
+			value, err := n.Float64()
+			if err != nil {
+				return util.NewInvalidInputError("filter number out of range")
+			}
+			values[i] = value
+			continue
 		}
+		value, err := n.Int64()
 		if err != nil {
-			return util.NewInvalidInputError("filter number out of range")
+			return ErrIntegerOutOfRange
 		}
+		values[i] = value
 	}
 	return nil
 }

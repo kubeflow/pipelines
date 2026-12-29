@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
+
 * `kfp dsl compile --pipeline-parameters` now requires a JSON object.
   Top-level `null`, arrays, strings, numbers and booleans now cause a usage
   error (exit code 2). To keep the pipeline defaults, omit the flag or pass

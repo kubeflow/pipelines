@@ -25,7 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
+	"strconv"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
@@ -188,7 +188,7 @@ type ArtifactStoreInterface interface {
 	// GetArtifact fetches an artifact with a given id.
 	GetArtifact(id string) (*model.Artifact, error)
 
-	// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+	// GetArtifactsByIDs returns ownership summaries (UUID, namespace and name) keyed by requested ID.
 	GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error)
 
 	// GetArtifactsByURI fetches artifacts with exact Namespace + URI equality.
@@ -1557,18 +1557,6 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-type reqIDRowScanner struct {
-	reqID *string
-	inner rowScanner
-}
-
-func (s *reqIDRowScanner) Scan(dest ...any) error {
-	allDest := make([]any, 0, len(dest)+1)
-	allDest = append(allDest, s.reqID)
-	allDest = append(allDest, dest...)
-	return s.inner.Scan(allDest...)
-}
-
 func scanArtifactRow(scanner rowScanner) (*model.Artifact, error) {
 	var uuid, namespace string
 	var name, uri, uriHash, description, identityKey sql.NullString
@@ -1780,11 +1768,19 @@ func (s *ArtifactStore) GetArtifact(id string) (*model.Artifact, error) {
 // while keeping database-side comparison semantics intact across all dialects.
 const maxIDsPerQuery = 500
 
-// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
-// It joins the requested IDs to the stored UUIDs in SQL using the column's
-// own comparison semantics, returning the matching request spelling alongside
-// each row to preserve database collation and trailing whitespace behavior.
-// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+func ownershipBatchSize(d dialect.DBDialect) int {
+	// MySQL and MariaDB open a table instance per UNION ALL branch.
+	// Limit concurrent table handles without changing UUID comparisons.
+	if d.Name() == "mysql" {
+		return 100
+	}
+	return maxIDsPerQuery
+}
+
+// GetArtifactsByIDs returns ownership summaries (UUID, namespace and name) keyed by requested ID.
+// Each request is compared directly with the UUID column. A request index
+// preserves its exact spelling independently of database collation rules.
+// Requests with many distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -1810,31 +1806,36 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 		return artifactsByID, nil
 	}
 
-	selectCols := make([]string, 0, 1+len(artifactColumns))
-	selectCols = append(selectCols, q("req")+"."+q("req_id"))
-	for _, col := range artifactColumns {
-		selectCols = append(selectCols, q(artifactTableName)+"."+q(col))
-	}
+	artifactColumn := dialect.QualifiedColumn(q, artifactTableName)
+	batchSize := ownershipBatchSize(s.dbDialect)
+	selectCols := []string{artifactColumn("UUID"), artifactColumn("Namespace"), artifactColumn("Name")}
 
-	for i := 0; i < len(dedupedIDs); i += maxIDsPerQuery {
-		end := i + maxIDsPerQuery
+	for i := 0; i < len(dedupedIDs); i += batchSize {
+		end := i + batchSize
 		if end > len(dedupedIDs) {
 			end = len(dedupedIDs)
 		}
 		chunk := dedupedIDs[i:end]
 
-		args := make([]interface{}, len(chunk))
-		for j, id := range chunk {
-			args[j] = id
-		}
-
-		unionClause := "(SELECT ? AS " + q("req_id") + strings.Repeat(" UNION ALL SELECT ?", len(chunk)-1) + ") " + q("req")
-		joinClause := unionClause + " ON " + q(artifactTableName) + "." + q("UUID") + " = " + q("req") + "." + q("req_id")
-
-		queryBuilder := qb.
-			Select(selectCols...).
+		// Direct column comparisons retain each database's point-lookup
+		// collation semantics, including MariaDB PAD SPACE collations.
+		queryBuilder := qb.Select().
+			Column("0 AS " + q("req_id")).
+			Columns(selectCols...).
 			From(q(artifactTableName)).
-			Join(joinClause, args...)
+			Where(sq.Eq{q("UUID"): chunk[0]})
+		for index, id := range chunk[1:] {
+			part, args, buildErr := qb.Select().
+				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
+				Columns(selectCols...).
+				From(q(artifactTableName)).
+				Where(sq.Eq{q("UUID"): id}).
+				PlaceholderFormat(sq.Question).ToSql()
+			if buildErr != nil {
+				return nil, util.NewInternalServerError(buildErr, "Failed to build ownership lookup")
+			}
+			queryBuilder = queryBuilder.Suffix("UNION ALL "+part, args...)
+		}
 
 		var sqlStr string
 		var sqlArgs []interface{}
@@ -1854,17 +1855,15 @@ func (s *ArtifactStore) GetArtifactsByIDs(artifactIDs []string) (map[string]*mod
 		}
 
 		for r.Next() {
-			var reqID string
-			scanner := &reqIDRowScanner{
-				reqID: &reqID,
-				inner: r,
-			}
-			artifact, err := scanArtifactRow(scanner)
-			if err != nil {
+			var requestIndex int
+			var name sql.NullString
+			artifact := &model.Artifact{}
+			if err := r.Scan(&requestIndex, &artifact.UUID, &artifact.Namespace, &name); err != nil {
 				r.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan artifacts by IDs: %v", err.Error())
 			}
-			artifactsByID[reqID] = artifact
+			artifact.Name = name.String
+			artifactsByID[chunk[requestIndex]] = artifact
 		}
 		if err := r.Err(); err != nil {
 			r.Close()
