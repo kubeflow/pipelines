@@ -181,7 +181,6 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
         actual = artifact_types.convert_local_path_to_remote_path(local_path)
         self.assertEqual(actual, expected)
 
-
     def test_confusion_matrix_duplicate_categories_raises(self):
         metrics = dsl.ClassificationMetrics()
         with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):

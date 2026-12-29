@@ -309,7 +309,11 @@ class ClassificationMetrics(Artifact):
           categories: List of strings specifying the categories.
         """
         duplicates = sorted(
-            {category for category in categories if categories.count(category) > 1}
+            {
+                category
+                for category in categories
+                if categories.count(category) > 1
+            }
         )
         if duplicates:
             raise ValueError(
