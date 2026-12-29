@@ -10841,6 +10841,26 @@ END
 	require.NoError(t, err)
 	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
 }
+func TestResolveRunExecutionNamespace_RejectsMismatchedStoredWorkflowName(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	run.Namespace = ""
+	run.ExperimentId = ""
+	run.K8SName = run.K8SName + "-stale"
+
+	_, err := manager.resolveRunExecutionNamespace(ctx, run)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition))
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, workflowErr := workflowClient.Get(ctx, run.K8SName[:len(run.K8SName)-len("-stale")], v1.GetOptions{})
+	require.NoError(t, workflowErr, "the stored Workflow must remain untouched")
+}
+
 func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	viper.Set(common.MultiUserMode, "false")
 	initEnvVars()
@@ -10875,8 +10895,8 @@ func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.DB().Exec(
-		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
-		"", "", run.UUID,
+		`UPDATE run_details SET Namespace = ? WHERE UUID = ?`,
+		"", run.UUID,
 	)
 	require.NoError(t, err)
 
@@ -10908,13 +10928,27 @@ func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	assert.Equal(t, experiment.UUID, legacyRun.ExperimentId)
 	assert.Empty(t, legacyRun.Namespace)
 
+	// Keep a same-name Workflow in the API server namespace so the test
+	// detects an incorrect delete attempt even when it would otherwise succeed.
+	actualWorkflow, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok)
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	decoy.SetExecutionNamespace("ns2")
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+	_, err = store.ExecClient().Execution("ns2").Create(ctx, decoy, v1.CreateOptions{})
+	require.NoError(t, err)
+
 	viper.Set(common.PodNamespace, "ns2")
 	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
 
 	deleteErr := manager.DeleteRun(ctx, run.UUID)
 
-	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", run.K8SName),
-		"DeleteRun must never target the API server pod namespace")
+	_, decoyErr := store.ExecClient().Execution("ns2").Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, decoyErr, "DeleteRun must not delete the same-name Workflow in the API server pod namespace")
 
 	_, workflowErr := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
 	_, runErr := manager.GetRun(run.UUID)

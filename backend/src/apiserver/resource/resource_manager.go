@@ -1481,11 +1481,7 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-<<<<<<< HEAD
 	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
-=======
-	namespace, err := r.runNamespace(ctx, run)
->>>>>>> 2dc3a14c2a641b7f68a1c786a83540d324affda0
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s due to namespace resolution error", runId)
 	}
@@ -4365,7 +4361,7 @@ func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run 
 	}
 
 	namespace, experimentErr := r.namespaceFromExperiment(ctx, run.ExperimentId)
-	if experimentErr != nil && !util.IsNotFound(experimentErr) {
+	if experimentErr != nil && !util.IsNotFound(experimentErr) && !util.IsUserErrorCodeMatch(experimentErr, codes.NotFound) {
 		return "", util.Wrapf(experimentErr, "Failed to resolve execution namespace for run %s", run.UUID)
 	}
 	if !r.IsEmptyNamespace(namespace) {
@@ -4374,6 +4370,13 @@ func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run 
 
 	identity, identityErr := r.storedWorkflowIdentityForRun(run)
 	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
+		if identity.name == "" || run.K8SName == "" || identity.name != run.K8SName {
+			return "", util.NewFailedPreconditionError(
+				errors.New("stored Workflow name does not match run metadata"),
+				"Cannot safely modify run %s because its stored Workflow name does not match run metadata",
+				run.UUID,
+			)
+		}
 		return identity.namespace, nil
 	}
 
