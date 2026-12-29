@@ -495,6 +495,10 @@ class PipelineTask:
 
         self._inputs = args
 
+        # Replacing the image must not drop channels also used by task inputs.
+        self._container_image_channels: List[
+            pipeline_channel.PipelineChannel
+        ] = []
         self._channel_inputs = [
             value
             for _, value in args.items()
@@ -578,7 +582,15 @@ class PipelineTask:
 
         :meta private:
         """
-        return self._channel_inputs
+        if not self._container_image_channels:
+            return self._channel_inputs
+
+        registered = {channel.pattern for channel in self._channel_inputs}
+        return self._channel_inputs + [
+            channel
+            for channel in self._container_image_channels
+            if channel.pattern not in registered
+        ]
 
     @property
     def output(self) -> pipeline_channel.PipelineChannel:
@@ -1141,17 +1153,14 @@ class PipelineTask:
             Self return to allow chained setting calls.
         """
         self._ensure_container_spec_exists()
-        pipeline_channels = pipeline_channel.extract_pipeline_channels_from_any(
-            name
+        self._container_image_channels = (
+            pipeline_channel.extract_pipeline_channels_from_any(name)
         )
 
         if isinstance(name, pipeline_channel.PipelineChannel):
             name = str(name)
 
         self.container_spec.image = name
-
-        if pipeline_channels:
-            self.register_pipeline_channels(pipeline_channels)
         return self
 
     @block_if_final()

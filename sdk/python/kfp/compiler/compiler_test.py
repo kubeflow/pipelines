@@ -1148,6 +1148,64 @@ class TestCompilePipeline(parameterized.TestCase):
             self.assertIn('base_image', loop_task_inputs)
             self.assertIn('pipelinechannel--img', loop_task_inputs)
 
+    def test_image_override_preserves_status_dependency(self):
+        @dsl.component
+        def report(status: PipelineTaskFinalStatus):
+            print(status.state)
+
+        @dsl.pipeline
+        def my_pipeline():
+            image = print_and_return(text='python:3.12').output
+            worker = dummy_op().set_container_image(image)
+            handler = report().set_container_image(image)
+            handler.set_container_image('python:3.11')
+            handler.after(worker).ignore_upstream_failure()
+
+        spec = my_pipeline.pipeline_spec
+        task = spec.root.dag.tasks['report']
+        self.assertEqual(list(task.dependent_tasks), ['dummy-op'])
+        self.assertEqual(
+            task.inputs.parameters['status'].task_final_status.producer_task,
+            'dummy-op',
+        )
+        self.assertEqual(
+            spec.deployment_spec['executors']['exec-report']['container'][
+                'image'
+            ],
+            'python:3.11',
+        )
+
+    def test_image_override_uses_only_the_new_producer(self):
+        @dsl.pipeline
+        def my_pipeline():
+            image = print_and_return(text='python:3.12')
+            task = dummy_op().set_container_image(image.output)
+            task.set_container_image(producer_op().output)
+
+        task = my_pipeline.pipeline_spec.root.dag.tasks['dummy-op']
+        self.assertEqual(list(task.dependent_tasks), ['producer-op'])
+
+    def test_image_override_preserves_shared_argument(self):
+        @dsl.pipeline
+        def my_pipeline():
+            image = print_and_return(text='python:3.12').output
+            task = print_op(message=image).set_container_image(image)
+            task.set_container_image('python:3.11')
+
+        task = my_pipeline.pipeline_spec.root.dag.tasks['print-op']
+        self.assertEqual(list(task.dependent_tasks), ['print-and-return'])
+
+    def test_container_image_cannot_use_uncollected_loop_output(self):
+        with self.assertRaisesRegex(
+            compiler_utils.InvalidTopologyException, r'dsl\.ParallelFor'
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                with dsl.ParallelFor(['python:3.11', 'python:3.12']) as image:
+                    producer = print_and_return(text=image)
+                dummy_op().set_container_image(producer.output)
+
     def test_pipeline_with_constant_container_image(self):
         with tempfile.TemporaryDirectory() as tmpdir:
 

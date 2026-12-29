@@ -944,7 +944,8 @@ def get_dependencies(
     for task in pipeline.tasks.values():
         upstream_dependencies: Set[GroupOrTaskType] = set()
         task_condition_inputs = list(condition_channels[task.name])
-        all_channels = task.channel_inputs + task_condition_inputs
+        task_channels = task.channel_inputs
+        all_channels = task_channels + task_condition_inputs
         upstream_dependencies.update(
             {channel.task for channel in all_channels if channel.task}
         )
@@ -994,7 +995,7 @@ def get_dependencies(
                 elif isinstance(upstream_parent_group, tasks_group.ParallelFor):
                     upstream_tasks_that_downstream_consumers_from = [
                         channel.task.name
-                        for channel in task._channel_inputs
+                        for channel in task_channels
                         if channel.task is not None
                     ]
                     has_data_exchange = (
