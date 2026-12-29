@@ -2993,6 +2993,142 @@ func TestDeleteExperiment_DbFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "database is closed")
 }
 
+func createWorkflowDecoyInNamespace(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+	namespace string,
+) {
+	t.Helper()
+
+	ctx := context.Background()
+	actualClient := store.ExecClient().Execution(run.Namespace)
+
+	actualWorkflow, err := actualClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete Workflow")
+
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	decoy.SetExecutionNamespace(namespace)
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+
+	_, err = store.ExecClient().Execution(namespace).Create(
+		ctx, decoy, v1.CreateOptions{},
+	)
+	require.NoError(t, err)
+}
+
+func removeLegacyRunNamespaceAndExperiment(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+) {
+	t.Helper()
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
+		"", "", run.UUID,
+	)
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`DELETE FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	)
+	require.NoError(t, err)
+}
+
+func TestTerminateRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	createWorkflowDecoyInNamespace(t, store, run, "ns2")
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.TerminateRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	terminatedInNs1, err := store.ExecClientFake.IsTerminatedInNamespace(
+		"ns1", run.K8SName,
+	)
+	require.NoError(t, err)
+	assert.True(t, terminatedInNs1,
+		"TerminateRun must target the Workflow's stored namespace")
+
+	decoyWorkflow, err := store.ExecClient().Execution("ns2").Get(
+		ctx, run.K8SName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"the decoy Workflow in the API server namespace must remain")
+
+	concreteDecoy, ok := decoyWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Nil(t, concreteDecoy.Spec.ActiveDeadlineSeconds,
+		"TerminateRun must not modify the decoy Workflow in the API server namespace")
+
+}
+
+func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	createWorkflowDecoyInNamespace(t, store, run, "ns2")
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.RetryRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	retriedRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateRunning, retriedRun.RunDetails.State)
+
+	decoy, err := store.ExecClient().Execution("ns2").Get(
+		ctx, run.K8SName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"RetryRun must not delete or replace the decoy Workflow")
+
+	concreteDecoy, ok := decoy.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Equal(t, v1alpha1.WorkflowFailed, concreteDecoy.Status.Phase,
+		"the decoy Workflow must remain unchanged")
+}
 func TestTerminateRun(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeRun(t)
 	defer store.Close()
