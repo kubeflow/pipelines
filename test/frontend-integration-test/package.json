@@ -32,10 +32,22 @@
     "minimatch@>=9 <11.0.10": "11.0.12",
     "fast-xml-parser": "5.12.1",
     "cheerio-select@2.1.0": {
-      "css-what": "8.1.0"
+      "css-what": "8.1.0",
+      "domutils": "0.0.0-kfp-compat"
     },
     "cheerio@1.2.0": {
-      "parse5": "8.1.1"
+      "parse5": "8.1.1",
+      "domutils": "0.0.0-kfp-compat"
+    },
+    "css-select": {
+      "domutils": "0.0.0-kfp-compat",
+      "css-what": "8.1.0"
+    },
+    "htmlparser2": {
+      "domutils": "0.0.0-kfp-compat"
     }
-  }
+  },
+  "workspaces": [
+    "domutils-compat"
+  ]
 }

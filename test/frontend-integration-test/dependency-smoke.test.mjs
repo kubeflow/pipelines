@@ -155,18 +155,43 @@ test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML"
   assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
 });
 
-test("the integration lockfile excludes vulnerable parse5 releases", async () => {
+test("the integration lockfile excludes vulnerable parse5 and domutils releases", async () => {
   const lock = JSON.parse(
     await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
   );
   for (const [entry, { version }] of Object.entries(lock.packages)) {
-    if (!entry.endsWith("/parse5")) continue;
+    const domutils = entry.endsWith("/domutils-v4");
+    if (!domutils && !entry.endsWith("/parse5")) continue;
     assert.match(version, /^\d+\.\d+\.\d+$/);
     const [major, minor, patch] = version.split(".").map(Number);
     assert.ok(
-      major > 8 || (major === 8 && (minor > 1 || (minor === 1 && patch >= 1))),
+      domutils
+        ? major > 4 || (major === 4 && minor >= 1)
+        : major > 8 || (major === 8 && (minor > 1 || (minor === 1 && patch >= 1))),
       `${entry}@${version}`,
     );
+  }
+});
+
+test("all domutils consumers resolve the local adapter and patched implementation", async () => {
+  const { packages } = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  const implementation = packages["node_modules/domutils-v4"];
+  assert.equal(
+    implementation?.name,
+    "domutils",
+    "expected patched domutils-v4 behind the Cheerio adapter",
+  );
+  for (const [entry, dependency] of Object.entries(packages)) {
+    if (entry.endsWith("/domutils")) {
+      assert.equal(
+        dependency.resolved,
+        "domutils-compat",
+        `${entry}@${dependency.version} must use the Cheerio adapter`,
+      );
+      assert.equal(dependency.link, true, entry);
+    }
   }
 });
 
