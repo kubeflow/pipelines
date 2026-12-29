@@ -1241,3 +1241,74 @@ func Test_getItems(t *testing.T) {
 		})
 	}
 }
+
+func iterationInputResolveOptions(iteration1Value *structpb.Value, optional bool, defaultValue *structpb.Value) common.Options {
+	return common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			TaskId: "parent-task",
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{
+						ParameterKey: "loop-param",
+						Value:        structpb.NewStringValue("iter0-val"),
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(0),
+						},
+					},
+					{
+						ParameterKey: "loop-param",
+						Value:        iteration1Value,
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(1),
+						},
+					},
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"input": common.InputParamComponent("loop-param"),
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"input": {
+						ParameterType: pipelinespec.ParameterType_STRING,
+						IsOptional:    optional,
+						DefaultValue:  defaultValue,
+					},
+				},
+			},
+		},
+		IterationIndex: 1,
+	}
+}
+
+func TestResolveParameters_IterationOptionalNullWithoutDefault(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewNullValue(), true, nil)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	assert.Empty(t, parameters)
+}
+
+func TestResolveParameters_IterationRequiredNullReturnsError(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewNullValue(), false, nil)
+
+	_, err := resolveParameters(opts)
+	require.Error(t, err)
+}
+
+func TestResolveParameters_IterationSelectsNonNullValue(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewStringValue("iter1-val"), false, nil)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, "iter1-val", parameters[0].ParameterIO.GetValue().GetStringValue())
+}
