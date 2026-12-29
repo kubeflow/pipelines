@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -34,8 +35,14 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ktesting "k8s.io/client-go/testing"
@@ -105,29 +112,72 @@ type recurringRunRecoveryClock struct{ now int64 }
 
 func (c *recurringRunRecoveryClock) Now() time.Time { return time.Unix(c.now, 0) }
 
-type inProcessRunServiceClient struct {
-	fakeRunServiceClient
-	server *server.RunServer
-	run    *api.Run
-	keys   []string
+const (
+	scheduleHeader    = "kubeflow-userid"
+	schedulerIdentity = "system:serviceaccount:kubeflow:ml-pipeline-scheduledworkflow"
+)
+
+type scheduleRunReview struct{}
+
+func (scheduleRunReview) Create(_ context.Context, review *authv1.SubjectAccessReview, _ metav1.CreateOptions) (*authv1.SubjectAccessReview, error) {
+	attrs := review.Spec.ResourceAttributes
+	allowed := false
+	if attrs.Namespace == "ns1" && attrs.Group == "pipelines.kubeflow.org" && attrs.Resource == "runs" {
+		switch review.Spec.User {
+		case schedulerIdentity:
+			allowed = attrs.Verb == "create"
+		case "viewer@example.com":
+			allowed = attrs.Verb == "get"
+		case "user@google.com":
+			allowed = attrs.Verb == "get" || attrs.Verb == "create"
+		}
+	}
+	return &authv1.SubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
 }
 
-func (f *inProcessRunServiceClient) CreateRun(ctx context.Context, req *api.CreateRunRequest, opts ...grpc.CallOption) (*api.Run, error) {
-	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(apicommon.GoogleIAPUserIdentityHeader, apicommon.GoogleIAPUserIdentityPrefix+"user@google.com"))
-	f.keys = append(f.keys, req.Run.DisplayName)
-	run, err := f.server.CreateRun(ctx, req)
-	if err == nil {
-		f.run = run
-	}
+func scheduledRunClient(t *testing.T, manager *resource.ResourceManager) api.RunServiceClient {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	api.RegisterRunServiceServer(srv, server.NewRunServer(manager, &server.RunServerOptions{}))
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///schedule",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return api.NewRunServiceClient(conn)
+}
+
+type recordingRunClient struct {
+	api.RunServiceClient
+	run      *api.Run
+	requests []*api.CreateRunRequest
+}
+
+func (f *recordingRunClient) CreateRun(ctx context.Context, req *api.CreateRunRequest, opts ...grpc.CallOption) (*api.Run, error) {
+	f.requests = append(f.requests, req)
+	run, err := f.RunServiceClient.CreateRun(ctx, req, opts...)
+	f.run = run
 	return run, err
 }
 
 func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
+	// Match the multi-user install header and unprefixed service account identity.
+	originalHeader, originalPrefix := viper.Get(apicommon.KubeflowUserIDHeader), viper.Get(apicommon.KubeflowUserIDPrefix)
+	viper.Set(apicommon.KubeflowUserIDHeader, scheduleHeader)
+	viper.Set(apicommon.KubeflowUserIDPrefix, "")
 	originalMultiUser := viper.Get(apicommon.MultiUserMode)
 	originalNamespace := viper.Get(apicommon.PodNamespace)
 	viper.Set(apicommon.MultiUserMode, "true")
 	viper.Set(apicommon.PodNamespace, "ns1")
 	t.Cleanup(func() {
+		viper.Set(apicommon.KubeflowUserIDHeader, originalHeader)
+		viper.Set(apicommon.KubeflowUserIDPrefix, originalPrefix)
 		viper.Set(apicommon.MultiUserMode, originalMultiUser)
 		viper.Set(apicommon.PodNamespace, originalNamespace)
 	})
@@ -136,10 +186,11 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	clients, err := resource.NewFakeClientManager(clock, commonutil.NewUUIDGenerator())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, clients.Close()) })
+	clients.SubjectAccessReviewClientFake = scheduleRunReview{}
 	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false})
 	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "recovery", Namespace: "ns1"})
 	require.NoError(t, err)
-	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(apicommon.GoogleIAPUserIdentityHeader, apicommon.GoogleIAPUserIdentityPrefix+"user@google.com"))
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(scheduleHeader, "user@google.com"))
 	job, err := manager.CreateJob(ctx, &model.Job{
 		DisplayName: "recovery", K8SName: "recovery", Namespace: "ns1", ExperimentId: experiment.UUID,
 		Enabled: true, MaxConcurrency: 1, NoCatchup: true,
@@ -178,11 +229,17 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 		_, err := clients.SwfClient().ScheduledWorkflow(job.Namespace).Update(ctx, updated)
 		return true, updated, err
 	})
-	runs := &inProcessRunServiceClient{server: server.NewRunServer(manager, &server.RunServerOptions{CollectMetrics: false})}
+	rpc := scheduledRunClient(t, manager)
+	runs := &recordingRunClient{RunServiceClient: rpc}
 	c := &Controller{
-		swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
-		workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
-		runClient:      runs, multiUser: true, location: time.UTC, time: clock,
+		swfClient:          client.NewScheduledWorkflowClient(fakeSWF, informer),
+		workflowClient:     client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
+		runClient:          runs,
+		multiUser:          true,
+		location:           time.UTC,
+		time:               clock,
+		userIdentityHeader: scheduleHeader,
+		userIdentityValue:  schedulerIdentity,
 	}
 	key := swf.Namespace + "/" + swf.Name
 	// Establish stable conditions, labels and empty history before the first tick.
@@ -193,6 +250,16 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	require.Nil(t, updated.Status.Trigger.LastIndex)
 
 	clock.now = 300
+	// A read-only identity cannot consume a due tick.
+	as := func(user string) context.Context {
+		return metadata.NewOutgoingContext(context.Background(), metadata.Pairs(scheduleHeader, user))
+	}
+	viewer := as("viewer@example.com")
+	_, err = rpc.CreateRun(viewer, &api.CreateRunRequest{Run: &api.Run{
+		RecurringRunId: job.UUID, DisplayName: "denied", ScheduledAt: timestamppb.New(clock.Now()),
+	}})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+	require.Zero(t, clients.ExecClientFake.GetWorkflowCount())
 	_, retry, _, err := c.syncHandler(ctx, key)
 	require.ErrorContains(t, err, "status temporarily unavailable")
 	require.True(t, retry)
@@ -203,6 +270,41 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, state.Pending)
 	require.Equal(t, int64(1), state.LastRunIndex)
+	// The deployed scheduler can create runs, but cannot read them.
+	require.Len(t, runs.requests, 1)
+	request := runs.requests[0]
+	stored, err := manager.GetRun(firstRun.RunId)
+	require.NoError(t, err)
+	execution, err := clients.ExecClientFake.Execution(job.Namespace).Get(ctx, stored.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	labels := execution.ExecutionObjectMeta().Labels
+	require.Equal(t, firstRun.RunId, labels[commonutil.LabelKeyWorkflowRunId])
+	require.Equal(t, job.K8SName, labels[commonutil.LabelKeyWorkflowScheduledWorkflowName])
+	require.Equal(t, "300", labels[commonutil.LabelKeyWorkflowEpoch])
+	require.Equal(t, "1", labels[commonutil.LabelKeyWorkflowIndex])
+	ack := &api.Run{
+		RunId: stored.UUID, Namespace: job.Namespace, ExperimentId: experiment.UUID,
+		RecurringRunId: job.UUID, DisplayName: request.Run.DisplayName,
+		CreatedAt:   timestamppb.New(time.Unix(stored.CreatedAtInSec, 0)),
+		ScheduledAt: timestamppb.New(time.Unix(300, 0)),
+	}
+	require.True(t, proto.Equal(ack, firstRun), "expected only the scheduler acknowledgement")
+	_, err = rpc.GetRun(as(schedulerIdentity), &api.GetRunRequest{RunId: firstRun.RunId})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+	replay, err := rpc.CreateRun(as(schedulerIdentity), request)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(ack, replay))
+	viewed, err := rpc.GetRun(viewer, &api.GetRunRequest{RunId: firstRun.RunId})
+	require.NoError(t, err)
+	require.Equal(t, firstRun.RunId, viewed.RunId)
+	_, err = rpc.CreateRun(viewer, request)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+	readable, err := rpc.CreateRun(as("user@google.com"), request)
+	require.NoError(t, err)
+	require.Equal(t, firstRun.RunId, readable.RunId)
+	require.NotNil(t, readable.GetPipelineSpec())
+	require.Equal(t, 1, clients.ExecClientFake.GetWorkflowCount())
+
 	// The API committed the tick, but the controller has not acknowledged it.
 	// Retention or a user may delete the run while the controller is recovering.
 	require.NoError(t, manager.DeleteRun(ctx, firstRun.RunId))
@@ -212,14 +314,13 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, again)
 	require.False(t, retry)
-	require.Equal(t, firstRun.RunId, runs.run.RunId)
-	require.Equal(t, firstRun.DisplayName, runs.run.DisplayName)
-	require.Equal(t, firstRun.ScheduledAt, runs.run.ScheduledAt)
+	require.True(t, proto.Equal(ack, runs.run), "deleted ticks must return the same acknowledgement")
 	require.NotNil(t, updated)
 	require.Equal(t, int64(1), *updated.Status.Trigger.LastIndex)
 	require.Equal(t, int64(300), updated.Status.Trigger.LastTriggeredTime.Unix(), "acknowledge the consumed tick's original API time")
 	require.Equal(t, 3, statusUpdateCount)
-	require.Equal(t, []string{runs.keys[0], runs.keys[0]}, runs.keys)
+	require.Len(t, runs.requests, 2)
+	require.Equal(t, runs.requests[0].Run.DisplayName, runs.requests[1].Run.DisplayName)
 	require.Zero(t, clients.ExecClientFake.GetWorkflowCount(), "acknowledgement must not recreate the deleted Workflow")
 	_, err = manager.GetRun(firstRun.RunId)
 	require.Error(t, err, "acknowledgement must not recreate the deleted database row")
@@ -235,7 +336,8 @@ func TestSyncHandlerAcknowledgesDeletedRunAfterStatusFailure(t *testing.T) {
 	require.False(t, retry)
 	require.NotEqual(t, firstRun.RunId, runs.run.RunId)
 	require.Equal(t, int64(500), runs.run.ScheduledAt.Seconds)
-	require.NotEqual(t, runs.keys[0], runs.keys[2])
+	require.Len(t, runs.requests, 3)
+	require.NotEqual(t, runs.requests[0].Run.DisplayName, runs.requests[2].Run.DisplayName)
 	require.Equal(t, 1, clients.ExecClientFake.GetWorkflowCount())
 	nextState, err := clients.JobStore().GetRecurringRunState(job.UUID)
 	require.NoError(t, err)
