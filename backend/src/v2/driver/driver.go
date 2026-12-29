@@ -82,10 +82,16 @@ func structValuesToStringMap(properties map[string]*structpb.Value) map[string]s
 }
 
 // taskInfoFromPipelineTask builds a plugins.TaskInfo carrying the canonical
-// logical task identity fields already populated on taskToCreate, plus driverType
-// and driverRetryGeneration (0 on current main prior to PR #14622). It preserves
-// the distinction between an absent IterationIndex (nil) and an explicit 0.
-func taskInfoFromPipelineTask(task *apiV2.PipelineTask, driverType string, driverRetryGeneration int64) *plugins.TaskInfo {
+// logical task identity fields already populated on taskToCreate, plus the
+// driver type and the manual retry generation. It preserves the distinction
+// between an absent IterationIndex (nil) and an explicit 0.
+//
+// driverRetryGeneration is nil at every call site on current main. The driver
+// has no live generation to report until PR #14622 propagates it, and a
+// constant 0 is not a safe stand-in: it is the failed attempt's own generation,
+// so a manual retry would derive that attempt's nested-run identity and adopt
+// its MLflow run. Handlers see nil and keep pre-existing behavior instead.
+func taskInfoFromPipelineTask(task *apiV2.PipelineTask, driverType string, driverRetryGeneration *int64) *plugins.TaskInfo {
 	if task == nil {
 		return &plugins.TaskInfo{
 			DriverType:            driverType,

@@ -86,8 +86,8 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 	}
 
 	var nestedRunID string
-	if logicalKey != nil && *logicalKey != "" {
-		nestedRunIdentityKey, idErr := deriveNestedRunIdentityKey(*logicalKey, taskInfo.DriverRetryGeneration, taskInfo.DriverType)
+	if logicalKey != nil && *logicalKey != "" && taskInfo.HasDriverRetryGeneration() {
+		nestedRunIdentityKey, idErr := deriveNestedRunIdentityKey(*logicalKey, *taskInfo.DriverRetryGeneration, taskInfo.DriverType)
 		if idErr != nil {
 			return nil, fmt.Errorf("failed to derive MLflow nested run identity key: %w", idErr)
 		}
@@ -100,8 +100,13 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 			nil,
 		)
 	} else {
-		// Fallback when canonical task identity is unavailable: opt into
-		// Client.CreateRun's existing per-invocation recovery path.
+		// No attempt identity to scope recovery to: the task has no canonical
+		// logical key, or the driver cannot report a manual retry generation
+		// yet (#14622). Creating one run per invocation is the pre-#16886
+		// behavior, and it keeps a manual retry from adopting the failed
+		// attempt's nested run. Identity recovery starts once the driver
+		// reports the generation. Passing a fresh IdempotencyTagKey opts into
+		// Client.CreateRun's existing same-process transient recovery.
 		tags := []commonmlflow.Tag{
 			{Key: commonmlflow.ParentRunTagKey, Value: h.runtimeCfg.ParentRunID},
 			{Key: commonmlflow.IdempotencyTagKey, Value: uuid.NewString()},

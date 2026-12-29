@@ -1053,6 +1053,10 @@ func filterMatchesRun(filter string, tags map[string]string) bool {
 		tags[commonmlflow.CreateRequestTagKey] == reqID
 }
 
+func retryGeneration(value int64) *int64 {
+	return &value
+}
+
 func newTestMLflowHandler(t *testing.T, serverURL, timeout string) *MLflowHandler {
 	t.Helper()
 	handler, err := NewMLflowTaskHandler(&commonmlflow.MLflowRuntimeConfig{
@@ -1461,12 +1465,14 @@ func TestOnTaskStart_SequentialReplay_RecoversExistingRun(t *testing.T) {
 
 	iter0 := int64(0)
 	taskInfo := &plugins.TaskInfo{
-		Name:           "train",
-		RunID:          "kfp-run-1",
-		ParentTaskID:   "parent-task-1",
-		ScopePath:      "root.train",
-		TaskType:       apiV2.PipelineTask_RUNTIME,
-		IterationIndex: &iter0,
+		Name:                  "train",
+		RunID:                 "kfp-run-1",
+		ParentTaskID:          "parent-task-1",
+		ScopePath:             "root.train",
+		TaskType:              apiV2.PipelineTask_RUNTIME,
+		DriverType:            "CONTAINER",
+		DriverRetryGeneration: retryGeneration(0),
+		IterationIndex:        &iter0,
 	}
 
 	// First driver process fails after MLflow commits nested-run-1.
@@ -1568,6 +1574,7 @@ func TestOnTaskStart_SequentialReplay_IsolatesParallelForAndNestedOuter(t *testi
 
 	iter0 := int64(0)
 	iter1 := int64(1)
+	gen0 := retryGeneration(0)
 	cases := []struct {
 		name         string
 		parentRunID  string
@@ -1576,27 +1583,27 @@ func TestOnTaskStart_SequentialReplay_IsolatesParallelForAndNestedOuter(t *testi
 	}{
 		{
 			name: "no iteration", parentRunID: "p1", experimentID: "exp-1",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: nil},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: nil},
 		},
 		{
 			name: "explicit zero iteration", parentRunID: "p1", experimentID: "exp-1",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: &iter0},
 		},
 		{
 			name: "iteration one", parentRunID: "p1", experimentID: "exp-1",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter1},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: &iter1},
 		},
 		{
 			name: "different nested outer parent task", parentRunID: "p1", experimentID: "exp-1",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-1", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-1", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: &iter0},
 		},
 		{
 			name: "different parent MLflow run", parentRunID: "p2", experimentID: "exp-1",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: &iter0},
 		},
 		{
 			name: "different experiment", parentRunID: "p1", experimentID: "exp-2",
-			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, IterationIndex: &iter0},
+			taskInfo: &plugins.TaskInfo{Name: "train", RunID: "r1", ParentTaskID: "outer-0", ScopePath: "root.loop.train", TaskType: apiV2.PipelineTask_RUNTIME, DriverType: "CONTAINER", DriverRetryGeneration: gen0, IterationIndex: &iter0},
 		},
 	}
 
@@ -1649,11 +1656,13 @@ func TestOnTaskStart_SequentialReplay_MultipleMatchesFailsClosed(t *testing.T) {
 
 	handler := newTestMLflowHandler(t, server.URL, "5s")
 	res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
-		Name:         "train",
-		RunID:        "kfp-run-1",
-		ParentTaskID: "parent-task-1",
-		ScopePath:    "root.train",
-		TaskType:     apiV2.PipelineTask_RUNTIME,
+		Name:                  "train",
+		RunID:                 "kfp-run-1",
+		ParentTaskID:          "parent-task-1",
+		ScopePath:             "root.train",
+		TaskType:              apiV2.PipelineTask_RUNTIME,
+		DriverType:            "CONTAINER",
+		DriverRetryGeneration: retryGeneration(0),
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "matched 2 runs")
@@ -1688,11 +1697,13 @@ func TestOnTaskStart_SequentialReplay_PreCreateSearchFailureFailsClosed(t *testi
 
 	handler := newTestMLflowHandler(t, server.URL, "5s")
 	res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
-		Name:         "train",
-		RunID:        "kfp-run-1",
-		ParentTaskID: "parent-task-1",
-		ScopePath:    "root.train",
-		TaskType:     apiV2.PipelineTask_RUNTIME,
+		Name:                  "train",
+		RunID:                 "kfp-run-1",
+		ParentTaskID:          "parent-task-1",
+		ScopePath:             "root.train",
+		TaskType:              apiV2.PipelineTask_RUNTIME,
+		DriverType:            "CONTAINER",
+		DriverRetryGeneration: retryGeneration(0),
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "task identity search failed")
@@ -1790,7 +1801,7 @@ func TestOnTaskStart_ManualRetryAndDriverType_CreateDistinctNestedRuns(t *testin
 		ScopePath:             "root.outer.inner",
 		TaskType:              apiV2.PipelineTask_RUNTIME,
 		DriverType:            "CONTAINER",
-		DriverRetryGeneration: 0,
+		DriverRetryGeneration: retryGeneration(0),
 		IterationIndex:        &iter,
 	}
 
@@ -1807,7 +1818,7 @@ func TestOnTaskStart_ManualRetryAndDriverType_CreateDistinctNestedRuns(t *testin
 
 	// Manual retry (generation incremented) creates a new nested run.
 	manualRetry := base
-	manualRetry.DriverRetryGeneration = 1
+	manualRetry.DriverRetryGeneration = retryGeneration(1)
 	hManual := newTestMLflowHandler(t, server.URL, "5s")
 	resManual, err := hManual.OnTaskStart(context.Background(), &manualRetry)
 	require.NoError(t, err)
@@ -1828,4 +1839,57 @@ func TestOnTaskStart_ManualRetryAndDriverType_CreateDistinctNestedRuns(t *testin
 	resOuter, err := hOuter.OnTaskStart(context.Background(), &otherOuter)
 	require.NoError(t, err)
 	assert.Equal(t, "nested-4", resOuter.(*MLflowStartResult).RunID)
+}
+
+// A manual retry runs the same logical task with a fresh driver process, so on
+// current main it looks exactly like a replay of the failed attempt. Until the
+// driver reports a manual retry generation (#14622), the handler must not adopt
+// a run by task identity: the retried attempt has to get its own nested run.
+func TestOnTaskStart_UnknownRetryGeneration_DoesNotAdoptExistingRun(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	var mu sync.Mutex
+	createCalls, searchCalls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/search":
+			mu.Lock()
+			searchCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			// The failed attempt's nested run is visible and matches the identity
+			// the retried attempt would derive.
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-from-failed-attempt","status":"RUNNING"}}]}`))
+		case "/api/2.0/mlflow/runs/create":
+			mu.Lock()
+			createCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run":{"info":{"run_id":"nested-new-attempt"}}}`))
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	iter := int64(0)
+	handler := newTestMLflowHandler(t, server.URL, "5s")
+	res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
+		Name:                  "train",
+		RunID:                 "kfp-run-1",
+		ParentTaskID:          "parent-task-1",
+		ScopePath:             "root.train",
+		TaskType:              apiV2.PipelineTask_RUNTIME,
+		DriverType:            "CONTAINER",
+		DriverRetryGeneration: nil,
+		IterationIndex:        &iter,
+	})
+	require.NoError(t, err)
+	require.Equal(t, &MLflowStartResult{RunID: "nested-new-attempt"}, res)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 0, searchCalls, "without a retry generation there is no attempt identity to search for")
+	assert.Equal(t, 1, createCalls)
 }

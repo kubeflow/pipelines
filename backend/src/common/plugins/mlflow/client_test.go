@@ -1364,3 +1364,115 @@ func TestGetExperimentByName_RetriesClientTimeoutWithFreshRequest(t *testing.T) 
 	assert.Equal(t, "77", exp.ID)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(&calls), int32(2), "the per-call timeout must be retried with a fresh request")
 }
+
+func TestSearchRuns_NullResponseFailsClosed(t *testing.T) {
+	for _, body := range []string{"null", "  null\n"} {
+		t.Run(strings.TrimSpace(body), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			resp, err := c.SearchRuns(context.Background(), []string{"exp-1"}, "tags.`k` = 'v'", 2, "")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "top-level JSON null")
+			assert.Nil(t, resp)
+		})
+	}
+}
+
+func TestCreateRunWithTaskIdentity_BodyReadErrorRecoversCommittedRun(t *testing.T) {
+	tests := []struct {
+		name           string
+		secondSearch   func(w http.ResponseWriter)
+		wantRunID      string
+		wantErrSubstr  string
+		wantReadErr    bool
+	}{
+		{
+			name: "recovers committed run",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-committed-1","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-committed-1",
+		},
+		{
+			name: "recovery search failure wraps original error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error_code":"INVALID_PARAMETER_VALUE","message":"bad filter"}`))
+			},
+			wantErrSubstr: "task identity lookup could not confirm",
+			wantReadErr:   true,
+		},
+		{
+			name: "no match returns original body-read error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[]}`))
+			},
+			wantErrSubstr: "failed to read response body",
+			wantReadErr:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var createCalls, searchCalls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/search":
+					n := atomic.AddInt32(&searchCalls, 1)
+					if n == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"runs":[]}`))
+						return
+					}
+					tc.secondSearch(w)
+				case "/api/2.0/mlflow/runs/create":
+					atomic.AddInt32(&createCalls, 1)
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+						return
+					}
+					conn, buf, err := hj.Hijack()
+					if err != nil {
+						return
+					}
+					_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"run\":{\"info\":{\"run_id\":\"nested-comm")
+					_ = buf.Flush()
+					_ = conn.Close()
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			got, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "train", "parent-1", "logical-key-1", nil)
+			assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "must not issue a second create request")
+			assert.Equal(t, int32(2), atomic.LoadInt32(&searchCalls), "must perform pre-create and recovery searches")
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				if tc.wantReadErr {
+					var readErr *responseBodyReadError
+					assert.ErrorAs(t, err, &readErr)
+				}
+				assert.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantRunID, got)
+			}
+		})
+	}
+}

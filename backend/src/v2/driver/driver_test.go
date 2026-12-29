@@ -2569,20 +2569,22 @@ func TestUpdateTaskAttemptLocalFieldsAfterCreate_PreservesStatusMetadata(t *test
 
 func TestTaskInfoFromPipelineTask_PreservesIterationIndexPresence(t *testing.T) {
 	parentID := "parent-task-1"
+	generation := int64(2)
 	absent := taskInfoFromPipelineTask(&apiv2.PipelineTask{
 		Name:         "train",
 		RunId:        "run-1",
 		ParentTaskId: &parentID,
 		ScopePath:    "root.train",
 		Type:         apiv2.PipelineTask_RUNTIME,
-	}, "CONTAINER", 0)
+	}, "CONTAINER", nil)
 	assert.Equal(t, "train", absent.Name)
 	assert.Equal(t, "run-1", absent.RunID)
 	assert.Equal(t, "parent-task-1", absent.ParentTaskID)
 	assert.Equal(t, "root.train", absent.ScopePath)
 	assert.Equal(t, apiv2.PipelineTask_RUNTIME, absent.TaskType)
 	assert.Equal(t, "CONTAINER", absent.DriverType)
-	assert.Equal(t, int64(0), absent.DriverRetryGeneration)
+	assert.Nil(t, absent.DriverRetryGeneration, "a driver with no live generation must not report generation 0")
+	assert.False(t, absent.HasDriverRetryGeneration())
 	assert.Nil(t, absent.IterationIndex)
 
 	zero := int64(0)
@@ -2593,11 +2595,13 @@ func TestTaskInfoFromPipelineTask_PreservesIterationIndexPresence(t *testing.T) 
 		ScopePath:      "root.train",
 		Type:           apiv2.PipelineTask_RUNTIME,
 		TypeAttributes: &apiv2.PipelineTask_TypeAttributes{IterationIndex: &zero},
-	}, "DAG", 2)
+	}, "DAG", &generation)
 	require.NotNil(t, explicitZero.IterationIndex)
 	assert.Equal(t, int64(0), *explicitZero.IterationIndex)
 	assert.Equal(t, "DAG", explicitZero.DriverType)
-	assert.Equal(t, int64(2), explicitZero.DriverRetryGeneration)
+	require.NotNil(t, explicitZero.DriverRetryGeneration)
+	assert.Equal(t, int64(2), *explicitZero.DriverRetryGeneration)
+	assert.True(t, explicitZero.HasDriverRetryGeneration())
 }
 
 // A $(VAR) reference in a value expands from the entries before it, so the pod

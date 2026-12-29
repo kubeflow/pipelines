@@ -69,7 +69,9 @@ func kubernetesPlatformOps(ctx context.Context, clientManager client_manager.Cli
 		dispatcher = plugins.NoOpDispatcher{}
 	}
 	applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate, opts.DriverType, 0)
+	// nil: the driver has no live manual retry generation yet (#14622 wires it),
+	// so the MLflow handler must not scope a nested run to an attempt identity.
+	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate, opts.DriverType, nil)
 	pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 	if dispatchErr != nil {
 		log.Errorf("Failed to dispatch task start: %v", dispatchErr)

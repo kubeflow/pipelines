@@ -441,6 +441,16 @@ func (c *Client) CreateRunWithTaskIdentity(
 			return runID, nil
 		}
 		if !isRetryableTransientError(err) {
+			var readErr *responseBodyReadError
+			if errors.As(err, &readErr) && strings.HasSuffix(readErr.path, pathRunsCreate) {
+				recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+				if searchErr != nil {
+					return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, err, searchErr)
+				}
+				if recovered != "" {
+					return recovered, nil
+				}
+			}
 			return "", err
 		}
 		lastErr = err
@@ -711,6 +721,9 @@ func (c *Client) SearchRuns(ctx context.Context, experimentIDs []string, filter 
 	if err != nil {
 		return nil, err
 	}
+	if bytes.Equal(bytes.TrimSpace(respBody), []byte("null")) {
+		return nil, fmt.Errorf("failed to parse SearchRuns response: top-level JSON null")
+	}
 	var result SearchRunsResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse SearchRuns response: %w", err)
@@ -725,6 +738,22 @@ func (c *Client) LogBatch(ctx context.Context, request LogBatchRequest) error {
 		return err
 	}
 	return nil
+}
+
+// responseBodyReadError records a failure while reading an HTTP response body
+// after the request was sent, so CreateRunWithTaskIdentity can distinguish an
+// uncertain POST /runs/create outcome without string matching.
+type responseBodyReadError struct {
+	path string
+	err  error
+}
+
+func (e *responseBodyReadError) Error() string {
+	return fmt.Sprintf("failed to read response body from %s: %v", e.path, e.err)
+}
+
+func (e *responseBodyReadError) Unwrap() error {
+	return e.err
 }
 
 // APIError represents an error response from the MLflow REST API.
@@ -799,7 +828,7 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body from %s: %w", req.URL.Path, err)
+		return nil, &responseBodyReadError{path: req.URL.Path, err: err}
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
