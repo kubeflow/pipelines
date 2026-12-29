@@ -108,16 +108,23 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						}
 						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &responseError))
 						assert.Contains(t, responseError.ErrorMessage, "permission to create pipelines.pipelines.kubeflow.org")
-						if tc.namespace == "" || tc.namespace == model.NoNamespace {
+						switch {
+						case versionUpload:
+							assert.Contains(t, responseError.ErrorMessage, "parent pipeline's namespace")
+							assert.NotContains(t, responseError.ErrorMessage, "tenant-ns")
+							assert.NotContains(t, responseError.ErrorMessage, "kfp-system-test")
+						case tc.namespace == "" || tc.namespace == model.NoNamespace:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "kfp-system-test"`)
 							assert.Contains(t, responseError.ErrorMessage, "specify your user namespace")
-						} else {
+						default:
 							assert.Contains(t, responseError.ErrorMessage, `namespace "tenant-ns"`)
 							assert.Contains(t, responseError.ErrorMessage, "For a new pipeline, check the upload namespace")
 							assert.Contains(t, responseError.ErrorMessage, "Ask your administrator for permission in the applicable namespace")
 							assert.NotContains(t, responseError.ErrorMessage, "Check the upload namespace or")
 						}
-						assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						if !versionUpload {
+							assert.Contains(t, responseError.ErrorMessage, "version uploads inherit their parent pipeline's namespace")
+						}
 						assert.NotContains(t, response.Body.String(), "tenant@example.com")
 						assert.NotContains(t, response.Body.String(), "ResourceAttributes")
 					} else {

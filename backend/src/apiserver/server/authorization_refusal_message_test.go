@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -74,6 +75,7 @@ func TestAuthorizationRefusalsOmitStoredNamespaceAndName(t *testing.T) {
 	runs := createRunServer(manager)
 	jobs := createJobServer(manager)
 	pipelines := createPipelineServer(manager, http.DefaultClient)
+	uploads := NewPipelineUploadServer(manager, &PipelineUploadServerOptions{})
 	artifacts := createArtifactServer(manager)
 
 	newRun := func(namespace string) *apiv2.CreateRunRequest {
@@ -160,6 +162,24 @@ func TestAuthorizationRefusalsOmitStoredNamespaceAndName(t *testing.T) {
 				assertRefusalOmits(t, request(caller.ctx), caller.wantCode, stored)
 			})
 		}
+		t.Run(caller.name+"/UploadPipelineVersion", func(t *testing.T) {
+			body, writer := setupWriter("")
+			setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+			req := httptest.NewRequest(http.MethodPost, "/apis/v2/pipelines/upload_version?pipelineid="+pipeline.UUID, body)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			for _, id := range metadata.ValueFromIncomingContext(caller.ctx, common.GetKubeflowUserIDHeader()) {
+				req.Header.Add(common.GetKubeflowUserIDHeader(), id)
+			}
+			reply := httptest.NewRecorder()
+			uploads.UploadPipelineVersion(reply, req)
+			require.Equal(t, 4, reply.Code/100, reply.Body.String())
+			if caller.wantCode == codes.PermissionDenied {
+				assert.Contains(t, reply.Body.String(), "permission to create pipelines.pipelines.kubeflow.org")
+			} else {
+				assert.Contains(t, reply.Body.String(), "authentication failed")
+			}
+			assert.NotContains(t, reply.Body.String(), stored)
+		})
 	}
 	for name, request := range mismatches {
 		t.Run(name, func(t *testing.T) {
