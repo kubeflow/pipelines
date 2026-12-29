@@ -3161,7 +3161,7 @@ func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
 
 	retriedRun, err := manager.GetRun(run.UUID)
 	require.NoError(t, err)
-	assert.Equal(t, model.RuntimeStateRunning, retriedRun.RunDetails.State)
+	assert.Equal(t, model.RuntimeStateRunning, retriedRun.State)
 
 	decoy, err := store.ExecClient().Execution("ns2").Get(
 		ctx, run.K8SName, v1.GetOptions{},
@@ -10850,7 +10850,7 @@ func TestResolveRunExecutionNamespace_RejectsMismatchedStoredWorkflowName(t *tes
 	ctx := context.Background()
 	run.Namespace = ""
 	run.ExperimentId = ""
-	run.K8SName = run.K8SName + "-stale"
+	run.K8SName += "-stale"
 
 	_, err := manager.resolveRunExecutionNamespace(ctx, run)
 	require.Error(t, err)
