@@ -1388,11 +1388,11 @@ func TestSearchRuns_NullResponseFailsClosed(t *testing.T) {
 
 func TestCreateRunWithTaskIdentity_BodyReadErrorRecoversCommittedRun(t *testing.T) {
 	tests := []struct {
-		name           string
-		secondSearch   func(w http.ResponseWriter)
-		wantRunID      string
-		wantErrSubstr  string
-		wantReadErr    bool
+		name          string
+		secondSearch  func(w http.ResponseWriter)
+		wantRunID     string
+		wantErrSubstr string
+		wantReadErr   bool
 	}{
 		{
 			name: "recovers committed run",
