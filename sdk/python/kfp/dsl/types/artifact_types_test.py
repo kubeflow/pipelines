@@ -64,6 +64,21 @@ class ArtifactsTest(unittest.TestCase):
             expected_json = json.load(json_file)
             self.assertEqual(expected_json, metrics.metadata)
 
+    def test_log_roc_curve_replaces_infinite_threshold(self):
+        metrics = dsl.ClassificationMetrics()
+        metrics.log_roc_curve(
+            fpr=[0.0, 0.0, 1.0],
+            tpr=[0.0, 0.5, 1.0],
+            threshold=[float('inf'), 0.8, 0.1],
+        )
+        thresholds = [
+            reading['confidenceThreshold']
+            for reading in metrics.metadata['confidenceMetrics']
+        ]
+        self.assertEqual([1.8, 0.8, 0.1], thresholds)
+        # Raises valueError if any value is not valid JSON.
+        json.dumps(metrics.metadata, allow_nan=False)
+
 
 @contextlib.contextmanager
 def set_temporary_task_root(task_root: str):

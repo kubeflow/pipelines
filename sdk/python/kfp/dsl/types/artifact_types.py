@@ -14,6 +14,7 @@
 """Classes and utilities for using and creating artifacts in components."""
 
 import enum
+import math
 import os
 import warnings
 from typing import Dict, List, Optional, Type
@@ -283,7 +284,10 @@ class ClassificationMetrics(Artifact):
         Args:
           fpr: List of false positive rate values.
           tpr: List of true positive rate values.
-          threshold: List of threshold values.
+          threshold: List of threshold values. Positive infinite values, such
+            as the first threshold returned by ``sklearn.metrics.roc_curve``,
+            are replaced with a largest finite threshold plus 1, because
+            metadata is stored in JSON.
 
         Raises:
           ValueError: If the lists ``fpr``, ``tpr`` and ``threshold`` are not the same length.
@@ -296,6 +300,12 @@ class ClassificationMetrics(Artifact):
             raise ValueError(
                 f'Length of fpr, tpr and threshold must be the same. Got lengths {len(fpr)}, {len(tpr)} and {len(threshold)} respectively.'
             )
+
+        # JSON cannot represent infinity. Use the largest finite threshold + 1,
+        # as scikit-learn did before version 1.3.
+        finite = [t for t in threshold if math.isfinite(t)]
+        replacement = max(finite, default=0.0) + 1
+        threshold = [replacement if t == math.inf else t for t in threshold]
 
         for i in range(len(fpr)):
             self.log_roc_data_point(
