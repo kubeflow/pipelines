@@ -20,6 +20,19 @@ func NewAPIRunStorageState(value APIRunStorageState) *APIRunStorageState {
 	return &value
 }
 
+var apiRunStorageStateDefault APIRunStorageState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STORAGESTATE_AVAILABLE"`), &apiRunStorageStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m APIRunStorageState) Default() APIRunStorageState {
+	return apiRunStorageStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated APIRunStorageState.
 func (m APIRunStorageState) Pointer() *APIRunStorageState {
 	return &m

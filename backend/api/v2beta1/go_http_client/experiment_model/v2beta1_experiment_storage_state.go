@@ -24,6 +24,19 @@ func NewV2beta1ExperimentStorageState(value V2beta1ExperimentStorageState) *V2be
 	return &value
 }
 
+var v2beta1ExperimentStorageStateDefault V2beta1ExperimentStorageState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STORAGE_STATE_UNSPECIFIED"`), &v2beta1ExperimentStorageStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2beta1ExperimentStorageState) Default() V2beta1ExperimentStorageState {
+	return v2beta1ExperimentStorageStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2beta1ExperimentStorageState.
 func (m V2beta1ExperimentStorageState) Pointer() *V2beta1ExperimentStorageState {
 	return &m
