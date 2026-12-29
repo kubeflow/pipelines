@@ -676,6 +676,61 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(values, {job: 'item'})
         self.assertEqual(raw, data)
 
+    def test_workspace_dictionary_key(self) -> None:
+        workspace = os.path.abspath('workspace')
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            workspace_root=workspace,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def inspect_keys(values: dict, raw: dict) -> list:
+            return [values, raw]
+
+        key = dsl.WORKSPACE_PATH_PLACEHOLDER + '/file'
+
+        @dsl.pipeline
+        def example(raw: dict) -> list:
+            return inspect_keys(values={key: 'item'}, raw=raw).output
+
+        data = {key: 'item'}
+        values, raw = example(raw=data).output
+        self.assertEqual(values, {os.path.join(workspace, 'file'): 'item'})
+        self.assertEqual(raw, data)
+
+    def test_static_list_context(self) -> None:
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            enable_caching=True,
+        )
+
+        @dsl.component(install_kfp_package=False)
+        def inspect_items(values: list, job: str) -> list:
+            return [values, job]
+
+        token = dsl.PIPELINE_JOB_ID_PLACEHOLDER
+
+        @dsl.pipeline
+        def direct(raw: str) -> list:
+            return inspect_items(values=[token, raw], job=token).output
+
+        @dsl.pipeline
+        def inner(items: list) -> list:
+            return inspect_items(values=items, job=token).output
+
+        @dsl.pipeline
+        def outer(raw: str) -> list:
+            return inner(items=[raw, token]).output
+
+        for pipeline, index in [(direct, 0), (outer, 1)]:
+            with self.subTest(pipeline=pipeline.name):
+                values, job = pipeline(raw=token).output
+                self.assertNotEqual(job, token)
+                self.assertEqual(values[index], job)
+                self.assertEqual(values[1 - index], token)
+
     def test_forwarded_context(self) -> None:
         local.init(
             local.SubprocessRunner(use_venv=False),

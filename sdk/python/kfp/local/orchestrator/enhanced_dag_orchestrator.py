@@ -529,8 +529,13 @@ def _run_parallel_for_task(
         else:
             iteration_key = f'{iteration_task_name}-{param_iter.item_input}'
             io_store.put_parent_input(iteration_key, item)
-            if item_channels is not None:
-                io_store.authored_inputs[iteration_key] = item_channels
+            channels = (
+                item_channels[i]
+                if isinstance(item_channels, list)
+                else item_channels
+            )
+            if channels is not None:
+                io_store.authored_inputs[iteration_key] = channels
             iteration_task_spec = (
                 task_spec_utils.create_parameter_loop_iteration_task_spec(
                     task_spec, iteration_key

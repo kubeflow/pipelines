@@ -202,7 +202,15 @@ def resolve_self_references_in_executor_input(
     # Use the original channels and the consuming task's context in one
     # pass so placeholder-like text in an inserted value remains literal.
     for name, channels in (forwarded_constants or {}).items():
-        if name in parameters:
+        if name not in parameters:
+            continue
+        if isinstance(channels, list):
+            for index, bindings in enumerate(channels):
+                if bindings is not None:
+                    parameters[name][index] = resolve_collection(
+                        parameters[name][index], bindings
+                    )
+        else:
             parameters[name] = resolve_collection(parameters[name], channels)
 
     local_channels = {
@@ -275,8 +283,15 @@ def _expand_workspace_paths(
         for item in value.list_value.values:
             _expand_workspace_paths(item, include_string=True)
     elif kind == 'struct_value':
-        for field in value.struct_value.fields.values():
-            _expand_workspace_paths(field, include_string=True)
+        fields = value.struct_value.fields
+        for key in list(fields):
+            _expand_workspace_paths(fields[key], include_string=True)
+            expanded = _replace_workspace_path(key)
+            if expanded != key:
+                if expanded in fields:
+                    raise ValueError(f'Duplicate workspace key: {expanded}')
+                fields[expanded].CopyFrom(fields[key])
+                del fields[key]
 
 
 def _replace_workspace_path(text: str) -> str:

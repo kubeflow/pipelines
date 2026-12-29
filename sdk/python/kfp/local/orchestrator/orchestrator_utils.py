@@ -359,13 +359,25 @@ class OrchestratorUtils:
         inputs: pipeline_spec_pb2.TaskInputsSpec,
         io_store: io.IOStore,
     ) -> io.AuthoredInputs:
-        """Carry the original channel bindings through parameter renames."""
-        return {
-            name: io_store.authored_inputs[binding.component_input_parameter]
-            for name, binding in inputs.parameters.items()
-            if binding.HasField('component_input_parameter')
-            and binding.component_input_parameter in io_store.authored_inputs
-        }
+        """Track authored inputs and individual static list items."""
+        forwarded: io.AuthoredInputs = {}
+        for name, binding in inputs.parameters.items():
+            if binding.HasField('component_input_parameter'):
+                source = binding.component_input_parameter
+                if source in io_store.authored_inputs:
+                    forwarded[name] = io_store.authored_inputs[source]
+            elif binding.HasField('parameter_list'):
+                items = [
+                    {}
+                    if item.HasField('constant')
+                    else io_store.authored_inputs.get(
+                        item.component_input_parameter
+                    )
+                    for item in binding.parameter_list.items
+                ]
+                if any(item is not None for item in items):
+                    forwarded[name] = items
+        return forwarded
 
     @classmethod
     def make_dag_io_store(
