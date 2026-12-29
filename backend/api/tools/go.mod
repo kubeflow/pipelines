@@ -51,7 +51,7 @@ require (
 	github.com/go-openapi/swag/typeutils v0.31.0 // indirect
 	github.com/go-openapi/swag/yamlutils v0.31.0 // indirect
 	github.com/go-openapi/validate v1.1.0 // indirect
-	github.com/go-swagger/go-swagger v0.37.0 // indirect
+	github.com/go-swagger/go-swagger v0.38.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.6.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect

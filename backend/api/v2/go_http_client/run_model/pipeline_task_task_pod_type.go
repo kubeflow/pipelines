@@ -20,6 +20,19 @@ func NewPipelineTaskTaskPodType(value PipelineTaskTaskPodType) *PipelineTaskTask
 	return &value
 }
 
+var pipelineTaskTaskPodTypeDefault PipelineTaskTaskPodType
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNSPECIFIED"`), &pipelineTaskTaskPodTypeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m PipelineTaskTaskPodType) Default() PipelineTaskTaskPodType {
+	return pipelineTaskTaskPodTypeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated PipelineTaskTaskPodType.
 func (m PipelineTaskTaskPodType) Pointer() *PipelineTaskTaskPodType {
 	return &m

@@ -107,8 +107,8 @@ github.com/go-openapi/validate v1.1.0 h1:vGI/uQhFC4FhZUe+RXyqgtrACSD7EQginyUjeBZ
 github.com/go-openapi/validate v1.1.0/go.mod h1:1Ci5xOve+2KTliGc1zv75D3Fc09Fj6ktCzORb1Isk9U=
 github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
 github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=
-github.com/go-swagger/go-swagger v0.37.0 h1:yxVvv0vupKClCAVysoyKvEPmU49puJyDlLaF6uHV+AE=
-github.com/go-swagger/go-swagger v0.37.0/go.mod h1:8cq3GB4lHEr1BAdLVwxS0f8vRuPp1CwrIPgFQlCKLls=
+github.com/go-swagger/go-swagger v0.38.0 h1:uo07D1yl+i9ctWCJ1biQBBrM5ZFArQeMNrki6ClFbPQ=
+github.com/go-swagger/go-swagger v0.38.0/go.mod h1:6NR8XNqZrlsmf/b0nGwUIXwE8l2q778EiBCzHvDMkrY=
 github.com/go-test/deep v1.0.3 h1:ZrJSEWsXzPOxaZnFteGEfooLba+ju3FYIbOrS+rQd68=
 github.com/go-test/deep v1.0.3/go.mod h1:wGDj63lr65AM2AQyKZd/NYHGb0R+1RLqB8NKt3aSFNA=
 github.com/go-viper/mapstructure/v2 v2.6.0 h1:UMNJPL8AWYJALWOsrdHf90VZIHi0WB1ICFrIlbUrtWs=
