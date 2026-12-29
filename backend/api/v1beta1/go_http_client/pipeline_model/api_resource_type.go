@@ -20,6 +20,19 @@ func NewAPIResourceType(value APIResourceType) *APIResourceType {
 	return &value
 }
 
+var apiResourceTypeDefault APIResourceType
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNKNOWN_RESOURCE_TYPE"`), &apiResourceTypeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m APIResourceType) Default() APIResourceType {
+	return apiResourceTypeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated APIResourceType.
 func (m APIResourceType) Pointer() *APIResourceType {
 	return &m

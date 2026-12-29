@@ -20,6 +20,19 @@ func NewAPIExperimentStorageState(value APIExperimentStorageState) *APIExperimen
 	return &value
 }
 
+var apiExperimentStorageStateDefault APIExperimentStorageState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STORAGESTATE_UNSPECIFIED"`), &apiExperimentStorageStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m APIExperimentStorageState) Default() APIExperimentStorageState {
+	return apiExperimentStorageStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated APIExperimentStorageState.
 func (m APIExperimentStorageState) Pointer() *APIExperimentStorageState {
 	return &m
