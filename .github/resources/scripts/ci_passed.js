@@ -20,6 +20,42 @@ const {recoveryPreflight, idleFailedHead} = require('./ci_recovery_preflight');
 const {discoveryPolicy, queueEnabled} = require('./merge_queue_policy');
 const {withConditionalRequests} = require('./github_conditional_requests');
 
+function isRateLimitError(error) {
+  const headers = error?.response?.headers || {};
+  const remaining = String(headers['x-ratelimit-remaining'] ?? '');
+  const retryAfter = String(headers['retry-after'] ?? '');
+  return error?.status === 429 ||
+    (error?.status === 403 &&
+      (remaining === '0' || retryAfter !== '' ||
+        /(?:secondary |API )rate limit/i.test(error.message || '')));
+}
+
+async function retryRateLimited(operation, {core, onRateLimit, maxAttempts = 3,
+  now = Date.now, sleep = delay => new Promise(resolve => setTimeout(resolve, delay))} = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isRateLimitError(error)) throw error;
+      onRateLimit?.(error);
+      if (attempt === maxAttempts) throw error;
+      const headers = error?.response?.headers || {};
+      const retryAfter = Number(headers['retry-after']) * 1000;
+      const reset = Number(headers['x-ratelimit-reset']) * 1000;
+      const delay = Math.max(
+        Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
+        Number.isFinite(reset) && reset > now() ? reset - now() : 0,
+        1000,
+      );
+      core?.warning(`GitHub API quota exhausted; retrying in ${Math.ceil(delay / 1000)} seconds.`);
+      await sleep(Math.min(delay, 600000));
+    }
+  }
+  throw lastError;
+}
+
 async function settleAll(promises) {
   // Keep the request-accounting scope alive until sibling reads and their
   // pagination finish, even after a rejection. Preserve Promise.all's first
@@ -432,13 +468,33 @@ function failedCompletion(context) {
       .includes(context.payload.workflow_run?.conclusion);
 }
 
-async function prepare({github, context, core, recovery, root = process.env.GITHUB_WORKSPACE}) {
+async function prepare({github, context, core, recovery, root = process.env.GITHUB_WORKSPACE, sleep}) {
   const starting = context.eventName === 'workflow_run' &&
     ['requested', 'in_progress'].includes(context.payload.action);
   let pr;
+  let rateLimitObserved = false;
   try {
-    pr = await resolve(github, context, recovery, {allowListedWorkflowPR: starting});
+    pr = await retryRateLimited(
+      () => resolve(github, context, recovery, {allowListedWorkflowPR: starting}),
+      {core, sleep, onRateLimit: () => { rateLimitObserved = true; }},
+    );
   } catch (error) {
+    if (rateLimitObserved) {
+      const eventPR = context.payload.pull_request;
+      const runPR = context.payload.workflow_run?.pull_requests?.find(
+        candidate => candidate.head?.sha === context.payload.workflow_run?.head_sha,
+      );
+      const number = eventPR?.number || recovery?.number || runPR?.number;
+      const head = eventPR?.head?.sha || context.payload.workflow_run?.head_sha || recovery?.head;
+      if (number && head) {
+        core.warning('PR resolution remained unavailable after rate-limit retries; handing off to finalization.');
+        core.setOutput('pr_number', String(number));
+        core.setOutput('head_sha', head);
+        core.setOutput('snapshot', eventPR ? snapshot(eventPR) : '');
+        core.setOutput('resolution_deferred', 'true');
+      }
+      throw error;
+    }
     const sha = context.payload.pull_request?.head.sha || context.payload.workflow_run?.head_sha || recovery?.head;
     if (sha && context.payload.pull_request?.merged !== true) await github.rest.repos.createCommitStatus({
       ...context.repo, sha, context: 'ci-passed', state: 'failure',
@@ -550,7 +606,7 @@ async function prepare({github, context, core, recovery, root = process.env.GITH
 }
 
 async function finalize({github, context, core, number, head, before, preparationSucceeded = false, validationReady = false,
-  preparedResult = '',
+  preparedResult = '', resolutionDeferred = false,
   root = process.env.GITHUB_WORKSPACE}) {
   if (!number || !head) return;
   let original = {number: Number(number), head: {sha: head}};
@@ -660,6 +716,10 @@ async function finalize({github, context, core, number, head, before, preparatio
       const merged = await readPR(github, context, Number(number));
       if (merged.merged) return;
     } catch (retryError) {
+      if (resolutionDeferred) {
+        core.warning(`Cannot verify PR state after deferred resolution; preserving the existing head status: ${retryError.message}`);
+        throw error;
+      }
       // Still unreadable; fall through and fail closed.
     }
     await publish(github, context, original, 'failure', errorReason);
@@ -819,4 +879,5 @@ async function finalizeMergedRecovery({github, context, core, number, head, befo
 const revalidating = operation => options => withConditionalRequests(options.github, () => operation(options));
 
 module.exports = {prepareMergedRecovery, finalizeMergedRecovery, revokeStaleGreens, snapshot, resolve, freshAfter,
+  isRateLimitError, retryRateLimited,
   recoveryCandidates: revalidating(recoveryCandidates), prepare: revalidating(prepare), finalize: revalidating(finalize)};
