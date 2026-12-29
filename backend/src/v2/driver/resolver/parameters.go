@@ -637,6 +637,9 @@ func resolveParameterComponentInputParameter(
 		}
 	}
 
+	// This can occur when a runtime config has a "None" optional value.
+	// Return ErrResolvedParameterNull so the caller can handle optional
+	// defaults or required-parameter validation.
 	val := selected.GetValue()
 	if val == nil {
 		return nil, ErrResolvedParameterNull
