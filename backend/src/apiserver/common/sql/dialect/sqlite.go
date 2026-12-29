@@ -102,7 +102,8 @@ func (sqliteDialect) FinalizeSelect(builder sq.SelectBuilder) (string, []interfa
 	return builder.ToSql()
 }
 
-// SelectForUpdate is a no-op: SQLite has no concurrent-writer story (tests only).
+// SelectForUpdate is a no-op: SQLite has no row locks, and write transactions
+// hold the database's lock from BEGIN.
 func (sqliteDialect) SelectForUpdate(query string) string {
 	return query
 }

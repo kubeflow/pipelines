@@ -298,6 +298,24 @@ describe('SideNav', () => {
     await waitFor(() => expect(isCollapsed()).toBe(false));
   });
 
+  it('shows recurring runs unless the API server reports them unsupported', () => {
+    // An older API server reports no capabilities; nothing may disappear for it.
+    const withoutCapabilities = renderSideNav(RoutePage.PIPELINES);
+    expect(
+      withoutCapabilities.renderResult.container.querySelector('#recurringRunsBtn'),
+    ).not.toBeNull();
+    withoutCapabilities.renderResult.unmount();
+
+    const unsupported = renderSideNav(RoutePage.PIPELINES, {
+      buildInfo: {
+        ...defaultProps.buildInfo,
+        capabilities: { recurring_runs: { supported: false, reason: 'No scheduler.' } },
+      },
+    });
+    expect(unsupported.renderResult.container.querySelector('#recurringRunsBtn')).toBeNull();
+    expect(unsupported.renderResult.container.querySelector('#runsBtn')).not.toBeNull();
+  });
+
   it('populates the display build information using the default props', () => {
     const { instance, renderResult } = renderSideNav(RoutePage.PIPELINES);
     expect(renderResult.asFragment()).toMatchSnapshot();

@@ -36,6 +36,13 @@ on:
       - 'backend/**'
       - 'test/presubmit-backend-test.sh'
       - 'test/validate-ownership-projected-token.sh'
+      # Run by the KFP runtime job on both of its executors.
+      - 'test_data/sdk_compiled_pipelines/valid/**'
+      # The KFP runtime job installs the SDK from this commit.
+      - 'sdk/python/**'
+      # Built into a wheel by the kfp-local-e2e-test job. UI-only changes are covered by
+      # the merge queue.
+      - 'local/**'
 
 
 concurrency:
@@ -191,3 +198,85 @@ jobs:
     - name: Validate live run-scoped projected-token authentication
       shell: bash
       run: test/validate-ownership-projected-token.sh
+
+  kfp-runtime-tests:
+    name: KFP runtime without Kubernetes
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    # The subprocess executor uses the Python on PATH. The test pipelines pin
+    # packages that do not install on newer versions.
+    - name: Set up the Python the test pipelines are written for
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    # Runs pipelines without a cluster, on the Docker and subprocess executors.
+    - name: Run the KFP runtime against Docker and as host processes
+      env:
+        # Fail, not skip, without Docker or Python.
+        KFP_REQUIRE_DOCKER: 'true'
+        KFP_REQUIRE_PYTHON: 'true'
+        KFP_RUNTIME_E2E: '1'
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        # One wheel of the checked-out SDK, which every component installs.
+        uv build --package kfp --wheel --out-dir "$RUNNER_TEMP/sdk"
+        KFP_PACKAGE_PATH="$(ls "$RUNNER_TEMP"/sdk/kfp-*.whl)"
+        export KFP_PACKAGE_PATH
+        go test -v -count=1 -timeout 60m \
+          ./backend/src/v2/runtime/... \
+          ./backend/src/apiserver/kfpruntime/... \
+          ./backend/test/kfp_runtime/...
+
+  kfp-local-e2e-test:
+    name: kfp local from its wheel
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version-file: frontend/.nvmrc
+        cache: npm
+        cache-dependency-path: |
+          frontend/package-lock.json
+          frontend/server/package-lock.json
+
+    # Also used by the subprocess executor to run components.
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    # The only test of the real wheel, API server and UI together.
+    - name: Build the wheel and run the kfp-local end-to-end test
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        make -C local test-e2e-wheel PYTHON_VERSION=3.11

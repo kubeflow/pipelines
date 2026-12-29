@@ -3,8 +3,9 @@
 ## Summary
 
 The proposal is to run a standalone Kubeflow Pipelines (KFP) API server and UI locally, without
-requiring Kubernetes, SeaweedFS, or a database server. Users would install an additional `kfp-local`
-Python package and run `kfp local ui`, then submit pipelines through the existing SDK or UI.
+requiring Kubernetes, SeaweedFS, or a database server. Users would install the SDK with its `local`
+extra, `pip install "kfp[local]"`, and run `kfp local ui`, then submit pipelines through the
+existing SDK or UI.
 
 This requires moving pipeline orchestration out of workflow-engine-specific abstractions and into a
 KFP-owned runtime. The runtime would initially execute tasks through subprocess and Docker plugins,
@@ -54,6 +55,10 @@ select the new runtime, while existing deployments default to Argo. Each worker 
 its executor, and the selected backend is persisted for the run so a configuration change cannot
 silently reroute unfinished work.
 
+Two API server settings make the selection. `Runtime.Engine` is `argo` (the default) or `kfp`.
+`Runtime.Executor`, such as `docker`, is required with `kfp` and rejected with `argo`. The server
+does not start with an unknown or contradictory combination.
+
 ### Phase 1: Local Execution
 
 #### Architecture
@@ -68,21 +73,22 @@ flowchart TD
     Browser[Browser] --> UI[Node.js UI backend]
     UI --> API
     API --> DB[(SQLite metadata)]
-    Coordinator -->|Poll pending runs| DB
+    Coordinator -->|Poll runs, keep attempt state| DB
+    Coordinator -->|Record tasks and artifacts| API
     subgraph Worker[Single worker: embedded or independent]
-        Coordinator[Run coordinator] --> Queue[Ready-task priority queue]
-        Queue --> Tasks[Task dispatcher]
-        Tasks --> Executor[Workload executor plugin]
+        Coordinator[Run coordinator] -->|Ready tasks, within its capacity| Executor[Workload executor plugin]
         Coordinator --> Workspace[Workspace provisioner plugin]
     end
     Executor --> Process[Subprocess]
     Executor --> Docker[Docker]
     Workspace --> Directory[Pipeline run workspace]
-    Executor --> Publication[Result and artifact publication]
-    Publication --> DB
-    Publication --> Blobs[Local blob storage]
+    Worker -->|Artifacts and finished logs| Blobs[Local blob storage]
     UI --> Blobs
 ```
+
+The diagram shows the first implementation, which starts ready tasks first come, first served. The
+retry priority described under [Scheduling](#scheduling) is
+[deferred](#deferred-from-the-first-implementation).
 
 ##### Execution Flow
 
@@ -112,6 +118,10 @@ the pipeline specifies no delay, and never retry sooner than its configured back
 become eligible only after that delay, preventing persistent infrastructure failures from hogging
 the queue. Backoff does not occupy execution capacity.
 
+A retry policy can set a maximum duration. The clock starts when the first attempt is submitted, not
+while it waits for capacity, and keeps running across worker restarts. Once the time is up, no
+further retry is launched.
+
 The database remains authoritative, so pending work and retry eligibility can be reconstructed after
 a restart.
 
@@ -137,9 +147,9 @@ self-contained local installation, while retaining MySQL and PostgreSQL as alter
 production deployment can use either with a production-ready executor plugin.
 
 With SQLite, the supported layouts are an API server with an embedded worker, or an API server and
-one independent worker sharing the database on the same host. SQLite WAL mode and bounded busy
-handling must accommodate concurrent API and worker writes; sharing the database file between hosts
-is unsupported.
+one independent worker sharing the database on the same host. SQLite WAL (write-ahead logging) mode
+and bounded busy handling must accommodate concurrent API and worker writes; sharing the database
+file between hosts is unsupported.
 
 Artifacts are stored through the existing object-store abstraction with a filesystem-backed blob
 implementation and `file://` pipeline roots, including a local default pipeline root. The API
@@ -151,19 +161,34 @@ remain separate from artifact storage. When requested by a pipeline, a workspace
 directory for the run's tasks. Normal artifacts are still published to the object store; shared
 runtime code handles artifact staging and transfer.
 
+In a local installation both are directories on the host, but they serve different purposes:
+
+|                   | Pipeline run workspace                | Blob storage                                  |
+| ----------------- | ------------------------------------- | --------------------------------------------- |
+| Purpose           | Working directory shared by the tasks | Lasting record of what the tasks produced     |
+| Holds             | Any files the tasks write             | Artifacts and the logs of finished tasks      |
+| Tracked by KFP    | No                                    | Yes, with a database record, URI, and lineage |
+| Visible in the UI | No                                    | Yes                                           |
+| How tasks use it  | Directly, as a path                   | KFP copies files in and out                   |
+| Scope             | One run, if its pipeline requests one | All runs                                      |
+| Lifetime          | Removed after the run                 | Kept                                          |
+| On Kubernetes     | PersistentVolumeClaim                 | Object store, such as SeaweedFS, S3, or GCS   |
+
 ##### Metadata Schema
 
-The proposal is to extend the `run_details` table with execution metadata and keep temporary
-coordination state in runtime-specific tables.
+The runtime keeps its state in two new tables and leaves the existing tables unchanged.
 
-Add these nullable columns to `run_details` so executor and workspace information belongs to the run
-and can be exposed through its API and UI:
+**`runtime_runs`** has one row per run of the new runtime. It is created and deleted in the same
+transaction as the run:
 
-| New column             | Type                    | Purpose                                                                   |
-| ---------------------- | ----------------------- | ------------------------------------------------------------------------- |
-| `ExecutorType`         | Nullable string         | Resolved executor selection; non-null for runs managed by the new runtime |
-| `WorkspaceProvisioner` | Nullable string         | Provisioner selected when the pipeline requests a workspace               |
-| `WorkspaceReference`   | Nullable versioned JSON | Provisioner-owned handle for the pipeline run workspace                   |
+| Column                 | Type                    | Purpose                                                      |
+| ---------------------- | ----------------------- | ------------------------------------------------------------ |
+| `RunUUID`              | UUID, primary key       | The run in `run_details`                                     |
+| `ExecutorType`         | String                  | Executor, recorded when the run is first executed            |
+| `WorkspaceProvisioner` | Nullable string         | Provisioner selected when the pipeline requests a workspace  |
+| `WorkspaceReference`   | Nullable versioned JSON | Provisioner-owned handle for the pipeline run workspace      |
+
+A separate table avoids altering `run_details`, which is large and busy in existing installations.
 
 **`runtime_tasks`** is a new table and has one row per non-terminal task, combining scheduling and
 current-attempt state rather than retaining execution history. Like Argo workflow CRs, it holds
@@ -174,44 +199,94 @@ durable but temporary coordination state needed for execution and recovery:
 | `TaskUUID`           | UUID, primary key       | References `tasks.UUID`                                                                                                 |
 | `RunUUID`            | UUID                    | References `run_details.UUID`; identifies the owning run                                                                |
 | `AttemptUUID`        | Nullable UUID, unique   | Current execution identity, assigned before submission                                                                  |
-| `State`              | Enum                    | Current scheduling or execution phase, through finalization                                                             |
+| `State`              | Enum                    | Phase of the current attempt: `SUBMITTING`, `BACKOFF`, `RUNNING` or `RETRY_DECIDED`                                     |
 | `RetryCount`         | Integer                 | Task retries used; recovery and internal executor retries do not increment it                                           |
 | `NextEligibleAt`     | Nullable timestamp      | Earliest dispatch time for a scheduled retry                                                                            |
+| `FirstSubmittedAt`   | Nullable timestamp      | When the task's first attempt was submitted; the retry policy's maximum duration is counted from it                     |
 | `ExecutionRequest`   | Nullable versioned JSON | Resolved request, immutable within an attempt; uses credential references rather than resolved secrets or access tokens |
 | `ExecutionReference` | Nullable versioned JSON | Backend-owned workload reference, absent until known                                                                    |
 
-`State` covers dependency waiting, readiness, in-flight execution, retry backoff, recovery, and
-finalization. The task's hierarchy, inputs, cache fingerprint, and API-visible state reuse existing
-`tasks` columns. Skipped and cached tasks are finalized without launching a workload, removing any
-existing runtime row in the same transaction.
+The states are explained under [Task and Attempt Lifecycle](#task-and-attempt-lifecycle). The task's
+hierarchy, inputs, cache fingerprint, and API-visible state reuse existing `tasks` columns. Skipped
+and cached tasks are finalized without launching a workload and never have a runtime row.
 
-Executor configuration is global in this proposal. Recording the selected executor in `run_details`
+Executor configuration is global in this proposal. Recording the selected executor in `runtime_runs`
 makes it visible to users and accommodates future per-run selection without introducing that API
-now. The recorded selection remains fixed while the run has unfinished work. On restart, if the
-configured executor differs from a run's recorded executor, fail the unfinished run with an explicit
-executor-mismatch error rather than resume it through the new executor.
+now. The recorded selection remains fixed while the run has unfinished work. A worker configured
+with a different executor refuses to start and lists the unfinished runs. Restarting it with the
+original executor continues them.
 
 Task outputs are provisional until the task succeeds: they are not eligible for downstream execution
 or cache reuse. Publication uses attempt-scoped artifact identities so repeating it does not create
 new artifact records. Artifact bytes and logs stay in blob storage.
 
-After success or failure, retain the runtime row until workload termination, durable log retention,
-and required cleanup are confirmed. Then finalize the task's public state and delete its
-`runtime_tasks` row in one transaction. Results and task-linked log references remain in the
-existing tables. An attempt finishing does not trigger this deletion if the task will retry or still
-needs recovery or cleanup.
+A cached result is reused only on the executor that produced it and, for subprocess, only with the
+same Python interpreter and version, because the same task can produce different results elsewhere.
+Caching on Argo and user-supplied cache keys work as before.
+
+When a task ends, its public state is recorded first. The runtime row is deleted afterward, once the
+workload has terminated, its logs are durably retained, and cleanup is complete. A failed cleanup is
+retried without holding back the result or downstream tasks. Results and task-linked log references
+remain in the existing tables.
 
 Reject new-runtime run deletion until the run is terminal, workloads have stopped, and required
 execution and workspace cleanup is complete. Return a failed-precondition error with recovery
-guidance; automated deletion skips such runs. Check and delete atomically against dispatch, retries,
-and cleanup, preserving recovery references until safe. Argo deletion is unchanged.
+guidance; automated deletion skips such runs. Argo deletion is unchanged.
 
-In addition to the references shown in the table, a composite foreign key `(TaskUUID, RunUUID)`
-references `tasks(UUID, RunUUID)` so the task and owning run cannot disagree.
+Neither table declares a foreign key, because creating one would lock `run_details` or `tasks`.
 
-Phase 1 adds the nullable run columns and `runtime_tasks` in all deployments, including Argo-backed
-deployments. Only the new runtime populates them; existing Argo rows retain null values and need no
-backfill.
+Only a server that runs the new runtime creates the tables. A deployment on Argo Workflows has
+neither the tables nor any queries on them, and existing runs need no backfill. It only looks up
+whether the tables exist when it deletes or terminates something.
+
+If the new runtime has used the database, an Argo-backed server uses the tables to recognize its
+runs. It does not delete or terminate those runs, or delete an experiment while one of them is
+unfinished. This also works if the new runtime is enabled while the Argo-backed server is running.
+
+##### Task and Attempt Lifecycle
+
+A container task has one `runtime_tasks` row. Each retry replaces the previous attempt in that row:
+
+```mermaid
+stateDiagram-v2
+    [*] --> SUBMITTING: First attempt recorded
+    SUBMITTING --> RUNNING: Workload launched
+    RUNNING --> RETRY_DECIDED: Failed, retry allowed
+    RETRY_DECIDED --> BACKOFF: Failed attempt cleaned up
+    BACKOFF --> RUNNING: Wait over, workload launched
+    RUNNING --> [*]: Result recorded, row deleted
+```
+
+- `SUBMITTING`: the first attempt is recorded and waiting to launch.
+- `RUNNING`: the workload is launched.
+- `RETRY_DECIDED`: the attempt failed and is being cleaned up before its retry.
+- `BACKOFF`: the retry is recorded and waiting to launch.
+
+An attempt can also end without running, for example if its launch fails or its run is stopped.
+Just before each launch, the coordinator checks that the run is not being stopped and, for a retry,
+that the policy's maximum duration has not passed.
+
+Each state is saved before the work that depends on it. If a worker stops, the next one uses the
+saved state to continue:
+
+| The worker stopped while the task was  | What the next worker does                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Created, with no attempt recorded      | Fails the task, because its resolved inputs were not saved                                 |
+| Waiting for capacity or backoff        | Keeps waiting, then launches it                                                            |
+| Being launched in Docker               | Finds the container, or launches one if there is none                                      |
+| Being launched as a subprocess         | Launches it, or fails the task if a process may already exist                              |
+| Running in Docker                      | Finds the container and waits for it                                                       |
+| Running as a subprocess                | Uses its result if it had already finished; otherwise ends it and applies the retry policy |
+| Between a failed attempt and its retry | Cleans up the failed attempt, then continues with the retry                                |
+| Finished, but not cleaned up           | Cleans up without changing the result                                                      |
+
+Three other cases:
+
+- **Unknown outcome.** If the worker cannot tell whether a workload is still running, it keeps the
+  row and does not launch the workload again.
+- **Stopped run.** Nothing more is launched, running workloads are stopped, and their logs are kept.
+- **Importer.** It has no workload or runtime row. An interrupted import is repeated without
+  duplicating its artifact.
 
 #### Frontend and Logs
 
@@ -275,8 +350,9 @@ without requiring workflow objects or Argo compilation in the new runtime.
 Initially, plugins are built-in Go implementations. The following interfaces describe the required
 boundaries; exact type definitions and package placement may be refined during implementation.
 
-The request types reuse pipeline-spec messages and `json.RawMessage`. A request sets exactly one of
-`Process` or `Container`. Opaque data is versioned and backend-owned.
+The request types reuse pipeline-spec messages and `json.RawMessage`. Both executors receive the
+component's container specification; subprocess runs its command and ignores its image. Opaque data
+is versioned and backend-owned.
 
 ```go
 // ExecutorCapabilities declares supported execution features and recovery guarantees.
@@ -301,10 +377,9 @@ type TaskAttemptIdentity struct {
     AttemptID string
 }
 
-// TaskExecutionRequest is immutable within an attempt and sets exactly one execution spec.
+// TaskExecutionRequest is immutable within an attempt.
 type TaskExecutionRequest struct {
     Identity             TaskAttemptIdentity
-    Process              *ProcessSpec
     Container            *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec
     ExecutorInput        *pipelinespec.ExecutorInput
     OutputParameterTypes map[string]pipelinespec.ParameterType_ParameterTypeEnum
@@ -317,14 +392,6 @@ type ExecutionReference struct {
     Version  int
     Identity TaskAttemptIdentity
     Data     json.RawMessage
-}
-
-// ProcessSpec describes a host process without requiring a container image.
-type ProcessSpec struct {
-    Command   []string
-    Args      []string
-    Env       map[string]string
-    Resources *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_ResourceSpec
 }
 
 // ExecutionTarget describes where a provisioner must make a workspace accessible.
@@ -419,13 +486,16 @@ The plugin data contracts are:
 
 | Contract                           | Contents                                                                                                                                                                                       |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Task request                       | Stable run, task-instance, and attempt identities; a typed process or container specification; resolved inputs and expected outputs; environment, resources, and optional workspace attachment |
+| Task request                       | Stable run, task-instance, and attempt identities; the container specification; resolved inputs and expected outputs; environment, resources, and optional workspace attachment                |
 | Execution reference                | Backend identity and versioned backend-owned data needed to locate the workload                                                                                                                |
 | Task result                        | Success or a user-workload/infrastructure failure, including whether the failure is fatal, output values or durable references, and diagnostics                                                |
-| Workspace request                  | Stable workspace identity and pipeline run storage requirements                                                                                                                                |
+| Workspace request                  | Stable workspace identity                                                                                                                                                                      |
 | Workspace reference and attachment | A durable storage identity and access information for the execution target, such as a directory or bind mount                                                                                  |
 | Cancellation result                | Confirmed termination, termination still pending, or an unknown outcome                                                                                                                        |
 | Execution log source               | Task/attempt identity and access to live or durably retained stdout and stderr                                                                                                                 |
+
+The requested workspace size and volume settings do not apply to a host directory, so the request
+omits them. A volume-backed provisioner would add them.
 
 Requests must not contain `model.Run`, `PipelineJob`, the full DAG, upstream task collections, or
 database clients. Reuse typed IR values such as `ExecutorInput` where appropriate. The framework
@@ -435,11 +505,12 @@ need.
 `CheckRequirements` validates installation and backend access, such as checking that the Docker CLI
 is installed and the Docker daemon is reachable for the Docker executor. Run submission
 synchronously validates requirements for every task, including nested DAGs, loop bodies, and all
-conditional branches, against `ExecutorCapabilities`. Unsupported requirements produce a structured
-API error identifying the task, requirement, executor, and corrective action; the SDK surfaces it
-and the UI displays it as input validation. The coordinator repeats this shared validation before
-execution to catch configuration changes. New requirements extend this check, not plugin-specific
-validators. Workspace compatibility uses the provisioner list described below.
+conditional branches, against `ExecutorCapabilities`. Unsupported requirements produce an
+invalid-argument API error whose message names the task, requirement, executor, and corrective
+action; the SDK surfaces it and the UI displays it as input validation. The coordinator repeats this
+shared validation before execution to catch configuration changes. New requirements extend this
+check, not plugin-specific validators. Workspace compatibility uses the provisioner list described
+below.
 
 `SupportedWorkspaceProvisioners` lists compatible plugins by their `Type()` values; an empty list
 means the executor does not support pipeline run workspaces. When a pipeline requests a workspace,
@@ -561,9 +632,9 @@ The coordinator reads the retry policy from the run's persisted pipeline IR and 
 defaults, rather than storing another copy per task. It honors the retry budget and backoff
 settings. A zero or absent retry count means no retries. A nonzero user-program exit is a failure;
 environment setup, input staging, and backend execution errors are errors. Explicit `OnFailure`,
-`OnError`, `Always`, and `OnTransientError` policies select the corresponding outcomes, with the
-last limited to errors known to be transient. An unspecified policy defaults to `OnError`, matching
-KFP's bundled Argo default.
+`OnError` and `Always` policies select the corresponding outcomes. An unspecified policy defaults to
+`OnError`, matching KFP's bundled Argo default. `OnTransientError` behaves like `OnError`, because
+executors already mark errors that a retry cannot fix as fatal, and those are never retried.
 
 Fatal failures bypass automatic retry policies, including `Always`. They require a user-requested
 pipeline-run retry.
@@ -588,48 +659,87 @@ case StaleAttemptReport:
 }
 ```
 
+#### Deferred From the First Implementation
+
+The first implementation of Phase 1 leaves these parts of the design for later:
+
+- **Retry priority.** Infrastructure retries wait out their backoff but have no priority over new
+  work.
+- **Strict capacity at startup.** The worker resumes interrupted runs before starting new ones, but
+  does not first find every workload that is still running. More tasks than the executor's capacity
+  can briefly run at once.
+- **Stopping a retry at the maximum duration.** Argo Workflows stops a retry that is still running
+  when the time is up. Here it runs to completion.
+- **Retrying a run.** `RetryRun` is rejected and reported as unsupported through the `run_retry`
+  capability. The user creates a new run instead.
+- **Recovering a task before its first attempt.** If the worker stops after creating a task but
+  before recording an attempt, the task fails. The user creates a new run.
+- **On-demand garbage collection with an independent worker.** The API server rejects the request as
+  not implemented. Restarting the worker collects garbage instead. `kfp local` is unaffected,
+  because it embeds the worker.
+- **Run details.** The executor and workspace provisioner are recorded but not shown yet.
+
 ### Phase 2: Package the Local Experience
 
-Publish `kfp-local` as a separate Python package with platform-specific wheels for Linux and macOS
-on amd64 and ARM64. The wheels contain the compiled Go binaries, compiled Node.js backend, and
-browser UI assets. Users need Node.js for the UI and Docker for Docker execution, but do not need Go
-or frontend build tools. Component images must support the Docker host's CPU architecture, or Docker
-must be configured to emulate it.
+Publish the server as a separate Python package, `kfp-local`, with platform-specific wheels for
+Linux and macOS on amd64 and ARM64. Users install it through an SDK extra,
+`pip install "kfp[local]"`, not by name. Keeping the binaries out of the SDK's own wheel means a
+plain `pip install kfp` stays small and platform-independent. The SDK's `all` extra does not include
+`local`.
+
+The wheels contain the compiled Go binaries, compiled Node.js backend, and browser UI assets. Users
+need Node.js for the UI and Docker for Docker execution, but do not need Go or frontend build tools.
+Component images must support the Docker host's CPU architecture, or Docker must be configured to
+emulate it.
 
 Decommissioning the Node.js UI server and consolidating its functionality into the Go API server
 would simplify packaging and remove the UI's Node.js runtime dependency. This would benefit the
 local experience but is outside the scope of this KEP.
 
-The SDK adds a `local` CLI command group that lazily delegates to the optional `kfp-local` package,
-with an installation message when it is absent. The package declares the minimum SDK version
-providing that integration and uses its own Python module namespace, separate from the existing
-`kfp.local` module.
+The SDK adds a `local` CLI command group that lazily delegates to the `kfp-local` package, with an
+installation message naming the extra when it is absent. The SDK and the package are released
+together under one version and pin each other exactly. The package's module is `kfp_local`, separate
+from the existing `kfp.local` module.
+
+An unrelated project for the v1 SDK previously used the name `kfp-local` on PyPI, and its owner
+handed it over. Its 1.x releases are not this package.
 
 A user can start KFP and submit an existing compiled pipeline:
 
 ```shell
-pip install kfp-local
+pip install "kfp[local]"
 kfp local ui
 ```
 
-The launcher prints the API endpoint. In another terminal, configure the existing SDK client:
+The launcher prints the API endpoint. The existing SDK client connects to the running local
+instance when it is given `local` as its host:
+
+```python
+from kfp import client
+
+api = client.Client(host="local")
+api.create_run_from_pipeline_package("pipeline.yaml")
+```
+
+`KF_PIPELINES_ENDPOINT=local` and `kfp --endpoint local` do the same. With `local`, the client:
+
+- Uses the addresses that the launcher recorded, without contacting a cluster.
+- Links runs to the instance's UI.
+- Ignores authentication settings in the environment, because the instance has no authentication.
+- Reports an error if no instance is running, or lists the addresses if several are.
+
+Other hosts, and clients without a host, behave as before. To reach a remote server whose hostname
+is literally `local`, use `https://local`.
+
+For tools that read the environment, `kfp local env` prints the same endpoints:
 
 ```shell
 eval "$(kfp local env)"
 ```
 
-`kfp local env` emits shell-quoted exports for `KF_PIPELINES_ENDPOINT` and
-`KF_PIPELINES_UI_ENDPOINT` for the running local instance. Standard output contains only those
-exports; diagnostics go to standard error. Missing or ambiguous instances produce an explicit error
-and no exports, without starting a server. Client defaults and explicit host overrides are
-unchanged.
-
-```python
-from kfp import client
-
-api = client.Client()
-api.create_run_from_pipeline_package("pipeline.yaml")
-```
+It emits shell-quoted exports for `KF_PIPELINES_ENDPOINT` and `KF_PIPELINES_UI_ENDPOINT`. If the
+instance has no UI, it unsets `KF_PIPELINES_UI_ENDPOINT` instead. Diagnostics go to standard error.
+If no instance or several are running, it reports an error and emits no exports.
 
 `kfp local ui` starts the API server, worker, and UI, then opens the browser after readiness unless
 `--no-browser` is set. It always prints the URL; browser-opening failures produce a warning without
@@ -641,7 +751,9 @@ documented for the published wheels.
 
 Local API, gRPC, and UI listeners bind to loopback; remote binding is unsupported initially. HTTP
 endpoints enforce local `Host` and browser-origin allowlists without requiring `Origin` from SDK
-clients.
+clients. Other applications on the machine also use loopback addresses, so being local is not enough
+to be allowed. The UI server accepts browser requests only from its own pages. The API server
+accepts them from its own origin and those listed in `Runtime.AllowedOrigins`.
 
 #### Migration
 
