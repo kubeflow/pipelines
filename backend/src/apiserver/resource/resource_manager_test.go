@@ -612,7 +612,7 @@ func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err = manager.prepareJobWorkflow(ctx, job)
+	_, err = manager.prepareJobWorkflow(ctx, job, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }

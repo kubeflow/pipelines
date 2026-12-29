@@ -304,7 +304,7 @@ func (k *PipelineStoreKubernetes) CreatePipelineAndPipelineVersion(pipeline *mod
 		return nil, nil, err
 	}
 
-	pipelineVersion, err = k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion)
+	pipelineVersion, err = k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion, false)
 	if err != nil {
 		message := fmt.Sprintf("%s The pipeline %q (ID %s) was created. Upload the corrected version to this pipeline.",
 			pipelineVersionCreateSizeMessage, pipeline.Name, pipeline.UUID)
@@ -412,12 +412,16 @@ func (k *PipelineStoreKubernetes) UpdatePipelineVersionStatus(pipelineVersionId 
 }
 
 func (k *PipelineStoreKubernetes) CreatePipelineVersion(pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error) {
+	return k.createPipelineVersion(pipelineVersion, false)
+}
+
+func (k *PipelineStoreKubernetes) createPipelineVersion(pipelineVersion *model.PipelineVersion, stored bool) (*model.PipelineVersion, error) {
 	pipeline, err := k.GetPipeline(pipelineVersion.PipelineId)
 	if err != nil {
 		return nil, err
 	}
 
-	return k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion)
+	return k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion, stored)
 }
 
 // GetDefaultPipelineVersion returns spec.defaultVersionName when set, otherwise the newest version.
@@ -878,8 +882,12 @@ func (k *PipelineStoreKubernetes) getK8sPipelineVersion(ctx context.Context, pip
 	return &pipelineVersions.Items[0], nil
 }
 
-func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.Context, pipeline *model.Pipeline, pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error) {
-	k8sPipelineVersion, err := v2beta1.FromPipelineVersionModel(*pipeline, *pipelineVersion)
+func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.Context, pipeline *model.Pipeline, pipelineVersion *model.PipelineVersion, stored bool) (*model.PipelineVersion, error) {
+	fromModel := v2beta1.FromPipelineVersionModel
+	if stored {
+		fromModel = v2beta1.FromStoredPipelineVersionModel
+	}
+	k8sPipelineVersion, err := fromModel(*pipeline, *pipelineVersion)
 	if err != nil {
 		var userError *util.UserError
 		if errors.As(err, &userError) {
@@ -917,6 +925,9 @@ func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.
 		return nil, util.NewInternalServerError(err, "Failed to create the pipeline version")
 	}
 
+	if stored {
+		return k8sPipelineVersion.ToStoredModel()
+	}
 	return k8sPipelineVersion.ToModel()
 }
 

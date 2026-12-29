@@ -1609,4 +1609,15 @@ func TestReadStoredKubernetesVersionAfterUpgrade(t *testing.T) {
 	saved, err := store.GetPipelineVersion(string(version.UID))
 	require.NoError(t, err)
 	require.NotContains(t, string(saved.PipelineSpec), "futureField")
+
+	// Namespace export must read the same version as the catalog API.
+	var exported []*model.PipelineVersion
+	err = store.WalkTransferCatalog(ctx, version.Namespace,
+		func(*model.Pipeline, string) error { return nil },
+		func(v *model.PipelineVersion) error {
+			exported = append(exported, v)
+			return nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, []*model.PipelineVersion{saved}, exported)
 }

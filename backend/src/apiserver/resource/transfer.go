@@ -264,6 +264,7 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 	if !plan.ExternalCatalog {
 		return nil
 	}
+	store := r.pipelineStore.(*storage.PipelineStoreKubernetes)
 	b := plan.Bundle
 	for i := range b.Pipelines {
 		p := b.Pipelines[i]
@@ -313,7 +314,7 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 				break
 			}
 		}
-		if _, err := kubernetesmodel.FromPipelineVersionModel(parentModel, v); err != nil {
+		if _, err := kubernetesmodel.FromStoredPipelineVersionModel(parentModel, v); err != nil {
 			return util.NewInvalidInputErrorWithDetails(err, "Pipeline version cannot be represented in the destination Kubernetes catalog")
 		}
 		// During preview a new parent has no CR yet; its version cannot collide.
@@ -348,14 +349,13 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 		}
 		v.Tags = tagsWithReceipt(v.Tags, receipt)
 		v.UUID = "" // The destination API server assigns the Kubernetes UID.
-		created, err := r.pipelineStore.CreatePipelineVersion(&v)
+		created, err := store.CreateTransferPipelineVersion(&v)
 		if err != nil {
 			return err
 		}
 		plan.ReplaceID("version", receipt.TargetID, created.UUID)
 	}
 	if apply {
-		store := r.pipelineStore.(*storage.PipelineStoreKubernetes)
 		for _, p := range b.Pipelines {
 			receipt := plan.Receipt("pipeline", p.UUID)
 			if p.DefaultVersionId != "" && !plan.Existing[receipt.Key] {
@@ -369,11 +369,12 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 }
 
 func sameTransferSpec(a, b model.LargeText) bool {
-	x, err := template.NewV2SpecTemplate([]byte(a), template.TemplateOptions{})
+	opts := template.TemplateOptions{StoredSpec: true}
+	x, err := template.NewV2SpecTemplate([]byte(a), opts)
 	if err != nil {
 		return false
 	}
-	y, err := template.NewV2SpecTemplate([]byte(b), template.TemplateOptions{})
+	y, err := template.NewV2SpecTemplate([]byte(b), opts)
 	if err != nil {
 		return false
 	}
@@ -404,7 +405,7 @@ func (r *ResourceManager) transferScheduleWorkflow(ctx context.Context, plan *hi
 	}
 	validationJob.PipelineId = ""
 	validationJob.PipelineVersionId = ""
-	prepared, err := r.prepareJobWorkflow(ctx, &validationJob)
+	prepared, err := r.prepareJobWorkflow(ctx, &validationJob, true)
 	if err != nil {
 		return nil, err
 	}

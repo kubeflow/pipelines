@@ -1984,7 +1984,7 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
 		}
 	}
-	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
+	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2015,7 +2015,8 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.
-func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job) (*scheduledworkflow.ScheduledWorkflow, error) {
+// A namespace transfer can supply an inline spec saved by an earlier server.
+func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job, storedInline bool) (*scheduledworkflow.ScheduledWorkflow, error) {
 	// Create a new ScheduledWorkflow at the ScheduledWorkflow client.
 	k8sNamespace := job.Namespace
 	if k8sNamespace == "" {
@@ -2038,7 +2039,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		var err error
 		// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 		// Update the job.PipelineSpec if an existing pipeline version is used.
-		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec, false)
+		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec, storedInline)
 		if err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a recurring run with an invalid pipeline spec manifest")
 		}

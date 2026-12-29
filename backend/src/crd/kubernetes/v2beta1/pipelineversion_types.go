@@ -103,6 +103,16 @@ type PipelineVersionList struct {
 }
 
 func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion) (*PipelineVersion, error) {
+	return fromPipelineVersionModel(pipeline, pipelineVersion, template.TemplateOptions{})
+}
+
+// FromStoredPipelineVersionModel converts an archived version using the same
+// compatibility rules as reads from the Kubernetes catalog.
+func FromStoredPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion) (*PipelineVersion, error) {
+	return fromPipelineVersionModel(pipeline, pipelineVersion, template.TemplateOptions{StoredSpec: true})
+}
+
+func fromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion, opts template.TemplateOptions) (*PipelineVersion, error) {
 	if pipelineVersion.Name == "" {
 		return nil, util.NewInvalidInputError("pipeline version name must not be empty")
 	}
@@ -116,7 +126,7 @@ func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.Pip
 		return nil, err
 	}
 
-	v2Spec, err := template.NewV2SpecTemplate([]byte(string(pipelineVersion.PipelineSpec)), template.TemplateOptions{})
+	v2Spec, err := template.NewV2SpecTemplate([]byte(pipelineVersion.PipelineSpec), opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse the pipeline spec: %w", err)
 	}
