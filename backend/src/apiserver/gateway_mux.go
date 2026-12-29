@@ -20,6 +20,7 @@ func newGatewayMux(matcher runtime.HeaderMatcherFunc, marshaler runtime.Marshale
 	return runtime.NewServeMux(
 		// Route the same HTTP method that upstream authorization evaluated.
 		runtime.WithDisableHTTPMethodOverride(),
+		runtime.WithDisablePathLengthFallback(),
 		runtime.WithIncomingHeaderMatcher(matcher),
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, marshaler),
 	)
