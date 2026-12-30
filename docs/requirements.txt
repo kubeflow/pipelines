@@ -1,4 +1,4 @@
-docutils>=0.23.1
+docutils>=0.23.2
 sphinx>=9.2.0,<10.0.0
 furo>=2025.12.19
 myst-parser>=5.2.1,<6.0.0
