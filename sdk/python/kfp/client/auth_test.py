@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import os
+from pathlib import Path
+import stat
+import tempfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
@@ -21,6 +26,205 @@ from kfp.client import auth
 
 
 class TestAuth(parameterized.TestCase):
+
+    @parameterized.named_parameters(('new_cache', False),
+                                    ('existing_cache', True))
+    def test_iap_credential_cache_is_private_before_token_reuse(self, existing):
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            cache = directory / 'credentials.json'
+            if existing:
+                directory.mkdir(parents=True, mode=0o755)
+                directory.chmod(0o755)
+                cache.write_text(
+                    json.dumps({
+                        'audience': {
+                            'other_client_id': 'oauth-client',
+                            'other_client_secret': 'client-secret',
+                            'refresh_token': 'refresh-token',
+                        }
+                    }))
+                cache.chmod(0o644)
+            old_umask = os.umask(0o022)
+            try:
+                with patch.object(
+                        auth, 'LOCAL_KFP_CREDENTIAL', str(cache)), patch.object(
+                            auth,
+                            'get_refresh_token_from_client_id',
+                            return_value=('refresh-token', True)
+                        ) as get_refresh, patch.object(
+                            auth,
+                            'id_token_from_refresh_token',
+                            return_value='id-token') as refresh_id_token:
+                    token, reused = auth.get_auth_token('audience',
+                                                        'oauth-client',
+                                                        'client-secret')
+            finally:
+                os.umask(old_umask)
+
+            self.assertEqual((token, reused), ('id-token', True))
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+            self.assertEqual(
+                json.loads(cache.read_text())['audience']['refresh_token'],
+                'refresh-token',
+            )
+            self.assertEqual(get_refresh.call_count, 0 if existing else 1)
+            refresh_id_token.assert_called_once_with('oauth-client',
+                                                     'client-secret',
+                                                     'refresh-token',
+                                                     'audience')
+
+    def test_iap_credential_cache_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            directory.mkdir(parents=True)
+            target = Path(home) / 'other.json'
+            target.write_text('{}')
+            cache = directory / 'credentials.json'
+            cache.symlink_to(target)
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaisesRegex(PermissionError, 'symbolic link'):
+                    auth.get_auth_token('audience', None, None)
+            self.assertEqual(target.read_text(), '{}')
+
+    def test_iap_credential_cache_rejects_symlinked_directory(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home) / 'other'
+            target.mkdir(mode=0o755)
+            target.chmod(0o755)
+            config = Path(home) / '.config'
+            config.mkdir()
+            (config / 'kfp').symlink_to(target, target_is_directory=True)
+            cache = config / 'kfp' / 'credentials.json'
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                with self.assertRaises(OSError):
+                    auth.get_auth_token('audience', None, None)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+
+    def test_iap_credential_cache_is_bound_to_verified_directory(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX directory descriptors are required')
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / '.config'
+            directory = config / 'kfp'
+            directory.mkdir(parents=True)
+            cache = directory / 'credentials.json'
+            cache.write_text(
+                json.dumps({
+                    'audience': {
+                        'other_client_id': 'oauth-client',
+                        'other_client_secret': 'client-secret',
+                        'refresh_token': 'original-token',
+                    }
+                }))
+            attacker = Path(home) / 'attacker'
+            attacker.mkdir()
+            (attacker / 'credentials.json').write_text(
+                json.dumps({
+                    'audience': {
+                        'other_client_id': 'oauth-client',
+                        'other_client_secret': 'client-secret',
+                        'refresh_token': 'attacker-token',
+                    }
+                }))
+            real_islink = os.path.islink
+            swapped = False
+
+            def swap_before_cache_open(path):
+                nonlocal swapped
+                if path == str(cache) and not swapped:
+                    swapped = True
+                    directory.rename(config / 'moved')
+                    directory.symlink_to(attacker, target_is_directory=True)
+                return real_islink(path)
+
+            with (
+                    patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                    patch.object(
+                        auth.os.path,
+                        'islink',
+                        side_effect=swap_before_cache_open),
+                    patch.object(
+                        auth,
+                        'id_token_from_refresh_token',
+                        side_effect=lambda *args: args[2],
+                    ),
+            ):
+                token, reused = auth.get_auth_token('audience', 'oauth-client',
+                                                    'client-secret')
+            self.assertTrue(swapped)
+            self.assertEqual((token, reused), ('original-token', True))
+            self.assertEqual(
+                json.loads((attacker / 'credentials.json'
+                           ).read_text())['audience']['refresh_token'],
+                'attacker-token',
+            )
+
+    @parameterized.named_parameters(('read', False), ('write', True))
+    def test_iap_credential_cache_rejects_foreign_owner(self, write):
+        if os.name != 'posix':
+            self.skipTest('POSIX ownership checks are required')
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            directory.mkdir(parents=True)
+            cache = directory / 'credentials.json'
+            cache.write_text('{}')
+            cache.chmod(0o644)
+            real_fstat = os.fstat
+
+            def foreign_file(fd):
+                info = real_fstat(fd)
+                if stat.S_ISREG(info.st_mode):
+                    return SimpleNamespace(
+                        st_mode=info.st_mode, st_uid=info.st_uid + 1)
+                return info
+
+            with (
+                    patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                    patch.object(auth.os, 'fstat', side_effect=foreign_file),
+                    patch.object(auth.os, 'fchmod', wraps=os.fchmod) as chmod,
+                    patch.object(auth.json, 'load') as read_cache,
+            ):
+                with self.assertRaisesRegex(PermissionError, 'not owned'):
+                    if write:
+                        auth._write_local_credentials(
+                            {'audience': {
+                                'refresh_token': 'new'
+                            }})
+                    else:
+                        auth._read_local_credentials()
+            self.assertEqual(cache.read_text(), '{}')
+            self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o644)
+            self.assertEqual(chmod.call_count, 1)  # The directory only.
+            read_cache.assert_not_called()
+
+    def test_iap_credential_cache_rejects_foreign_directory_owner(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX ownership checks are required')
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home) / '.config' / 'kfp'
+            directory.mkdir(parents=True)
+            directory.chmod(0o755)
+            cache = directory / 'credentials.json'
+            cache.write_text('{}')
+            with (
+                    patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                    patch.object(
+                        auth.os, 'geteuid', return_value=os.geteuid() + 1),
+                    patch.object(auth.os, 'fchmod', wraps=os.fchmod) as chmod,
+                    patch.object(auth.json, 'load') as read_cache,
+            ):
+                with self.assertRaisesRegex(PermissionError, 'not owned'):
+                    auth._read_local_credentials()
+            chmod.assert_not_called()
+            read_cache.assert_not_called()
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
+            self.assertEqual(cache.read_text(), '{}')
 
     def test_is_ipython_return_false(self):
         mock = MagicMock()
