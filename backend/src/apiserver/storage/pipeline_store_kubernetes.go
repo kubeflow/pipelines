@@ -117,7 +117,7 @@ func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterConte
 		if len(resolvedTagFilters) > 0 {
 			match := true
 			for key, value := range resolvedTagFilters {
-				if k8sPipeline.Spec.Tags[key] != value {
+				if actual, ok := k8sPipeline.Spec.Tags[key]; !ok || actual != value {
 					match = false
 					break
 				}
@@ -690,7 +690,7 @@ func (k *PipelineStoreKubernetes) ListPipelineVersions(pipelineID string, opts *
 		if len(resolvedTagFilters) > 0 {
 			match := true
 			for key, value := range resolvedTagFilters {
-				if k8sPipelineVersion.Spec.Tags[key] != value {
+				if actual, ok := k8sPipelineVersion.Spec.Tags[key]; !ok || actual != value {
 					match = false
 					break
 				}

@@ -28,6 +28,13 @@ import (
 )
 
 func (c *workflowCompiler) AddKubernetesSpec(name string, kubernetesSpec *structpb.Struct) error {
+	// The platform spec is keyed by executor label, so a shared executor's
+	// config is identical for all its components.
+	owner := c.executorOwner(name)
+	if config, ok := c.kubernetesConfigs[owner]; ok && owner != name {
+		c.kubernetesConfigs[name] = config
+		return nil
+	}
 	k8sExecConfig, err := unmarshalKubernetesExecutorConfig(name, kubernetesSpec)
 	if err != nil {
 		return err

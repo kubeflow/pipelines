@@ -205,6 +205,10 @@ func (s *JobServer) CreateRecurringRun(ctx context.Context, request *apiv2.Creat
 		createJobRequests.Inc()
 	}
 
+	if err := s.resourceManager.IsAuthenticated(ctx); err != nil {
+		return nil, util.Wrap(err, "Failed to create a recurring run due to authentication error")
+	}
+
 	modelJob, err := toModelJob(request.GetRecurringRun())
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a recurring run due to conversion error")

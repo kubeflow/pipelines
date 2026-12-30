@@ -14,6 +14,7 @@
 # limitations under the License.
 # install requirements
 
+export UV_PYTHON=3.13
 pushd ../..
 uv sync --frozen --extra docs
 popd

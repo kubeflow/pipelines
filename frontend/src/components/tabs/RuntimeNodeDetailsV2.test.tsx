@@ -41,6 +41,8 @@ import {
 } from 'src/components/tabs/RuntimeNodeDetailsV2';
 import v2PvcYamlString from 'src/data/test/create_mount_delete_dynamic_pvc.yaml?raw';
 import { Apis, RateLimitError } from 'src/lib/Apis';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
+import { LIVE_LOG_RECONNECT_MS, LIVE_LOG_RENDER_MS } from 'src/hooks/useLiveTaskLog';
 import { OutputArtifactLoader } from 'src/lib/OutputArtifactLoader';
 import { getNodeRuntimeInfo } from 'src/lib/v2/DynamicFlow';
 import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
@@ -999,6 +1001,98 @@ describe('RuntimeNodeDetailsV2', () => {
     expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
     expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
     expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+  });
+
+  describe('on a server that streams the logs of tasks', () => {
+    const running = () => createTask({ state: PipelineTaskTaskState.RUNNING, pods: [] });
+    const view = (task: V2PipelineTask, supported = true) => (
+      <BuildInfoContext.Provider value={{ capabilities: { live_task_logs: { supported } } }}>
+        {taskView(task)}
+      </BuildInfoContext.Provider>
+    );
+    // Returns a response whose body the test writes to.
+    function openStream() {
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+      return {
+        response: new Response(body),
+        write: (text: string) => controller.enqueue(new TextEncoder().encode(text)),
+        end: () => controller.close(),
+      };
+    }
+    const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+    beforeEach(() => vi.useFakeTimers());
+
+    it('shows output while the task runs, and its saved log afterwards', async () => {
+      const stream = openStream();
+      const fetch = vi
+        .spyOn(window, 'fetch')
+        .mockResolvedValueOnce(unavailableLogSource())
+        .mockResolvedValueOnce(stream.response);
+      const { rerender } = render(view(running()));
+      fireEvent.click(screen.getByText('Logs'));
+      await advance(0);
+      expect(screen.getByText('Waiting for the task to write to its log.')).toBeVisible();
+
+      // It was not launched yet, so the log is asked for again.
+      await advance(LIVE_LOG_RECONNECT_MS);
+      expect(fetch.mock.calls[1][0]).toBe(
+        `apis/v2/runs/${TEST_RUN_ID}/nodes/${TEST_TASK_ID}/log?follow=true`,
+      );
+      stream.write('epoch 1\n');
+      await advance(LIVE_LOG_RENDER_MS);
+      expect(screen.queryByText('Waiting for the task to write to its log.')).toBeNull();
+      expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+
+      let saved!: (text: string) => void;
+      const readFile = vi
+        .spyOn(Apis, 'readFile')
+        .mockImplementation(() => new Promise((resolve) => (saved = resolve)));
+      rerender(
+        view(
+          createTask({
+            pods: [],
+            outputs: {
+              artifacts: [
+                {
+                  artifact_key: 'executor-logs',
+                  artifacts: [{ artifact_id: 'log', uri: 's3://bucket/log' }],
+                },
+              ],
+            },
+          }),
+        ),
+      );
+      await advance(20);
+      expect(readFile).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+      expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+      saved('epoch 1\ndone');
+      await advance(20);
+      expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops following when leaving the Logs tab', async () => {
+      const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(openStream().response);
+      render(view(running()));
+      fireEvent.click(screen.getByText('Logs'));
+      await advance(0);
+      fireEvent.click(screen.getByText('Task Details'));
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await advance(20_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks for no stream where logs are read by pod', async () => {
+      const fetch = vi.spyOn(window, 'fetch');
+      render(view(running(), false));
+      fireEvent.click(screen.getByText('Logs'));
+      await advance(20);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(screen.getByText('Failed to retrieve pod logs.')).toBeVisible();
+    });
   });
 
   it('cancels a pending read when leaving the Logs tab', async () => {
