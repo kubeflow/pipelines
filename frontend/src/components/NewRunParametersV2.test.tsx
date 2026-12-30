@@ -133,6 +133,78 @@ describe('NewRunParametersV2', () => {
     expect(initialParameterState.errorMessages).toEqual({ env: 'Missing parameter.' });
   });
 
+  it('computes valid initial state for optional parameters without default values', () => {
+    const initialParameterState = getInitialParameterState({
+      optInt: {
+        parameterType: ParameterType_ParameterTypeEnum.NUMBER_INTEGER,
+        isOptional: true,
+      },
+      optStr: {
+        parameterType: ParameterType_ParameterTypeEnum.STRING,
+        isOptional: true,
+      },
+      optEnv: {
+        parameterType: ParameterType_ParameterTypeEnum.STRING,
+        literals: ['dev', 'prod'],
+        isOptional: true,
+      },
+    });
+
+    expect(initialParameterState.isValid).toBe(true);
+    expect(initialParameterState.runtimeParameters).toEqual({});
+    expect(initialParameterState.updatedParameters).toEqual({});
+    expect(initialParameterState.errorMessages).toEqual({});
+  });
+
+  it('only marks required parameters missing defaults as invalid when optional parameters are present', () => {
+    const initialParameterState = getInitialParameterState({
+      optInt: {
+        parameterType: ParameterType_ParameterTypeEnum.NUMBER_INTEGER,
+        isOptional: true,
+      },
+      reqInt: {
+        parameterType: ParameterType_ParameterTypeEnum.NUMBER_INTEGER,
+        isOptional: false,
+      },
+    });
+
+    expect(initialParameterState.isValid).toBe(false);
+    expect(initialParameterState.runtimeParameters).toEqual({});
+    expect(initialParameterState.updatedParameters).toEqual({});
+    expect(initialParameterState.errorMessages).toEqual({ reqInt: 'Missing parameter.' });
+  });
+
+  it('renders optional parameter without default without Missing parameter error', () => {
+    const setIsValidInputSpy = vi.fn();
+    const props = {
+      titleMessage: 'default Title',
+      specParameters: {
+        optInt: {
+          parameterType: ParameterType_ParameterTypeEnum.NUMBER_INTEGER,
+          isOptional: true,
+        },
+        reqStr: {
+          parameterType: ParameterType_ParameterTypeEnum.STRING,
+          isOptional: false,
+        },
+      },
+      clonedRuntimeConfig: {},
+      handleParameterChange: vi.fn(),
+      setIsValidInput: setIsValidInputSpy,
+    };
+    render(<NewRunParametersV2 {...props} />);
+
+    // Only the required parameter should report a missing value initially.
+    expect(screen.getAllByText('Missing parameter.')).toHaveLength(1);
+
+    // Filling only the required parameter should make the form valid.
+    fireEvent.change(screen.getByLabelText('reqStr - string'), {
+      target: { value: 'hello' },
+    });
+    expect(screen.queryByText('Missing parameter.')).toBeNull();
+    expect(setIsValidInputSpy).toHaveBeenLastCalledWith(true);
+  });
+
   it('call convertInput function for string type with default value', () => {
     const handleParameterChangeSpy = vi.fn();
     const props = {
