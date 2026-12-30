@@ -130,6 +130,10 @@
 
 ## Bug fixes and other changes
 
+* Fix `local.init(workspace_root=...)` deleting the user-provided workspace
+  directory once a local pipeline run finishes. Only an auto-created temporary
+  workspace is removed now.
+
 * `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
 
 * `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
