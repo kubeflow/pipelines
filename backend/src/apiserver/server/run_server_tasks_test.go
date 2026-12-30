@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -631,8 +632,12 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 	assert.Equal(t, int32(1), artifactTasks.GetTotalSize())
 	assert.Equal(t, 1, len(artifactTasks.GetArtifactTasks()))
 
-	// Update task outputs to include an artifact reference in OutputArtifacts
-	_, err = runSrv.UpdateTask(ctxWithUser(),
+	// Both authorization and run-state checks need ownership only. The
+	// response must still include the artifact linked before the update.
+	counts := &countingTaskStore{TaskStoreInterface: clients.TaskStore()}
+	clients.SetTaskStore(counts)
+	runSrv = createRunServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	updated, err := runSrv.UpdateTask(ctxWithUser(),
 		&apiv2.UpdateTaskRequest{
 			RunId:  run.UUID,
 			TaskId: created.GetTaskId(),
@@ -642,7 +647,14 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 				State:   apiv2.PipelineTask_SUCCEEDED,
 				Outputs: &apiv2.PipelineTask_InputOutputs{},
 			}})
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.Zero(t, counts.singleCalls)
+	require.Equal(t, []string{created.GetTaskId(), created.GetTaskId()}, counts.requestedIDs)
+	require.Len(t, updated.GetOutputs().GetArtifacts(), 1)
+	output := updated.GetOutputs().GetArtifacts()[0]
+	require.Equal(t, "some-parent-task-output", output.GetArtifactKey())
+	require.Len(t, output.GetArtifacts(), 1)
+	require.Equal(t, "gs://bucket/model", output.GetArtifacts()[0].GetUri())
 
 	// Now fetch the run and ensure tasks are hydrated with inputs/outputs
 	fullView := apiv2.GetRunRequest_FULL
@@ -682,6 +694,61 @@ func TestTask_RunHydration_WithInputsOutputs_ArtifactsAndMetrics(t *testing.T) {
 		}
 	}
 
+}
+
+func TestTaskArtifactConversionSharesRepeatedValues(t *testing.T) {
+	artifact := &model.Artifact{UUID: "artifact", Metadata: model.JSONData{"kind": "model"}}
+	task := &model.Task{
+		InputArtifactsHydrated:  []model.TaskArtifactHydrated{{Value: artifact, Key: "input", Type: apiv2.IOType_COMPONENT_INPUT}},
+		OutputArtifactsHydrated: []model.TaskArtifactHydrated{{Value: artifact, Key: "output", Type: apiv2.IOType_OUTPUT}},
+	}
+	converted, err := toAPITask(task, nil)
+	require.NoError(t, err)
+	input := converted.GetInputs().GetArtifacts()[0]
+	output := converted.GetOutputs().GetArtifacts()[0]
+	require.Equal(t, "input", input.GetArtifactKey())
+	require.Equal(t, "output", output.GetArtifactKey())
+	require.Same(t, input.GetArtifacts()[0], output.GetArtifacts()[0])
+	wire, err := proto.Marshal(converted)
+	require.NoError(t, err)
+	var received apiv2.PipelineTask
+	require.NoError(t, proto.Unmarshal(wire, &received))
+	require.True(t, proto.Equal(converted, &received))
+	require.NotSame(t, received.GetInputs().GetArtifacts()[0].GetArtifacts()[0], received.GetOutputs().GetArtifacts()[0].GetArtifacts()[0])
+}
+
+// A full run page can repeat an artifact on many links. Count the wire
+// bytes without allocating a buffer for the full response.
+func TestTaskArtifactConversionKeepsAllLinksAcrossRuns(t *testing.T) {
+	shared := &model.Artifact{UUID: "model", URI: proto.String(strings.Repeat("x", 64<<10))}
+	makeRun := func(id string) *model.Run {
+		task := &model.Task{UUID: id + "-task", RunUUID: id}
+		for range 800 {
+			task.OutputArtifactsHydrated = append(task.OutputArtifactsHydrated, model.TaskArtifactHydrated{
+				Key: "models", Type: apiv2.IOType_OUTPUT, Value: shared,
+			})
+		}
+		return &model.Run{
+			UUID: id, PipelineSpec: model.PipelineSpec{PipelineVersionId: "version"},
+			Tasks: []*model.Task{task},
+		}
+	}
+	runs := toAPIRuns([]*model.Run{makeRun("first"), makeRun("second")})
+	require.Len(t, runs, 2)
+	var first *apiv2.Artifact
+	for _, run := range runs {
+		require.Nil(t, run.GetError())
+		require.Len(t, run.GetTasks(), 1)
+		groups := run.GetTasks()[0].GetOutputs().GetArtifacts()
+		require.Len(t, groups, 1)
+		artifacts := groups[0].GetArtifacts()
+		require.Len(t, artifacts, 800)
+		if first == nil {
+			first = artifacts[0]
+		}
+		require.Same(t, first, artifacts[799])
+	}
+	require.Greater(t, proto.Size(&apiv2.ListRunsResponse{Runs: runs}), 100<<20)
 }
 
 func TestTask_RunHydration_GroupsArtifactsByKeyAndIteration(t *testing.T) {
@@ -1580,4 +1647,65 @@ func TestGetRunDenialDoesNotHydrateTasks(t *testing.T) {
 	require.Nil(t, response)
 	require.Equal(t, 1, runs.getRunCalls)
 	require.Empty(t, runs.hydrateTaskHistory)
+}
+
+func TestUpdateTasksBulkSharesUnchangedArtifacts(t *testing.T) {
+	clients, manager, runID := seedOneRun(t)
+	defer clients.Close()
+	srv := createRunServer(manager)
+	artifact, err := clients.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: proto.String("s3://bucket/model"),
+		Metadata: model.JSONData{"note": strings.Repeat("x", 16<<10)},
+	})
+	require.NoError(t, err)
+	updates := make(map[string]*apiv2.PipelineTask)
+	for _, name := range []string{"left", "right"} {
+		id := createRunningTaskForBulkTest(t, srv, runID, name)
+		_, err := clients.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+			ArtifactID: artifact.UUID, TaskID: id, RunUUID: runID, ArtifactKey: name, Type: model.IOType(apiv2.IOType_COMPONENT_INPUT),
+		})
+		require.NoError(t, err)
+		updates[id] = &apiv2.PipelineTask{Name: name, State: apiv2.PipelineTask_SUCCEEDED}
+	}
+	response, err := srv.UpdateTasksBulk(context.Background(), &apiv2.UpdateTasksBulkRequest{RunId: runID, Tasks: updates})
+	require.NoError(t, err)
+	require.Len(t, response.Tasks, len(updates))
+	var first *apiv2.Artifact
+	for id, update := range updates {
+		links := response.Tasks[id].GetInputs().GetArtifacts()
+		require.Len(t, links, 1)
+		require.Equal(t, update.Name, links[0].ArtifactKey)
+		require.Len(t, links[0].Artifacts, 1)
+		value := links[0].Artifacts[0]
+		require.Equal(t, artifact.UUID, value.ArtifactId)
+		require.Equal(t, artifact.Metadata["note"], value.Metadata["note"].GetStringValue())
+		if first == nil {
+			first = value
+		}
+		require.Same(t, first, value, "retain one copy of unchanged metadata across task updates")
+	}
+	wire, err := proto.Marshal(response)
+	require.NoError(t, err)
+	var decoded apiv2.UpdateTasksBulkResponse
+	require.NoError(t, proto.Unmarshal(wire, &decoded))
+	require.True(t, proto.Equal(response, &decoded))
+}
+
+func TestBulkArtifactSnapshots(t *testing.T) {
+	artifactsByID := make(map[string]*apiv2.Artifact)
+	convert := func(id, note string) *apiv2.Artifact {
+		t.Helper()
+		cache := newTaskArtifactCache(artifactsByID)
+		artifact, err := cache.linkedArtifact(&model.Artifact{UUID: id, Metadata: model.JSONData{"note": note}})
+		require.NoError(t, err)
+		return artifact
+	}
+	first := convert("shared", "initial")
+	require.Same(t, first, convert("shared", "initial"))
+	changed := convert("shared", "updated")
+	require.NotSame(t, first, changed)
+	require.Equal(t, "initial", first.Metadata["note"].GetStringValue())
+	require.Equal(t, "updated", changed.Metadata["note"].GetStringValue())
+	require.Same(t, changed, convert("shared", "updated"))
+	require.NotSame(t, changed, convert("other", "updated"))
 }

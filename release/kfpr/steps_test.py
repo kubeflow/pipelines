@@ -1137,6 +1137,12 @@ class PublishSdksStepTest(QualifiedPublicationTest):
         )
         layout.start()
         self.addCleanup(layout.stop)
+        # Tags with kfp-local are covered by sdk_publication_test.
+        kfp_local = mock.patch.object(
+            steps, '_sdk_release_has_kfp_local', return_value=False
+        )
+        kfp_local.start()
+        self.addCleanup(kfp_local.stop)
         published = mock.patch.object(
             steps, '_is_pypi_version_published', return_value=False
         )
@@ -1676,8 +1682,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             )
             input_mock.assert_not_called()
 
-    def _sync_sdk_files(self, include_sdk: bool) -> tuple[str, str, str, str]:
-        """Sync 3.2.0 over a 3.1.0 checkout.
+    def _sync_sdk_files(
+        self, include_sdk: bool, files: dict[str, str] | None = None
+    ) -> tuple[str, str, str, str]:
+        """Sync 3.2.0 over a 3.1.0 checkout, which also has the given files.
+        Their contents at commit replace the ones given.
 
         Returns version.py as the version bump container saw it, then
         version.py, versions.json and SDK release notes at commit.
@@ -1709,6 +1718,11 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                     indent=4,
                 )
             )
+            files = {} if files is None else files
+            for relative, content in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
             state = core.ReleaseState(root / 'state.json')
             state.answers['skip_local_review'] = True
             state.answers['release_sha'] = 'a' * 40
@@ -1769,6 +1783,8 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 steps.step_sync_master(context)
 
             self.assertEqual(len(seen_by_bump), 1)
+            for relative in files:
+                files[relative] = (root / relative).read_text()
             return (
                 seen_by_bump[0],
                 version_file.read_text(),
@@ -1865,6 +1881,29 @@ class SyncMasterStepTest(QualifiedPublicationTest):
         self.assertEqual(
             [entry['title'] for entry in json.loads(docs_versions)], ['3.1.0']
         )
+
+    def test_sync_master_moves_kfp_local_with_the_sdk(self) -> None:
+        # They pin each other exactly, so they must move together.
+        def files(version: str) -> dict[str, str]:
+            return {
+                'sdk/python/pyproject.toml': (
+                    '[project.optional-dependencies]\n'
+                    f'local = ["kfp-local=={version}"]\n'
+                ),
+                'local/pyproject.toml': (
+                    '[project]\nname = "kfp-local"\n'
+                    f'dependencies = ["click>=8.1,<9", "kfp=={version}"]\n'
+                ),
+                'local/src/kfp_local/__init__.py': (
+                    f"CLI_PROTOCOL = 1\n__version__ = '{version}'\n"
+                ),
+            }
+
+        for include_sdk, expected in ((True, '3.2.0'), (False, '3.1.0')):
+            with self.subTest(include_sdk=include_sdk):
+                synced = files('3.1.0')
+                self._sync_sdk_files(include_sdk, synced)
+                self.assertEqual(synced, files(expected))
 
 
 class PrepareReleaseBranchStepTest(unittest.TestCase):
@@ -2866,6 +2905,19 @@ class UvReleasePackagesTest(unittest.TestCase):
                 'sdk/python/kfp/server_api/__init__.py': 'from kfp.version import __version__\n',
                 'sdk/python/kfp/kubernetes/__init__.py': 'from kfp.version import __version__\n',
                 '.github/resources/scripts/export_python_requirements.sh': '#!/bin/bash\n',
+                # kfp-local and the SDK pin each other exactly.
+                'sdk/python/pyproject.toml': (
+                    '[project.optional-dependencies]\n'
+                    'kubernetes = []\n'
+                    'local = ["kfp-local==2.17.0"]\n'
+                ),
+                'local/pyproject.toml': (
+                    '[project]\nname = "kfp-local"\n'
+                    'dependencies = ["click>=8.1,<9", "kfp==2.17.0"]\n'
+                ),
+                'local/src/kfp_local/__init__.py': (
+                    "CLI_PROTOCOL = 1\n__version__ = '2.17.0'\n"
+                ),
             }
             for relative, content in files.items():
                 path = root / relative
@@ -2889,6 +2941,19 @@ class UvReleasePackagesTest(unittest.TestCase):
             self.assertEqual((root / 'VERSION').read_text(), '2.18.0\n')
             self.assertIn(
                 '3.0.0', (root / 'sdk/python/kfp/version.py').read_text()
+            )
+            # The SDK's extra must move with it.
+            self.assertIn(
+                'local = ["kfp-local==3.0.0"]',
+                (root / 'sdk/python/pyproject.toml').read_text(),
+            )
+            self.assertIn(
+                '"click>=8.1,<9", "kfp==3.0.0"',
+                (root / 'local/pyproject.toml').read_text(),
+            )
+            self.assertEqual(
+                (root / 'local/src/kfp_local/__init__.py').read_text(),
+                "CLI_PROTOCOL = 1\n__version__ = '3.0.0'\n",
             )
             self.assertEqual(
                 runner.run.call_args_list[:2],
