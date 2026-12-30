@@ -1811,3 +1811,35 @@ func TestListK8sPipelineVersions_FilterParity(t *testing.T) {
 		}
 	})
 }
+
+func TestReadStoredKubernetesVersionAfterUpgrade(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "Test")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+	cached, direct := getClient()
+	ctx := context.Background()
+	var version v2beta1.PipelineVersion
+	require.NoError(t, cached.Get(ctx, client.ObjectKey{Namespace: "Test", Name: "test-pipeline-version-3"}, &version))
+	version.Spec.PlatformSpec = &v2beta1.IRSpec{Value: map[string]interface{}{
+		"platforms": map[string]interface{}{"kubernetes": map[string]interface{}{"futureField": true}},
+	}}
+	require.NoError(t, cached.Update(ctx, &version))
+	// The admission path for new versions remains strict.
+	_, err := version.ToModel()
+	require.ErrorContains(t, err, "invalid platform spec")
+	store := NewPipelineStoreKubernetes(cached, direct)
+	saved, err := store.GetPipelineVersion(string(version.UID))
+	require.NoError(t, err)
+	require.NotContains(t, string(saved.PipelineSpec), "futureField")
+
+	// Namespace export must read the same version as the catalog API.
+	var exported []*model.PipelineVersion
+	err = store.WalkTransferCatalog(ctx, version.Namespace,
+		func(*model.Pipeline, string) error { return nil },
+		func(v *model.PipelineVersion) error {
+			exported = append(exported, v)
+			return nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, []*model.PipelineVersion{saved}, exported)
+}
