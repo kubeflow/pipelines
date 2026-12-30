@@ -83,6 +83,60 @@ class NamespaceIsolationCredentialWaitTest(unittest.TestCase):
             'deployment/kubeflow-pipelines-profile-controller', result.stdout
         )
 
+    def test_existing_namespace_is_left_untouched(self):
+        result = self._run("""
+            kubectl() {
+                if [[ "$*" == "get namespace "* ]]; then
+                    echo namespace/test-profile-1
+                else
+                    echo "unexpected modification"
+                fi
+            }
+            create_profile test-profile-1 test-user-1@example.com
+        """)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('refusing to reuse namespace', result.stdout)
+        self.assertNotIn('unexpected modification', result.stdout)
+
+    def test_recreation_requires_new_namespace_and_key(self):
+        for uid, key, success in (
+            ('old-uid', 'new-key', False),
+            ('new-uid', 'old-key', False),
+            ('new-uid', '', False),
+            ('new-uid', 'new-key', True),
+        ):
+            with self.subTest(uid=uid, key=key):
+                result = self._run(f"""
+                    recreated=false
+                    kubectl() {{
+                        case "$*" in
+                            "get namespace "*) if $recreated; then echo "{uid}"; else echo old-uid; fi ;;
+                            "get secret "*) if $recreated; then echo "{key}"; else echo old-key; fi ;;
+                            "delete profile "*) recreated=true ;;
+                            "wait --for=delete "*) ;;
+                            *) return 1 ;;
+                        esac
+                    }}
+                    create_profile() {{ "$recreated"; }}
+                    wait_for_credentials() {{ :; }}
+                    wait_for_only_key() {{ [[ -n "$2" ]]; }}
+                    verify_profile_recreation
+                """)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertNotIn('old-key', result.stderr)
+                self.assertNotIn('new-key', result.stderr)
+
+    def test_stale_listing_cannot_pass(self):
+        result = self._run("""
+            CREDENTIAL_TIMEOUT_SECONDS=1
+            CREDENTIAL_POLL_INTERVAL_SECONDS=1
+            kubectl() { cat >/dev/null; return 1; }
+            wait_for_only_key test-profile-1 sample-identifier
+        """)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('single active key', result.stdout)
+        self.assertNotIn('sample-identifier', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
