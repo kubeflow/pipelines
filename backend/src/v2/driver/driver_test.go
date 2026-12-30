@@ -1080,9 +1080,13 @@ func Test_addModelcarsToPodSpec_distinctURIsWithSameLegacyPath(t *testing.T) {
 	// knows /oci paths fails to stat it, and its completion file there also stops the sidecar.
 	for _, sidecar := range podSpec.Containers[1:] {
 		assert.Contains(t, sidecar.VolumeMounts, k8score.VolumeMount{Name: "oci-legacy-0", MountPath: sharedLegacyPath})
-		script := sidecar.Command[2]
-		assert.Contains(t, script, `{ ln -s models "`+sharedLegacyPath+`/models" 2>/dev/null || true; }`)
-		assert.Contains(t, script, `|| [ -f "`+sharedLegacyPath+`/launcher-complete" ]`)
+		mountPath := sidecar.VolumeMounts[0].MountPath
+		assert.Equal(t, []string{"sh", "-c",
+			`ln -s /proc/$$$$/root/models "` + mountPath + `/models" && ` +
+				`{ ln -s models "` + sharedLegacyPath + `/models" 2>/dev/null || true; } && ` +
+				`echo "Running Modelcar container. Other images share ` + sharedLegacyPath + `, so launchers and SDKs that only use /oci paths cannot load this model." && ` +
+				`until [ -f "` + mountPath + `/launcher-complete" ] || [ -f "` + sharedLegacyPath + `/launcher-complete" ]; do sleep 1; done`,
+		}, sidecar.Command)
 	}
 
 	mountVolumes := map[string]string{}
