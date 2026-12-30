@@ -44,17 +44,22 @@ func runRequestBody(size int) string {
 }
 
 func TestGatewayBodyAllocations(t *testing.T) {
-	body := runRequestBody(64 << 10)
+	// AllocsPerRun rounds down to whole allocations. Measure a batch so
+	// variation in decoder pool reuse cannot mask one saved copy per request.
+	const batch = 32
+	body := runRequestBody(1024)
 	allocs := func(m runtime.Marshaler) float64 {
-		return testing.AllocsPerRun(10, func() {
-			var run *apiv2.Run
-			if err := m.NewDecoder(strings.NewReader(body)).Decode(&run); err != nil {
-				t.Fatal(err)
+		return testing.AllocsPerRun(32, func() {
+			for range batch {
+				var run *apiv2.Run
+				if err := m.NewDecoder(strings.NewReader(body)).Decode(&run); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
 	old, got := allocs(common.CustomMarshaler()), allocs(requestMarshaler())
-	require.Less(t, got, old, "the gateway should avoid allocating a second request-sized JSON value")
+	require.GreaterOrEqual(t, old-got, float64(batch)/2, "expected to avoid a second JSON allocation per request")
 }
 
 type gatewayBodyServer struct {
