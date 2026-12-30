@@ -2186,6 +2186,7 @@ func Test_provisionOutputs(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			originalSpec := proto.Clone(test.outputsSpec)
 			outputs := provisionOutputs(
 				test.pipelineRoot,
 				test.taskName,
@@ -2193,6 +2194,7 @@ func Test_provisionOutputs(t *testing.T) {
 				test.outputURISalt,
 				test.publishOutput,
 			)
+			assert.True(t, proto.Equal(originalSpec, test.outputsSpec), "provisionOutputs must not mutate the shared component output spec")
 			assert.NotNil(t, outputs)
 			assert.NotNil(t, outputs.Artifacts)
 			assert.NotNil(t, outputs.Parameters)
