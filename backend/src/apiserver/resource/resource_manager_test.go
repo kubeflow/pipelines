@@ -536,7 +536,7 @@ func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }
@@ -612,7 +612,7 @@ func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err = manager.prepareJobWorkflow(ctx, job)
+	_, err = manager.prepareJobWorkflow(ctx, job, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }
@@ -3988,6 +3988,119 @@ func TestRetryRunTaskLookupFailureLeavesRunAndPodsUnchanged(t *testing.T) {
 	assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
 	assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
 	assert.Zero(t, pods.deletes)
+}
+
+type completedRetryRead struct {
+	storage.RunStoreInterface
+}
+
+func (s completedRetryRead) GetRunWithoutTasks(ctx context.Context, id string) (*model.Run, error) {
+	// Model a read that succeeded just before the request ended.
+	return s.RunStoreInterface.GetRunWithoutTasks(context.WithoutCancel(ctx), id)
+}
+
+func TestRetryRunCanceledBeforeDecompression(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer stop()
+	for _, tc := range []struct {
+		name          string
+		ctx           context.Context
+		code          codes.Code
+		readCompleted bool
+	}{
+		{"read/canceled", canceled, codes.Canceled, false},
+		{"read/expired", expired, codes.DeadlineExceeded, false},
+		{"decompression/canceled", canceled, codes.Canceled, true},
+		{"decompression/expired", expired, codes.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, manager, run := initWithOneTimeFailedRunCompressed(t)
+			defer store.Close()
+			before, err := manager.GetRun(run.UUID)
+			require.NoError(t, err)
+			if tc.readCompleted {
+				manager.runStore = completedRetryRead{manager.runStore}
+			}
+			manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: errors.New("unexpected task lookup")}
+			pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+			manager.k8sCoreClient = pods
+
+			err = manager.RetryRun(tc.ctx, run.UUID)
+			require.ErrorIs(t, err, tc.ctx.Err())
+			grpcErr := util.ToGRPCError(util.Wrap(err, "Failed to retry a run"))
+			assert.Equal(t, tc.code, status.Code(grpcErr))
+			after, err := manager.GetRun(run.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, before.State, after.State)
+			assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
+			assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
+			assert.Equal(t, before.WorkflowRuntimeManifest, after.WorkflowRuntimeManifest)
+			assert.Zero(t, pods.deletes)
+		})
+	}
+}
+
+func storeCompressedRetryNodes(t *testing.T, manager *ResourceManager, runID, nodes string) *model.Run {
+	t.Helper()
+	saved, err := manager.GetRun(runID)
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(saved.WorkflowRuntimeManifest), &wf))
+	wf.Status.CompressedNodes = file.CompressEncodeString(util.ArgoContext(), nodes)
+	data, err := json.Marshal(wf)
+	require.NoError(t, err)
+	saved.WorkflowRuntimeManifest = model.LargeText(data)
+	require.NoError(t, manager.runStore.UpdateRun(saved))
+	return saved
+}
+
+func TestRetryRunCompressedNodesKeepSuccessfulPods(t *testing.T) {
+	t.Setenv(file.CompressionAlgorithmEnvVarKey, file.ZStdAlgorithm)
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	nodes := v1alpha1.Nodes{
+		"retry": {ID: "retry", Name: "run.retry", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeFailed},
+	}
+	for i := range 1024 {
+		id := fmt.Sprintf("step-%d", i)
+		nodes[id] = v1alpha1.NodeStatus{ID: id, Name: "run." + id, Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeSucceeded}
+	}
+	data, err := json.Marshal(nodes)
+	require.NoError(t, err)
+	storeCompressedRetryNodes(t, manager, run.UUID, string(data))
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+
+	require.NoError(t, manager.RetryRun(t.Context(), run.UUID))
+	require.Equal(t, 1, pods.deletes)
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Equal(t, model.RuntimeStateRunning, after.State)
+	var retried v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(after.WorkflowRuntimeManifest), &retried))
+	require.Empty(t, retried.Status.CompressedNodes)
+	delete(nodes, "retry")
+	require.Equal(t, nodes, retried.Status.Nodes)
+}
+
+func TestRetryRunIncompleteNodesLeaveRunAndPodsUnchanged(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	saved := storeCompressedRetryNodes(t, manager, run.UUID, `{"first":{"type":"Pod","phase":"Failed","id":"first"},"next":`)
+
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+	err := manager.RetryRun(t.Context(), run.UUID)
+	require.ErrorContains(t, err, "error decompressing execution spec")
+	require.Equal(t, codes.Internal, status.Code(util.ToGRPCError(util.Wrap(err, "Failed to retry a run"))))
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Equal(t, saved.State, after.State)
+	require.Equal(t, saved.RetryGeneration, after.RetryGeneration)
+	require.Equal(t, saved.WorkflowRuntimeManifest, after.WorkflowRuntimeManifest)
+	require.Zero(t, pods.deletes)
 }
 
 func TestRetryRunChecksOffloadBeforeDecompression(t *testing.T) {

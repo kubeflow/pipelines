@@ -139,12 +139,12 @@ func TestLogContextWithoutTaskHydration(t *testing.T) {
 	require.Error(t, err)
 }
 
-type stalledLogWriter struct {
+type stalledResponseWriter struct {
 	*httptest.ResponseRecorder
 	expired chan struct{}
 }
 
-func (w *stalledLogWriter) SetWriteDeadline(deadline time.Time) error {
+func (w *stalledResponseWriter) SetWriteDeadline(deadline time.Time) error {
 	if !deadline.After(time.Now()) {
 		close(w.expired)
 	}
@@ -154,8 +154,8 @@ func (w *stalledLogWriter) SetWriteDeadline(deadline time.Time) error {
 func TestInterruptLogWrites(t *testing.T) {
 	for _, cancelFirst := range []bool{true, false} {
 		ctx, cancel := context.WithCancel(t.Context())
-		w := &stalledLogWriter{httptest.NewRecorder(), make(chan struct{})}
-		stop := interruptLogWrites(ctx, w)
+		w := &stalledResponseWriter{httptest.NewRecorder(), make(chan struct{})}
+		stop := interruptResponseWrites(ctx, w)
 		if cancelFirst {
 			cancel()
 		}

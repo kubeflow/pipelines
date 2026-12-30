@@ -863,11 +863,14 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	var owner *scheduledworkflow.ScheduledWorkflow
 	var tick *recurringRunTick
+	var storedInline bool
 	if run.RecurringRunId != "" {
 		job, err := r.jobStore.GetJob(run.RecurringRunId)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to retrieve recurring run")
 		}
+		// A recurring ID alone must not opt a new inline payload into legacy validation.
+		storedInline = run.PipelineSpecManifest != "" && run.PipelineSpecManifest == job.PipelineSpecManifest
 		if run.EnableCaching == nil {
 			// ScheduledWorkflows without a workflow resource do not carry the
 			// override, so take it from the stored recurring run.
@@ -909,7 +912,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 	// Update the run.PipelineSpec if an existing pipeline version is used.
-	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec)
+	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec, storedInline)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
@@ -1123,7 +1126,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 			// Preserve API routing across restarts instead of restoring an embedded workflow.
 			newScheduledWorkflow, err = template.NewGenericScheduledWorkflow(jobs[i])
 		} else {
-			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec)
+			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec, true)
 			if templateErr != nil {
 				return failedToReconcileSwfCrsError(templateErr)
 			}
@@ -1546,6 +1549,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
 	if err := importedRunMutationError(run); err != nil {
@@ -1574,7 +1580,10 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
+	if err := util.DecompressExecution(ctx, execSpec); err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
@@ -2063,7 +2072,7 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
 		}
 	}
-	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
+	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2100,7 +2109,8 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.
-func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job) (*scheduledworkflow.ScheduledWorkflow, error) {
+// A namespace transfer can supply an inline spec saved by an earlier server.
+func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job, storedInline bool) (*scheduledworkflow.ScheduledWorkflow, error) {
 	// Create a new ScheduledWorkflow at the ScheduledWorkflow client.
 	k8sNamespace := job.Namespace
 	if k8sNamespace == "" {
@@ -2123,7 +2133,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		var err error
 		// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 		// Update the job.PipelineSpec if an existing pipeline version is used.
-		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec)
+		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec, storedInline)
 		if err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a recurring run with an invalid pipeline spec manifest")
 		}
@@ -2159,6 +2169,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		}
 
 		templateOptions := template.TemplateOptions{
+			StoredSpec:             true,
 			CacheDisabled:          r.options.CacheDisabled,
 			DefaultWorkspace:       r.options.DefaultWorkspace,
 			MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3749,7 +3760,7 @@ func (r *ResourceManager) ReportScheduledWorkflowResource(swf *util.ScheduledWor
 // 2. IR pipeline spec manifest provided by a user.
 // If an existing pipeline version is found, the referenced pipeline and pipeline version are updated.
 // Persist only the selected source manifest, not unused client-supplied alternatives.
-func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec) (template.Template, string, error) {
+func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec, storedInline bool) (template.Template, string, error) {
 	manifest := ""
 	pipelineVersion, err := r.fetchPipelineVersionFromPipelineSpec(*pipelineSpec)
 	if err != nil {
@@ -3775,12 +3786,8 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 	// Apply the run's enable_caching override after resolving the pipeline
 	// version. The rewritten manifest is stored with the run or recurring run
 	// and is what the driver reads; the pipeline version is not modified.
-	effectiveManifest, err := template.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
-	if err != nil {
-		return nil, "", err
-	}
-	manifest = string(effectiveManifest)
 	templateOptions := template.TemplateOptions{
+		StoredSpec:             storedInline || pipelineVersion != nil,
 		CacheDisabled:          r.options.CacheDisabled,
 		DefaultWorkspace:       r.options.DefaultWorkspace,
 		MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3790,6 +3797,11 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 		DefaultHostUsers:       r.options.DefaultHostUsers,
 		DefaultPVCStorageClass: r.options.DefaultPVCStorageClass,
 	}
+	effectiveManifest, err := templateOptions.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
+	if err != nil {
+		return nil, "", err
+	}
+	manifest = string(effectiveManifest)
 	tmpl, err := template.New([]byte(manifest), templateOptions)
 	if err != nil {
 		return nil, "", util.Wrap(err, "Failed to fetch a template with an invalid pipeline spec manifest")
@@ -3832,7 +3844,7 @@ func (r *ResourceManager) allowsCompilerPodSpecPatch(pipelineSpec model.Pipeline
 		// that lack one, since the referenced pipeline may have changed.
 		return false, nil
 	}
-	tmpl, err := template.New(manifest, template.TemplateOptions{})
+	tmpl, err := template.New(manifest, template.TemplateOptions{StoredSpec: true})
 	if err != nil {
 		return false, err
 	}
