@@ -88,12 +88,19 @@ func NewPipelineClient(
 	}, nil
 }
 
+func (p *PipelineClient) rpcTimeout() time.Duration {
+	if p.timeout > 0 {
+		return p.timeout
+	}
+	return time.Minute
+}
+
 func (p *PipelineClient) ReportWorkflow(workflow util.ExecutionSpec) error {
 	pctx := context.Background()
 	pctx = metadata.AppendToOutgoingContext(pctx, "Authorization",
 		"Bearer "+p.tokenRefresher.GetToken())
 
-	ctx, cancel := context.WithTimeout(pctx, time.Minute)
+	ctx, cancel := context.WithTimeout(pctx, p.rpcTimeout())
 	defer cancel()
 
 	_, err := p.reportServiceClient.ReportWorkflow(ctx, &api.ReportWorkflowRequest{
@@ -142,7 +149,7 @@ func (p *PipelineClient) ReportScheduledWorkflow(swf *util.ScheduledWorkflow) er
 	pctx = metadata.AppendToOutgoingContext(pctx, "Authorization",
 		"Bearer "+p.tokenRefresher.GetToken())
 
-	ctx, cancel := context.WithTimeout(pctx, time.Minute)
+	ctx, cancel := context.WithTimeout(pctx, p.rpcTimeout())
 	defer cancel()
 
 	_, err := p.reportServiceClient.ReportScheduledWorkflow(ctx,

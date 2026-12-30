@@ -39,17 +39,21 @@ import (
 type reportRecorder struct {
 	api.UnimplementedReportServiceServer
 	workflow, schedule, authorization string
+	workflowDeadline                  time.Time
+	scheduleDeadline                  time.Time
 	err                               error
 }
 
 func (s *reportRecorder) ReportWorkflow(ctx context.Context, req *api.ReportWorkflowRequest) (*emptypb.Empty, error) {
 	s.workflow = req.Workflow
+	s.workflowDeadline, _ = ctx.Deadline()
 	md, _ := metadata.FromIncomingContext(ctx)
 	s.authorization = md.Get("authorization")[0]
 	return &emptypb.Empty{}, s.err
 }
 func (s *reportRecorder) ReportScheduledWorkflow(ctx context.Context, req *api.ReportScheduledWorkflowRequest) (*emptypb.Empty, error) {
 	s.schedule = req.ScheduledWorkflow
+	s.scheduleDeadline, _ = ctx.Deadline()
 	return &emptypb.Empty{}, s.err
 }
 
@@ -81,4 +85,36 @@ func TestPipelineClient_ReportsThroughV2Service(t *testing.T) {
 	require.True(t, util.HasCustomCode(client.ReportWorkflow(workflow), util.CUSTOM_CODE_PERMANENT))
 	recorder.err = status.Error(codes.Unavailable, "retry report")
 	require.True(t, util.HasCustomCode(client.ReportWorkflow(workflow), util.CUSTOM_CODE_TRANSIENT))
+}
+
+func TestPipelineClient_HonorsConfiguredTimeout(t *testing.T) {
+	listener := bufconn.Listen(1024 * 1024)
+	rpc := grpc.NewServer()
+	recorder := &reportRecorder{}
+	api.RegisterReportServiceServer(rpc, recorder)
+	go rpc.Serve(listener)
+	t.Cleanup(rpc.Stop)
+	conn, err := grpc.NewClient("passthrough:///agent", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	tokens := tokenrefresher.NewTokenRefresher(time.Minute, tokenFile{})
+	require.NoError(t, tokens.RefreshToken())
+
+	workflow := util.NewWorkflow(&workflowapi.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "ir-run", Namespace: "ns1"}})
+	swf := util.NewScheduledWorkflow(&swapi.ScheduledWorkflow{ObjectMeta: metav1.ObjectMeta{Name: "ir-schedule", Namespace: "ns1"}})
+
+	customTimeout := 5 * time.Second
+	client := &PipelineClient{timeout: customTimeout, reportServiceClient: api.NewReportServiceClient(conn), tokenRefresher: tokens}
+	start := time.Now()
+	require.NoError(t, client.ReportWorkflow(workflow))
+	require.NoError(t, client.ReportScheduledWorkflow(swf))
+	require.WithinDuration(t, start.Add(customTimeout), recorder.workflowDeadline, 2*time.Second)
+	require.WithinDuration(t, start.Add(customTimeout), recorder.scheduleDeadline, 2*time.Second)
+
+	defaultClient := &PipelineClient{reportServiceClient: api.NewReportServiceClient(conn), tokenRefresher: tokens}
+	start = time.Now()
+	require.NoError(t, defaultClient.ReportWorkflow(workflow))
+	require.NoError(t, defaultClient.ReportScheduledWorkflow(swf))
+	require.WithinDuration(t, start.Add(time.Minute), recorder.workflowDeadline, 5*time.Second)
+	require.WithinDuration(t, start.Add(time.Minute), recorder.scheduleDeadline, 5*time.Second)
 }
