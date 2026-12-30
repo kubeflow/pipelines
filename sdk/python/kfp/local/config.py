@@ -295,7 +295,7 @@ def init(
     workspace_is_temporary = workspace_root is None
     if workspace_is_temporary:
         workspace_root = tempfile.mkdtemp(prefix='kfp-workspace-')
-    else:
+    elif workspace_root:
         workspace_root = os.path.abspath(workspace_root)
     if cache_root is not None:
         cache_root = os.path.abspath(cache_root)
