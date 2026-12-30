@@ -137,7 +137,7 @@
     "@vitejs/plugin-react": "^6.4.0",
     "@vitest/coverage-v8": "^5.1.0",
     "autoprefixer": "^10.7.1",
-    "browserslist": "4.29.6",
+    "browserslist": "4.30.0",
     "eslint": "^10.17.0",
     "eslint-plugin-import-x": "^4.20.4",
     "eslint-plugin-react-hooks": "^7.1.1",
