@@ -283,7 +283,8 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(namespace)))
+		// The caller supplied a pipeline ID, not the parent's namespace.
+		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, "", false))
 		return
 	}
 
@@ -387,6 +388,9 @@ func pipelineUploadAuthorizationError(err error, namespace string, shared bool) 
 	}
 	if !util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
 		return errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
+	}
+	if namespace == "" {
+		return errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
 	}
 	if shared {
 		return fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)

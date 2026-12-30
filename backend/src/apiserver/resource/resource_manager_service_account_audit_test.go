@@ -30,6 +30,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -192,10 +193,16 @@ func TestWorkflowServiceAccountAuditFreshWorkflows(t *testing.T) {
 }
 
 func TestWorkflowServiceAccountAuditEnforcesImplicitMainAccount(t *testing.T) {
-	for _, allowList := range []string{"", "default"} {
-		t.Run("allowed="+allowList, func(t *testing.T) {
+	for _, tc := range []struct {
+		allowList string
+		code      codes.Code
+	}{
+		{"", codes.InvalidArgument},
+		{"default", codes.PermissionDenied},
+	} {
+		t.Run("allowed="+tc.allowList, func(t *testing.T) {
 			configureWorkflowIdentityAuditTest(t, true)
-			viper.Set(common.AllowedServiceAccountsFlag, allowList)
+			viper.Set(common.AllowedServiceAccountsFlag, tc.allowList)
 			store, manager, _ := initWithExperimentAndUnauthorizedSAR(t)
 			defer store.Close()
 			workflow := util.NewWorkflow(testWorkflow.DeepCopy())
@@ -205,8 +212,8 @@ func TestWorkflowServiceAccountAuditEnforcesImplicitMainAccount(t *testing.T) {
 			workflow.Spec.PodSpecPatch = `{{workflow.parameters.param1}}`
 			logs := captureServiceAccountAuditLogs(t, func() {
 				err := manager.authorizeExecutionServiceAccounts(multiUserContext(), workflow, false, "ns1", "retry_run")
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "default")
+				require.ErrorContains(t, err, "Failed to authorize the implicit default service account")
+				assert.True(t, util.IsUserErrorCodeMatch(err, tc.code), "expected %v, got %v", tc.code, err)
 			})
 			assert.NotContains(t, logs, "security_audit")
 		})

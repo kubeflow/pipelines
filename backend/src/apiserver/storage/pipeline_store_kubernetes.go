@@ -77,7 +77,19 @@ func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterConte
 
 	listOptions := []ctrlclient.ListOption{ctrlclient.UnsafeDisableDeepCopy}
 
-	if filterContext.ReferenceKey != nil && filterContext.Type == model.NamespaceResourceType {
+	scoped := filterContext != nil && filterContext.ReferenceKey != nil && filterContext.Type == model.NamespaceResourceType
+	if common.IsMultiUserMode() {
+		if !scoped || filterContext.ID == model.NoNamespace {
+			return nil, 0, "", util.NewInvalidInputError("Specify a namespace to list Kubernetes pipelines in multi-user mode")
+		}
+		// The API checks whether namespace is required. An omitted optional
+		// namespace requests shared pipelines, which this store cannot hold.
+		// Calling InNamespace("") would list every tenant instead.
+		if filterContext.ID == "" {
+			return []*model.Pipeline{}, 0, "", nil
+		}
+	}
+	if scoped {
 		listOptions = append(listOptions, ctrlclient.InNamespace(filterContext.ID))
 	}
 
@@ -870,6 +882,12 @@ func (k *PipelineStoreKubernetes) getK8sPipelineVersions(
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipelineVersion(ctx context.Context, pipelineVersionId string) (*v2beta1.PipelineVersion, error) {
+	// getK8sPipelineVersions treats an empty pipeline version ID as "no filter" and
+	// returns every pipeline version, so an empty ID must never select one of them.
+	if pipelineVersionId == "" {
+		return nil, util.NewResourceNotFoundError("PipelineVersion", pipelineVersionId)
+	}
+
 	pipelineVersions, err := k.getK8sPipelineVersions(ctx, "", pipelineVersionId)
 	if err != nil {
 		return nil, err
