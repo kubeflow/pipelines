@@ -130,7 +130,7 @@
     "globals": "^17.15.1",
     "jsdom": "^31.3.0",
     "pixelmatch": "^8.0.0",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.1",
     "pngjs": "^7.0.0",
     "postcss": "^8.5.34",
     "prettier": "^3.10.2",
