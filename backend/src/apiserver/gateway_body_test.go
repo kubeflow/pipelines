@@ -43,23 +43,36 @@ func runRequestBody(size int) string {
 	return `{"display_name":"demo","pipeline_spec":{"pipelineInfo":{"name":"test"},"root":{"dag":{"tasks":{}}},"description":"` + strings.Repeat("p", size) + `"},"runtime_config":{"parameters":{"count":12}}}`
 }
 
+// Generated handlers pass a message directly or the address of a message
+// field, such as CreateRunRequest.Run, which may still be nil.
+var gatewayRunTargets = []struct {
+	name      string
+	newTarget func() any
+}{
+	{"direct", func() any { return new(apiv2.Run) }},
+	{"field", func() any { return new(*apiv2.Run) }},
+}
+
 func TestGatewayBodyAllocations(t *testing.T) {
 	// AllocsPerRun rounds down to whole allocations. Measure a batch so
 	// variation in decoder pool reuse cannot mask one saved copy per request.
 	const batch = 32
 	body := runRequestBody(1024)
-	allocs := func(m runtime.Marshaler) float64 {
-		return testing.AllocsPerRun(32, func() {
-			for range batch {
-				var run *apiv2.Run
-				if err := m.NewDecoder(strings.NewReader(body)).Decode(&run); err != nil {
-					t.Fatal(err)
-				}
+	for _, target := range gatewayRunTargets {
+		t.Run(target.name, func(t *testing.T) {
+			allocs := func(m runtime.Marshaler) float64 {
+				return testing.AllocsPerRun(32, func() {
+					for range batch {
+						if err := m.NewDecoder(strings.NewReader(body)).Decode(target.newTarget()); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
 			}
+			old, got := allocs(common.CustomMarshaler()), allocs(requestMarshaler())
+			require.GreaterOrEqual(t, old-got, float64(batch)/2, "expected to avoid a second JSON allocation per request")
 		})
 	}
-	old, got := allocs(common.CustomMarshaler()), allocs(requestMarshaler())
-	require.GreaterOrEqual(t, old-got, float64(batch)/2, "expected to avoid a second JSON allocation per request")
 }
 
 type gatewayBodyServer struct {
@@ -128,10 +141,21 @@ func TestGatewayBodyDecoderParity(t *testing.T) {
 		}
 		require.True(t, proto.Equal(want, got))
 	}
-	stream := requestMarshaler().NewDecoder(strings.NewReader(`{"display_name":"first"} 32 {"display_name":"second"}`))
+}
+
+func TestGatewayBodyDecoderBufferReuse(t *testing.T) {
+	// Keep the remaining values out of the first read so decoding them
+	// refills the buffer that held the first message.
+	const tail = ` 32 {"display_name":"second"}`
+	rest := strings.NewReader(tail)
+	stream := requestMarshaler().NewDecoder(io.MultiReader(
+		strings.NewReader(`{"display_name":"first"}`), rest,
+	))
 	var first, second apiv2.Run
 	var count int
 	require.NoError(t, stream.Decode(&first))
+	require.Equal(t, "first", first.GetDisplayName())
+	require.Equal(t, len(tail), rest.Len())
 	require.NoError(t, stream.Decode(&count))
 	require.NoError(t, stream.Decode(&second))
 	require.Equal(t, "first", first.GetDisplayName())
@@ -171,15 +195,16 @@ func BenchmarkGatewayBody(b *testing.B) {
 	}{{"small", 128}, {"inline_1MiB", 1 << 20}} {
 		data := runRequestBody(tc.size)
 		m := requestMarshaler()
-		b.Run(tc.label, func(b *testing.B) {
-			b.ReportAllocs()
-			b.SetBytes(int64(len(data)))
-			for b.Loop() {
-				var run *apiv2.Run
-				if err := m.NewDecoder(strings.NewReader(data)).Decode(&run); err != nil {
-					b.Fatal(err)
+		for _, target := range gatewayRunTargets {
+			b.Run(tc.label+"/"+target.name, func(b *testing.B) {
+				b.ReportAllocs()
+				b.SetBytes(int64(len(data)))
+				for b.Loop() {
+					if err := m.NewDecoder(strings.NewReader(data)).Decode(target.newTarget()); err != nil {
+						b.Fatal(err)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
