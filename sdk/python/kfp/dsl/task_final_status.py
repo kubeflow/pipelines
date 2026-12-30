@@ -50,10 +50,14 @@ class PipelineTaskFinalStatus:
     """
 
     pipeline_job_resource_name: str
-    """Name of the pipeline run that produced this status.
+    """Resource name or identifier of the pipeline run that produced this
+    status.
 
-    During local execution, this is a synthetic identifier of the form
-    ``local-pipeline-<task>``.
+    The open-source KFP backend supplies the pipeline run name. Local
+    execution supplies a synthetic identifier of the form
+    ``local-pipeline-<task>``. Other backends may supply a resource name
+    such as
+    ``projects/{project}/locations/{location}/pipelineJobs/{pipeline_job}``.
     """
 
     pipeline_task_name: str
@@ -64,11 +68,11 @@ class PipelineTaskFinalStatus:
     <github.com/googleapis/googleapis/blob/master/google/rpc/code.proto>`_ in
     case of error.
 
-    This is ``None`` unless the task failed.
+    ``None`` if the backend supplies no error code.
     """
 
     error_message: Optional[str]
     """In case of error, the detailed error message.
 
-    This is ``None`` unless the task failed.
+    ``None`` if the backend supplies no error message.
     """
