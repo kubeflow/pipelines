@@ -215,7 +215,7 @@ class PythonPackagingTest(unittest.TestCase):
                              'requirements.txt').read_text().splitlines()
                 if line and not line.startswith(('#', ' '))
             ]
-            for python in ('3.9', '3.13'):
+            for python in ('3.9', '3.10', '3.13'):
                 for platform in ('linux', 'win32'):
                     environment = {
                         'python_version': python,
@@ -238,8 +238,14 @@ class PythonPackagingTest(unittest.TestCase):
                             pinned = selected[requirement.name.lower()]
                             version = next(iter(pinned.specifier)).version
                             self.assertIn(version, requirement.specifier)
-                        if platform == 'win32':
-                            self.assertIn('colorama', selected)
+                        click_version = Version(
+                            next(iter(selected['click'].specifier)).version)
+                        if python == '3.9':
+                            self.assertLess(click_version, Version('8.2'))
+                        # Click 8.5 removed its Windows dependency on Colorama.
+                        needs_colorama = platform == 'win32' and click_version < Version(
+                            '8.5')
+                        self.assertEqual('colorama' in selected, needs_colorama)
 
     def test_sphinx9_documentation_uses_python313(self) -> None:
         for path in ('.readthedocs.yml',
