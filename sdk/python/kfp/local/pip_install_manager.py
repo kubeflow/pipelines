@@ -23,6 +23,20 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+def _validate_max_concurrent_pip_installs(max_concurrent: int) -> None:
+    """Validate that max_concurrent_pip_installs is a positive integer."""
+    if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int):
+        raise ValueError(
+            'max_concurrent_pip_installs must be a positive integer, '
+            f'got {max_concurrent!r} ({type(max_concurrent).__name__})'
+        )
+    if max_concurrent <= 0:
+        raise ValueError(
+            'max_concurrent_pip_installs must be a positive integer, '
+            f'got {max_concurrent}'
+        )
+
+
 class PipInstallManager:
     """Manages serialized pip installations to avoid race conditions.
 
@@ -64,7 +78,11 @@ class PipInstallManager:
         Args:
             serialize_installs: Whether to serialize pip installations
             max_concurrent: Maximum concurrent pip installations when not serializing
+
+        Raises:
+            ValueError: If max_concurrent is not a positive integer.
         """
+        _validate_max_concurrent_pip_installs(max_concurrent)
         with self._lock:
             self._serialize_installs = serialize_installs
             self._max_concurrent = (
@@ -86,7 +104,11 @@ class PipInstallManager:
 
         Args:
             max_concurrent: Maximum concurrent docker container pip installations
+
+        Raises:
+            ValueError: If max_concurrent is not a positive integer.
         """
+        _validate_max_concurrent_pip_installs(max_concurrent)
         with self._lock:
             self._docker_max_concurrent = max_concurrent
             self._docker_install_semaphore = threading.Semaphore(max_concurrent)

@@ -19,6 +19,7 @@ from unittest import mock
 
 from kfp import local
 from kfp.local import config
+from kfp.local.pip_install_manager import pip_install_manager
 
 
 class LocalRunnerConfigTest(unittest.TestCase):
@@ -168,6 +169,154 @@ class TestDockerRunner(unittest.TestCase):
             r'The following docker run arguments should not be specified: .*',
         ):
             local.DockerRunner(image='spaghetti')
+
+
+_INVALID_MAX_CONCURRENT_VALUES = (0, -1, -5, True, False, 1.5, 2.0, '2', None)
+
+
+def _assert_semaphore_capacity(
+    test_case: unittest.TestCase, semaphore, expected_limit: int
+):
+    acquired = 0
+    try:
+        for _ in range(expected_limit):
+            test_case.assertTrue(semaphore.acquire(blocking=False))
+            acquired += 1
+        extra = semaphore.acquire(blocking=False)
+        if extra:
+            semaphore.release()
+        test_case.assertFalse(extra)
+    finally:
+        for _ in range(acquired):
+            semaphore.release()
+
+
+class TestRunnerPipInstallValidation(unittest.TestCase):
+    def setUp(self):
+        self._saved_manager_state = (
+            pip_install_manager._serialize_installs,
+            pip_install_manager._max_concurrent,
+            pip_install_manager._pip_install_semaphore,
+            pip_install_manager._docker_max_concurrent,
+            pip_install_manager._docker_install_semaphore,
+        )
+        self._saved_config_instance = config.LocalExecutionConfig.instance
+
+    def tearDown(self):
+        (
+            pip_install_manager._serialize_installs,
+            pip_install_manager._max_concurrent,
+            pip_install_manager._pip_install_semaphore,
+            pip_install_manager._docker_max_concurrent,
+            pip_install_manager._docker_install_semaphore,
+        ) = self._saved_manager_state
+        config.LocalExecutionConfig.instance = self._saved_config_instance
+
+    def test_subprocess_runner_rejects_invalid_max_concurrent(self):
+        for serialize in (False, True):
+            for value in _INVALID_MAX_CONCURRENT_VALUES:
+                with self.subTest(
+                    serialize_pip_installs=serialize, value=value
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, 'max_concurrent_pip_installs'
+                    ):
+                        local.SubprocessRunner(
+                            use_venv=False,
+                            serialize_pip_installs=serialize,
+                            max_concurrent_pip_installs=value,
+                        )
+
+    def test_docker_runner_rejects_invalid_max_concurrent(self):
+        for value in _INVALID_MAX_CONCURRENT_VALUES:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'max_concurrent_pip_installs'
+                ):
+                    local.DockerRunner(max_concurrent_pip_installs=value)
+
+    def test_subprocess_runner_accepts_valid_positive_max_concurrent(self):
+        for limit in (1, 3, 4):
+            with self.subTest(max_concurrent_pip_installs=limit):
+                local.SubprocessRunner(
+                    use_venv=False,
+                    serialize_pip_installs=False,
+                    max_concurrent_pip_installs=limit,
+                )
+                self.assertFalse(pip_install_manager.is_serialized())
+                self.assertEqual(pip_install_manager._max_concurrent, limit)
+                _assert_semaphore_capacity(
+                    self,
+                    pip_install_manager.get_install_semaphore(),
+                    limit,
+                )
+
+        local.SubprocessRunner(
+            use_venv=False,
+            serialize_pip_installs=True,
+            max_concurrent_pip_installs=3,
+        )
+        self.assertTrue(pip_install_manager.is_serialized())
+        _assert_semaphore_capacity(
+            self, pip_install_manager.get_install_semaphore(), 1
+        )
+
+    def test_docker_runner_accepts_valid_positive_max_concurrent(self):
+        for limit in (1, 3, 4):
+            with self.subTest(max_concurrent_pip_installs=limit):
+                local.DockerRunner(max_concurrent_pip_installs=limit)
+                self.assertEqual(
+                    pip_install_manager._docker_max_concurrent, limit
+                )
+                _assert_semaphore_capacity(
+                    self,
+                    pip_install_manager.get_docker_semaphore(),
+                    limit,
+                )
+
+    def test_subprocess_runner_invalid_value_preserves_previous_limit(self):
+        local.SubprocessRunner(
+            use_venv=False,
+            serialize_pip_installs=False,
+            max_concurrent_pip_installs=3,
+        )
+        semaphore = pip_install_manager.get_install_semaphore()
+
+        for serialize in (True, False):
+            for value in _INVALID_MAX_CONCURRENT_VALUES:
+                with self.subTest(
+                    serialize_pip_installs=serialize, value=value
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, 'max_concurrent_pip_installs'
+                    ):
+                        local.SubprocessRunner(
+                            use_venv=False,
+                            serialize_pip_installs=serialize,
+                            max_concurrent_pip_installs=value,
+                        )
+                    self.assertFalse(pip_install_manager.is_serialized())
+                    self.assertIs(
+                        pip_install_manager.get_install_semaphore(), semaphore
+                    )
+                    self.assertEqual(pip_install_manager._max_concurrent, 3)
+                    _assert_semaphore_capacity(self, semaphore, 3)
+
+    def test_docker_runner_invalid_value_preserves_previous_limit(self):
+        local.DockerRunner(max_concurrent_pip_installs=3)
+        semaphore = pip_install_manager.get_docker_semaphore()
+
+        for value in _INVALID_MAX_CONCURRENT_VALUES:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'max_concurrent_pip_installs'
+                ):
+                    local.DockerRunner(max_concurrent_pip_installs=value)
+                self.assertIs(
+                    pip_install_manager.get_docker_semaphore(), semaphore
+                )
+                self.assertEqual(pip_install_manager._docker_max_concurrent, 3)
+                _assert_semaphore_capacity(self, semaphore, 3)
 
 
 if __name__ == '__main__':
