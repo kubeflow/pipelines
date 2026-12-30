@@ -1546,6 +1546,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
 	if err := importedRunMutationError(run); err != nil {
@@ -1574,7 +1577,10 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
+	if err := util.DecompressExecution(ctx, execSpec); err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
