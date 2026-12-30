@@ -3,7 +3,7 @@
 # uv pip compile requirements.in -o requirements.txt --python-version 3.9 --universal \
 #   --no-strip-extras --annotation-style split
 
-click>=8.1.8
+click>=8.5.1
 click-option-group==0.5.7
 docstring-parser>=0.7.3,<1
 # 2.30.3 is the final Google API Core release for Python 3.9.
