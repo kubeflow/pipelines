@@ -4370,13 +4370,17 @@ func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run 
 
 	identity, identityErr := r.storedWorkflowIdentityForRun(run)
 	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
-		if identity.name == "" || run.K8SName == "" || identity.name != run.K8SName {
+		if identity.name == "" {
 			return "", util.NewFailedPreconditionError(
-				errors.New("stored Workflow name does not match run metadata"),
-				"Cannot safely modify run %s because its stored Workflow name does not match run metadata",
+				errors.New("stored Workflow name is empty"),
+				"Cannot safely modify run %s because its stored Workflow name is empty",
 				run.UUID,
 			)
 		}
+		// The persisted Workflow manifest is authoritative for legacy runs.
+		// The database K8SName column may be empty or stale, so use the
+		// verified manifest identity for all Kubernetes mutations.
+		run.K8SName = identity.name
 		return identity.namespace, nil
 	}
 
