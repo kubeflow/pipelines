@@ -1866,15 +1866,63 @@ func TestCollectedNestedPipelineLoopsKeepInnermostMajorOrder(t *testing.T) {
 // The output of the nested pipeline is a dsl.OneOf, which has one selector
 // per branch, so the trace has to follow the branch that ran.
 func TestCollectedOneOfLoopCacheHitsKeepEveryInstance(t *testing.T) {
-	tc, want, cacheHits := runOneOfLoop(t, []int{2, 2})
+	tc, want, cacheHits := runOneOfLoop(t, []int{2, 0, 2})
 	require.Equal(t, 1, cacheHits)
 	assert.Equal(t, want, collectedModelIDs(tc))
 }
 
 func TestCollectedOneOfLoopKeepsIterationOrderAcrossBranches(t *testing.T) {
-	tc, want, cacheHits := runOneOfLoop(t, []int{0, 2})
+	tc, want, cacheHits := runOneOfLoop(t, []int{0, 2, 1, 3, -1, 4})
 	require.Equal(t, 0, cacheHits)
 	assert.Equal(t, want, collectedModelIDs(tc))
+}
+
+// A container inside the nested pipeline records no loop iteration of its
+// own, so the order has to come from the loops above it.
+func TestCollectedOneOfNestedLoopsKeepInnermostMajorOrder(t *testing.T) {
+	outer, err := structpb.NewList([]any{0, 1})
+	require.NoError(t, err)
+	inner := []int{0, 2}
+	innerList, err := structpb.NewList([]any{0, 2})
+	require.NoError(t, err)
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
+		ParameterValues: map[string]*structpb.Value{
+			"outer": structpb.NewListValue(outer),
+			"inner": structpb.NewListValue(innerList),
+		},
+	}, "test_data/collected_oneof_nested_loops.yaml")
+
+	_, outerLoop := tc.RunDagDriver("for-loop-1", tc.RootTask)
+	var models []string // models[2*i+j]: outer iteration i, inner iteration j
+	for i := int64(0); i < 2; i++ {
+		_, innerLoop := tc.RunDagDriver("for-loop-2", outerLoop, i)
+		for j, item := range inner {
+			_, branch := tc.RunDagDriver("branch", innerLoop, int64(j))
+			_, branches := tc.RunDagDriver("condition-branches-1", branch)
+			for _, candidate := range []struct {
+				condition, task string
+				taken           bool
+			}{
+				{condition: "condition-2", task: "make", taken: item > 1},
+				{condition: "condition-3", task: "make-2", taken: item <= 1},
+			} {
+				_, condition := tc.RunDagDriver(candidate.condition, branches)
+				if candidate.taken {
+					made, _ := tc.RunContainerDriver(candidate.task, condition, nil, false)
+					task := tc.RunLauncher(made, map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}, true).Task
+					models = append(models, outputArtifactIDs(task, "model")...)
+				}
+				tc.ExitDag()
+			}
+			tc.ExitDag()
+			tc.ExitDag()
+		}
+		tc.ExitDag()
+	}
+	tc.ExitDag()
+	require.Len(t, models, 4)
+	// Same order as the other nested-loop collections (assertCollectedGrid).
+	assert.Equal(t, []string{models[0], models[2], models[1], models[3]}, collectedModelIDs(tc))
 }
 
 // runOneOfLoop runs the loop of collected_oneof_cached_loop.yaml over items.
