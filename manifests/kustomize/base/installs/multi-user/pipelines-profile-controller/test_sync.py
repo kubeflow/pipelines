@@ -69,7 +69,11 @@ def test_botocore_import_initializes_clients(bundled):
             return botocore
         return original_import(name, *args, **kwargs)
 
-    with mock.patch('builtins.__import__', side_effect=import_package):
+    # The frontend fixtures provide botocore.session and config only.
+    with (
+        mock.patch.dict('sys.modules', {'botocore.client': None}),
+        mock.patch('builtins.__import__', side_effect=import_package),
+    ):
         loaded = runpy.run_path(sync.__file__, run_name='profile_import_test')
 
     assert awscli_imported is bundled

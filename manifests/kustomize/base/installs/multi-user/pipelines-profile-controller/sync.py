@@ -20,7 +20,7 @@ import os
 from fnmatch import fnmatchcase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 try:
     import botocore.session
@@ -31,8 +31,10 @@ except ModuleNotFoundError as error:
     import awscli  # noqa: F401
     import botocore.session
 
-from botocore.client import BaseClient
 from botocore.config import Config
+
+if TYPE_CHECKING:
+    from botocore.client import BaseClient
 
 
 class BucketPolicyUnavailable(Exception):
@@ -288,7 +290,7 @@ iam = create_iam_client()
 
 
 def retire_superseded_keys(
-    client: BaseClient, namespace: str, secret: dict[str, Any]
+    client: 'BaseClient', namespace: str, secret: dict[str, Any]
 ) -> None:
     """Keep the active key observed in the profile's artifact Secret."""
     metadata = secret.get('metadata') or {}
