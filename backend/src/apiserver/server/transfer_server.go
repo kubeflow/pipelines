@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/golang/glog"
@@ -141,10 +142,43 @@ func (s *TransferServer) Export(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="kfp-transfer.json"`)
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(data); err != nil {
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if err := writeTransferArchive(ctx, w, data); err != nil {
 		glog.Warningf("Transfer download interrupted: %v", err)
 	}
+}
+
+// Keep one archive in memory until the download finishes. Interrupt a blocked
+// write without extending an existing server deadline or timing out the whole download.
+func writeTransferArchive(ctx context.Context, w http.ResponseWriter, data []byte) error {
+	const (
+		chunkSize    = 32 << 10
+		writeTimeout = 2 * time.Minute
+	)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer interruptResponseWrites(ctx, w)()
+	timer := time.AfterFunc(writeTimeout, cancel)
+	defer timer.Stop()
+
+	w.WriteHeader(http.StatusOK)
+	for len(data) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := data[:min(len(data), chunkSize)]
+		n, err := w.Write(chunk)
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+		timer.Reset(writeTimeout)
+	}
+	// Flush buffered bytes while cancellation and the write timeout can still interrupt the socket write.
+	return http.NewResponseController(w).Flush()
 }
 
 // Import validates by default. Publication requires the explicit dry_run=false
