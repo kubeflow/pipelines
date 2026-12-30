@@ -149,7 +149,8 @@ func resolveParameterInput(
 		// feeds the constants that reference it, so a null one is skipped:
 		// each such constant decides what null means where the channel
 		// appears.
-		if errors.Is(err, ErrResolvedParameterNull) && destination == nil && strings.HasPrefix(key, "pipelinechannel--") {
+		if errors.Is(err, ErrResolvedParameterNull) && !errors.Is(err, errNullPipelineChannelInText) &&
+			destination == nil && strings.HasPrefix(key, "pipelinechannel--") {
 			return nil, nil
 		}
 		return nil, err
@@ -289,7 +290,6 @@ func resolveParameterList(
 	return structpb.NewListValue(&structpb.ListValue{Values: values}), nil
 }
 
-// wholePipelineChannel reports whether s is exactly one pipeline channel placeholder, and returns its parameter name.
 // errNullPipelineChannelInText marks a pipeline channel with no value inside
 // text. Errors that carry it also match ErrResolvedParameterNull.
 var errNullPipelineChannelInText = errors.New("a pipeline channel with no value has no text to splice into a string")
@@ -303,6 +303,7 @@ func isNullValue(value *structpb.Value) bool {
 	return isNull
 }
 
+// wholePipelineChannel reports whether s is exactly one pipeline channel placeholder, and returns its parameter name.
 func wholePipelineChannel(s string) (string, bool) {
 	isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(s)
 	if isMatch && isPipelineChannel && s == "{{$.inputs.parameters['"+paramName+"']}}" {
@@ -360,14 +361,18 @@ func resolvePipelineChannelsInValue(value *structpb.Value, resolveChannel func(p
 }
 
 // resolvePipelineChannelsInMember resolves a member of a list or struct constant: a member that is exactly one channel
-// takes the channel's value, or null when the channel has none, such as an optional pipeline parameter set to None. Any
-// other member is resolved by resolvePipelineChannelsInValue.
+// takes the channel's value, or null when the channel has none, such as an optional pipeline parameter set to None. A
+// channel whose value cannot be built, because it is text with a channel that has no value, is an error. Any other
+// member is resolved by resolvePipelineChannelsInValue.
 func resolvePipelineChannelsInMember(member *structpb.Value, resolveChannel func(paramName string) (*structpb.Value, error)) (*structpb.Value, error) {
 	paramName, ok := wholePipelineChannel(member.GetStringValue())
 	if !ok {
 		return resolvePipelineChannelsInValue(member, resolveChannel)
 	}
 	resolved, err := resolveChannel(paramName)
+	if errors.Is(err, errNullPipelineChannelInText) {
+		return nil, err
+	}
 	if errors.Is(err, ErrResolvedParameterNull) || (err == nil && isNullValue(resolved)) {
 		return structpb.NewNullValue(), nil
 	}

@@ -1441,6 +1441,30 @@ func TestResolveParameters_NullPipelineChannelInConstants(t *testing.T) {
 		})
 	}
 
+	// A channel whose own value is text with a channel that has no value is not
+	// a null channel: its value cannot be built, so the task fails wherever it
+	// is used, and also where nothing uses it.
+	aux := "{{$.inputs.parameters['pipelinechannel--aux']}}"
+	withAux := func(options common.Options) common.Options {
+		options.Task.Inputs.Parameters["pipelinechannel--aux"] = constant(t, "x-"+channel)
+		return options
+	}
+	t.Run("whole dict member whose channel has text with no value fails", func(t *testing.T) {
+		_, err := resolveParameters(withAux(optionsFor(
+			constant(t, map[string]interface{}{"a": aux}),
+			&pipelinespec.ComponentInputsSpec_ParameterSpec{ParameterType: pipelinespec.ParameterType_STRUCT},
+		)))
+		require.ErrorIs(t, err, errNullPipelineChannelInText)
+		require.ErrorContains(t, err, "pipelinechannel--note")
+	})
+	t.Run("unused channel with text with no value fails", func(t *testing.T) {
+		_, err := resolveParameters(withAux(optionsFor(
+			constant(t, "plain"),
+			&pipelinespec.ComponentInputsSpec_ParameterSpec{ParameterType: pipelinespec.ParameterType_STRING},
+		)))
+		require.ErrorIs(t, err, errNullPipelineChannelInText)
+	})
+
 	t.Run("whole optional string takes its default", func(t *testing.T) {
 		parameters, err := resolveParameters(optionsFor(
 			constant(t, channel),
