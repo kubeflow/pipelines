@@ -244,6 +244,27 @@ func TestCreateJob_PrivatePipelineVersionMustMatchDestinationNamespace(t *testin
 	assert.Equal(t, common.RbacResourceTypePipelines, reviewClient.requests[1].Resource)
 }
 
+func TestCreateRecurringRun_EmptyCronField(t *testing.T) {
+	clients, manager, experiment := initWithExperiment(t)
+	defer clients.Close()
+	server := createJobServer(manager)
+	request := &apiv2.CreateRecurringRunRequest{RecurringRun: &apiv2.RecurringRun{
+		DisplayName:    "empty-cron-field",
+		ExperimentId:   experiment.UUID,
+		Mode:           apiv2.RecurringRun_ENABLE,
+		MaxConcurrency: 1,
+		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: mustTestPipelineSpec(t)},
+		Trigger: &apiv2.Trigger{Trigger: &apiv2.Trigger_CronSchedule{
+			CronSchedule: &apiv2.CronSchedule{Cron: "0 0 12 1 * ,"},
+		}},
+	}}
+
+	created, err := server.CreateRecurringRun(t.Context(), request)
+	require.ErrorContains(t, err, "empty cron field")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument))
+	assert.Nil(t, created)
+}
+
 func TestCreateRecurringRun(t *testing.T) {
 	clients, manager, _ := initWithExperiment(t)
 	defer clients.Close()

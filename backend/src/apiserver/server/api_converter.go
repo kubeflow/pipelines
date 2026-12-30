@@ -28,9 +28,9 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	scheduleutil "github.com/kubeflow/pipelines/backend/src/crd/controller/scheduledworkflow/util"
 	swapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/pkg/errors"
-	"github.com/robfig/cron"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -1004,8 +1004,8 @@ func toModelJob(apiJob *apiv2.RecurringRun) (*model.Job, error) {
 	if maxConcur > 10 || maxConcur < 1 {
 		return nil, util.NewInvalidInputError("Max concurrency of a recurring run must be at least 1 and at most 10. Received %v", maxConcur)
 	}
-	if trigger != nil && trigger.CronSchedule.Cron != nil {
-		if _, err := cron.Parse(*trigger.CronSchedule.Cron); err != nil {
+	if trigger != nil && trigger.Cron != nil {
+		if _, err := scheduleutil.ParseCron(*trigger.Cron); err != nil {
 			return nil, util.NewInvalidInputError(
 				"Schedule cron is not a supported format(https://godoc.org/github.com/robfig/cron). Error: %v", err)
 		}
