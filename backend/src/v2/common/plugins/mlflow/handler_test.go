@@ -1913,3 +1913,56 @@ func TestOnTaskStart_UnknownRetryGeneration_DoesNotAdoptExistingRun(t *testing.T
 	assert.Equal(t, 0, searchCalls, "without a retry generation there is no attempt identity to search for")
 	assert.Equal(t, 1, createCalls)
 }
+
+func TestOnTaskStart_UnknownRetryGeneration_EmptyRunIDReturnsError(t *testing.T) {
+	cleanup := setupSAToken(t)
+	defer cleanup()
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "empty JSON object", body: `{}`},
+		{name: "JSON null", body: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			createCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/create":
+					mu.Lock()
+					createCalls++
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			iter := int64(0)
+			handler := newTestMLflowHandler(t, server.URL, "5s")
+			res, err := handler.OnTaskStart(context.Background(), &plugins.TaskInfo{
+				Name:                  "train",
+				RunID:                 "kfp-run-1",
+				ParentTaskID:          "parent-task-1",
+				ScopePath:             "root.train",
+				TaskType:              apiV2.PipelineTask_RUNTIME,
+				DriverType:            "CONTAINER",
+				DriverRetryGeneration: nil,
+				IterationIndex:        &iter,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "empty run_id")
+			assert.Nil(t, res)
+			assert.Empty(t, handler.nestedRunID)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, 1, createCalls)
+		})
+	}
+}

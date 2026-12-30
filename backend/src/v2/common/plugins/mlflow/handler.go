@@ -116,6 +116,9 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 	if err != nil {
 		return nil, fmt.Errorf("failed to create task-level MLflow run: %w", err)
 	}
+	if nestedRunID == "" {
+		return nil, fmt.Errorf("failed to create task-level MLflow run: server returned empty run_id")
+	}
 	h.nestedRunID = nestedRunID
 	return &MLflowStartResult{RunID: nestedRunID}, nil
 }
