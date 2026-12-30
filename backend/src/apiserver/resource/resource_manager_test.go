@@ -10841,24 +10841,27 @@ END
 	require.NoError(t, err)
 	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
 }
-func TestResolveRunExecutionNamespace_RejectsMismatchedStoredWorkflowName(t *testing.T) {
+func TestResolveRunExecutionNamespace_UsesStoredWorkflowName(t *testing.T) {
 	viper.Set(common.MultiUserMode, "false")
 	initEnvVars()
 	store, manager, run := initWithOneTimeRun(t)
 	defer store.Close()
 
 	ctx := context.Background()
+	storedName := run.K8SName
 	run.Namespace = ""
 	run.ExperimentId = ""
 	run.K8SName += "-stale"
 
-	_, err := manager.resolveRunExecutionNamespace(ctx, run)
-	require.Error(t, err)
-	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition))
+	namespace, err := manager.resolveRunExecutionNamespace(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, "ns1", namespace)
+	assert.Equal(t, storedName, run.K8SName,
+		"the stored Workflow manifest name must replace stale run metadata")
 
 	workflowClient := store.ExecClient().Execution("ns1")
-	_, workflowErr := workflowClient.Get(ctx, run.K8SName[:len(run.K8SName)-len("-stale")], v1.GetOptions{})
-	require.NoError(t, workflowErr, "the stored Workflow must remain untouched")
+	_, workflowErr := workflowClient.Get(ctx, storedName, v1.GetOptions{})
+	require.NoError(t, workflowErr, "the stored Workflow must remain available")
 }
 
 func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
