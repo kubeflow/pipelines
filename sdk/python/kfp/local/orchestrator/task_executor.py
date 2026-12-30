@@ -111,13 +111,20 @@ def execute_single_task(
     ):
         container = executor_spec.container
         full_command = list(container.command) + list(container.args)
-        env_vars = {env_var.name: env_var.value for env_var in container.env}
+        env_vars = task_dispatcher.get_effective_env_vars(
+            runner, {env_var.name: env_var.value for env_var in container.env}
+        )
         cache_key = local_cache.compute_key(
             component_name=component_name,
             image=container.image,
             full_command=full_command,
             arguments=task_arguments,
             env_vars=env_vars,
+            docker_working_dir=(
+                str(runner.container_run_args.get('working_dir') or '')
+                if isinstance(runner, config.DockerRunner)
+                else None
+            ),
             custom_cache_key=(task_spec.caching_options.cache_key or None),
         )
         cached_outputs = local_cache.get(cache_key)

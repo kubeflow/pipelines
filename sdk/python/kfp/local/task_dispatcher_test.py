@@ -25,13 +25,19 @@ import os
 import re
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from absl.testing import parameterized
 
 from kfp import dsl, local
 from kfp.dsl import Artifact, Model, Output
-from kfp.local import task_dispatcher, testing_utilities
+from kfp.local import (
+    config,
+    subprocess_task_handler,
+    task_dispatcher,
+    testing_utilities,
+)
 
 # LocalRunnerEnvironmentTestCase isolates installs from the pytest worker,
 # including tests that disable per-task virtual environments.
@@ -51,6 +57,47 @@ class TestLocalExecutionValidation(
             r"Local environment not initialized\. Please run 'kfp\.local\.init\(\)' before executing tasks locally\.",
         ):
             identity(x='foo')
+
+    @parameterized.parameters('reinitialize', 'graph')
+    def test_standalone_workspace_survives_dispatch(self, event: str) -> None:
+        local.init(local.SubprocessRunner(use_venv=False))
+        original = config.LocalExecutionConfig.instance.workspace_root
+
+        @dsl.component(install_kfp_package=False)
+        def write_file(workspace: str) -> str:
+            from pathlib import Path
+
+            (Path(workspace) / 'output').write_text('ok')
+            return workspace
+
+        launch = subprocess_task_handler.run_local_subprocess
+
+        def before_launch(**kwargs: Any) -> int:
+            # Interleave after placeholder expansion, before the child writes.
+            if event == 'reinitialize':
+                local.init(
+                    local.SubprocessRunner(), workspace_root='replacement'
+                )
+            else:
+                with config.LocalExecutionConfig.instance.pipeline_run() as run:
+                    self.assertNotEqual(run.workspace_root, original)
+            result = launch(**kwargs)
+            self.assertEqual(
+                config.LocalExecutionConfig.current().workspace_root, original
+            )
+            return result
+
+        with mock.patch.object(
+            subprocess_task_handler,
+            'run_local_subprocess',
+            side_effect=before_launch,
+        ):
+            task = write_file(workspace=dsl.WORKSPACE_PATH_PLACEHOLDER)
+        self.assertEqual(task.output, original)
+        expected = 'replacement' if event == 'reinitialize' else original
+        self.assertEqual(
+            config.LocalExecutionConfig.current().workspace_root, expected
+        )
 
 
 class TestArgumentValidation(parameterized.TestCase):

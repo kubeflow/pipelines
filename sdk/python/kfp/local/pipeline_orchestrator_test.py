@@ -16,16 +16,220 @@
 import io as stdlib_io
 import os
 import unittest
-from typing import List, NamedTuple
+from pathlib import Path
+from typing import Any, List, NamedTuple
 from unittest import mock
 
 from kfp import dsl, local
 from kfp.dsl import Dataset, Input, Model, Output, pipeline_task
-from kfp.local import testing_utilities
+from kfp.local import placeholder_utils, status, testing_utilities
 
 ROOT_FOR_TESTING = './testing_root'
 
 _KFP_PACKAGE_PATH = os.getenv('KFP_PACKAGE_PATH')
+
+
+class TestLoadedPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline(name='echo')
+        def pipeline(text: str) -> str:
+            return echo(value=text).output
+
+        self.loaded = testing_utilities.compile_and_load_component(pipeline)
+
+    def test_preserves_caller_workspace_and_outputs(self) -> None:
+        workspace = Path('workspace')
+        workspace.mkdir()
+        sentinel = workspace / 'keep'
+        sentinel.write_text('original')
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=str(workspace / 'outputs'),
+            workspace_root=str(workspace),
+        )
+        self.assertEqual(self.loaded(text='ok').output, 'ok')
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_text(), 'original')
+        self.assertTrue(any((workspace / 'outputs').iterdir()))
+
+    def test_failure_cleans_only_original_temporary_workspace(self) -> None:
+        local.init(local.SubprocessRunner())
+        original = Path(
+            local.config.LocalExecutionConfig.instance.workspace_root
+        )
+        replacement = Path('replacement')
+        replacement.mkdir()
+
+        def reinitialize(**kwargs: Any) -> None:
+            local.init(
+                local.SubprocessRunner(), workspace_root=str(replacement)
+            )
+            raise RuntimeError('task failed')
+
+        with (
+            mock.patch(
+                'kfp.local.task_dispatcher.run_single_task_implementation',
+                side_effect=reinitialize,
+            ),
+            self.assertRaisesRegex(RuntimeError, 'task failed'),
+        ):
+            self.loaded(text='ok')
+        self.assertTrue(replacement.is_dir())
+        self.assertFalse(original.exists())
+
+    def test_overlapping_runs_keep_their_own_workspace(self) -> None:
+        local.init(local.SubprocessRunner())
+        workspaces = []
+
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            path = Path(placeholder_utils._get_workspace_path())
+            workspaces.append(path)
+            value = kwargs['arguments']['value']
+            if value == 'outer':
+                sentinel = path / 'keep'
+                sentinel.write_text('outer')
+                self.loaded(text='inner')
+                self.assertTrue(sentinel.is_file())
+            return {'Output': value}, status.Status.SUCCESS
+
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ):
+            self.loaded(text='outer')
+        self.assertLen(set(workspaces), 2)
+        self.assertFalse(any(path.exists() for path in workspaces))
+
+    def test_parallel_tasks_survive_reinitialization(self) -> None:
+        local.init(local.SubprocessRunner(), workspace_root='original')
+
+        @dsl.component(install_kfp_package=False)
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline(name='echo')
+        def pipeline() -> List[str]:
+            with dsl.ParallelFor(['a', 'b'], parallelism=1) as item:
+                task = echo(value=item)
+            return dsl.Collected(task.output)
+
+        loaded = testing_utilities.compile_and_load_component(pipeline)
+
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            local.init(
+                local.SubprocessRunner(),
+                workspace_root='replacement',
+                enable_caching=True,
+                cache_root='replacement-cache',
+            )
+            return {
+                'Output': placeholder_utils._get_workspace_path()
+            }, status.Status.SUCCESS
+
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ):
+            result = loaded().output
+        self.assertFalse(Path('replacement-cache').exists())
+        self.assertEqual(result, ['original', 'original'])
+        self.assertEqual(placeholder_utils._get_workspace_path(), 'replacement')
+
+    def test_cache_respects_docker_working_directory(self) -> None:
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            runner = kwargs['runner']
+            directory = 'host'
+            if isinstance(runner, local.DockerRunner):
+                directory = runner.container_run_args.get(
+                    'working_dir', 'image'
+                )
+            return {'Output': directory}, status.Status.SUCCESS
+
+        runners = [
+            local.SubprocessRunner(),
+            local.DockerRunner(),
+            local.DockerRunner(working_dir='/a'),
+            local.DockerRunner(working_dir='/b'),
+            local.DockerRunner(working_dir='/b'),
+        ]
+        results = []
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ) as run:
+            for runner in runners:
+                local.init(runner, enable_caching=True, cache_root='cache')
+                results.append(self.loaded(text='ok').output)
+        self.assertEqual(results, ['host', 'image', '/a', '/b', '/b'])
+        self.assertEqual(run.call_count, 4)
+
+    def test_cache_respects_docker_environment(self) -> None:
+        def run_task(**kwargs: Any) -> tuple[dict[str, str], status.Status]:
+            env = kwargs['runner'].container_run_args['environment']
+            return {'Output': env['MODE']}, status.Status.SUCCESS
+
+        results = []
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            side_effect=run_task,
+        ) as run:
+            for mode in ['a', 'b', 'b']:
+                local.init(
+                    local.DockerRunner(environment={'MODE': mode}),
+                    enable_caching=True,
+                    cache_root='cache',
+                )
+                results.append(self.loaded(text='ok').output)
+        self.assertEqual(results, ['a', 'b', 'b'])
+        self.assertEqual(run.call_count, 2)
+
+    def test_cache_normalizes_docker_environment_names(self) -> None:
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            return_value=({'Output': 'ok'}, status.Status.SUCCESS),
+        ) as run:
+            # Docker formats byte names with str(), unlike byte values.
+            for name, expected_runs in [
+                (b'MODE', 1),
+                ("b'MODE'", 1),
+                ('MODE', 2),
+            ]:
+                local.init(
+                    local.DockerRunner(environment={name: 'a'}),
+                    enable_caching=True,
+                    cache_root='cache',
+                )
+                self.assertEqual(self.loaded(text='ok').output, 'ok')
+                self.assertEqual(run.call_count, expected_runs)
+
+    def test_cache_normalizes_docker_environment(self) -> None:
+        with mock.patch(
+            'kfp.local.task_dispatcher.run_single_task_implementation',
+            return_value=({'Output': 'ok'}, status.Status.SUCCESS),
+        ) as run:
+            for mode, expected_runs in [
+                (b'a', 1),
+                ('a', 1),
+                (Path('/data'), 2),
+                ('/data', 2),
+                (None, 3),
+                ('None', 4),
+                ('', 5),
+            ]:
+                with self.subTest(mode=mode):
+                    local.init(
+                        local.DockerRunner(environment={'MODE': mode}),
+                        enable_caching=True,
+                        cache_root='cache',
+                    )
+                    self.assertEqual(self.loaded(text='ok').output, 'ok')
+                    self.assertEqual(run.call_count, expected_runs)
 
 
 class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
@@ -1161,8 +1365,6 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             )
             for pipeline in [constant_list, static_list, nested_string]:
                 with self.subTest(pipeline=pipeline.name):
-                    # Each run removes the workspace when it ends.
-                    os.makedirs(workspace_root, exist_ok=True)
                     with open(os.path.join(workspace_root, 'file'), 'w') as f:
                         f.write('content')
                     self.assertEqual(pipeline().output, 'content')

@@ -16,14 +16,14 @@
 import os
 import tempfile
 import unittest
-from typing import Optional
+from typing import NamedTuple, Optional
 from unittest import mock
 
 import yaml
 from absl.testing import parameterized
 
 from kfp import compiler, components, dsl
-from kfp.dsl import placeholders
+from kfp.dsl import base_component, placeholders
 
 
 @dsl.container_component
@@ -203,6 +203,98 @@ spec:
             reloaded = components.load_component_from_file(path)
             self.assertEqual(reloaded.pipeline_spec, loaded.pipeline_spec)
             self.assertEqual(reloaded.component_spec, spec)
+
+    def test_same_name_pipeline_round_trip(self) -> None:
+        @dsl.component
+        def train(data: str, label: str) -> str:
+            return data + label
+
+        @dsl.component
+        def preprocess(text: str) -> str:
+            return text.strip()
+
+        @dsl.pipeline(name='train')
+        def multi(data: str, label: str) -> str:
+            return train(data=preprocess(text=data).output, label=label).output
+
+        @dsl.pipeline(name='train')
+        def renamed(text: str, label: str) -> str:
+            return train(data=text, label=label).output
+
+        @dsl.pipeline(name='train')
+        def swapped(data: str, label: str) -> str:
+            return train(data=label, label=data).output
+
+        @dsl.pipeline(name='train')
+        def nested(source: str, label: str) -> str:
+            return renamed(text=source, label=label).output
+
+        @dsl.pipeline(name='train')
+        def dropped(data: str, label: str) -> None:
+            train(data=data, label=label)
+
+        @dsl.pipeline(name='train')
+        def retry(data: str, label: str) -> str:
+            return train(data=data, label=label).set_retry(num_retries=3).output
+
+        @dsl.pipeline(name='train')
+        def uncached(data: str, label: str) -> str:
+            return (
+                train(data=data, label=label).set_caching_options(False).output
+            )
+
+        pair = NamedTuple('Pair', [('left', str), ('right', str)])
+
+        @dsl.component
+        def split() -> pair:
+            return 'a', 'b'
+
+        @dsl.pipeline(name='split')
+        def reordered() -> pair:
+            result = split()
+            return pair(result.outputs['right'], result.outputs['left'])
+
+        for case, pipeline in {
+            'multiple tasks': multi,
+            'renamed input': renamed,
+            'swapped inputs': swapped,
+            'nested pipeline': nested,
+            'dropped output': dropped,
+            'retry policy': retry,
+            'disabled caching': uncached,
+            'swapped outputs': reordered,
+        }.items():
+            with self.subTest(case):
+                self._assert_pipeline_round_trip(pipeline)
+
+    def _assert_pipeline_round_trip(
+        self, pipeline: base_component.BaseComponent
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'pipeline.yaml')
+            compiler.Compiler().compile(pipeline, path)
+            loaded = components.load_component_from_file(path)
+            spec = loaded.component_spec
+            self.assertEqual(spec.inputs, pipeline.component_spec.inputs)
+            self.assertEqual(spec.outputs, pipeline.component_spec.outputs)
+            self.assertEqual(spec.implementation.graph, pipeline.pipeline_spec)
+
+            # Reusing the loaded component exercises its implementation.
+            # Compiling it directly would just copy the original YAML.
+            @dsl.pipeline
+            def wrapper() -> None:
+                args = {
+                    name: name for name in pipeline.component_spec.inputs or {}
+                }
+                loaded(**args)
+
+            compiler.Compiler().compile(wrapper, path)
+            recompiled = components.load_component_from_file(path).pipeline_spec
+            task = recompiled.root.dag.tasks[pipeline.name]
+            self.assertEqual(
+                recompiled.components[task.component_ref.name].dag,
+                pipeline.pipeline_spec.root.dag,
+            )
 
     @parameterized.product(entrypoint=['text', 'file', 'url'])
     def test_pipeline_with_platform_spec_round_trip(self, entrypoint):

@@ -34,6 +34,22 @@ class LocalCacheKeyTest(unittest.TestCase):
 
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
+    def test_legacy_runner_key_is_not_reused(self) -> None:
+        # The old key omitted Docker overrides. It could describe a result
+        # computed with MODE=override, even for a later subprocess lookup.
+        old_key = (
+            '9f53f103f25f79e281539a1397758bd0552890dd1014ea947cbb2ecbd74d4245'
+        )
+        self.cache.put(old_key, {'Output': 'override'})
+        key = self.cache.compute_key(
+            component_name='c',
+            image='python:3.11',
+            full_command=['python'],
+            arguments={'a': 1},
+            env_vars={'MODE': 'authored'},
+        )
+        self.assertIsNone(self.cache.get(key))
+
     def test_same_inputs_same_key(self):
         k1 = self.cache.compute_key(
             component_name='c',

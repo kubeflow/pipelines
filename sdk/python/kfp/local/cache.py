@@ -19,13 +19,22 @@ import logging
 import os
 import tempfile
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from kfp import dsl
 from kfp.dsl import executor
 
 _ARTIFACT_MARKER = '__kfp_artifact__'
 _ARTIFACT_LIST_MARKER = '__kfp_artifact_list__'
+
+
+def _environment_value(value: Any) -> Optional[str]:
+    """Match Docker's environment formatting, including a bare key for None."""
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value.decode('utf-8')
+    return str(value)
 
 
 class LocalCache:
@@ -72,8 +81,9 @@ class LocalCache:
         image: str,
         full_command: List[str],
         arguments: Dict[str, Any],
-        env_vars: Optional[Dict[str, str]] = None,
+        env_vars: Optional[Mapping[Any, Any]] = None,
         custom_cache_key: Optional[str] = None,
+        docker_working_dir: Optional[str] = None,
     ) -> str:
         """Compute the cache key for a task invocation.
 
@@ -81,6 +91,9 @@ class LocalCache:
         component's execution (e.g. the same image + command + inputs but
         different `MYVAR` can produce different outputs); caching them out
         would serve stale results.
+
+        `docker_working_dir` is the override or an empty string for the
+        image default. None identifies the subprocess runner.
 
         If `custom_cache_key` is provided, it is still combined with component
         reference identity (e.g. component name) so that keys from different
@@ -104,9 +117,19 @@ class LocalCache:
             ).encode('utf-8')
         )
         h.update(b'\0')
-        h.update(
-            json.dumps(dict(env_vars or {}), sort_keys=True).encode('utf-8')
-        )
+        # Docker formats names as text and only decodes byte values.
+        environment = {
+            str(name): _environment_value(value)
+            for name, value in (env_vars or {}).items()
+        }
+        h.update(json.dumps(environment, sort_keys=True).encode('utf-8'))
+        # Old keys omitted Docker overrides and could be shared across
+        # runners. Tag both runners so neither can read those stale entries.
+        if docker_working_dir is None:
+            h.update(b'\0subprocess')
+        else:
+            h.update(b'\0docker\0')
+            h.update(docker_working_dir.encode('utf-8'))
         return h.hexdigest()
 
     # ----- read/write -----
@@ -286,7 +309,7 @@ def get_local_cache() -> Optional[LocalCache]:
     # Lazy import to avoid circular import at module load time.
     from kfp.local import config
 
-    cfg = config.LocalExecutionConfig.instance
+    cfg = config.LocalExecutionConfig.current()
     if cfg is None:
         return None
     if not getattr(cfg, 'enable_caching', False):
@@ -301,7 +324,7 @@ def get_local_cache() -> Optional[LocalCache]:
         if _cache_singleton is None or _cache_singleton_root != cache_root:
             _cache_singleton = LocalCache(cache_root=cache_root)
             _cache_singleton_root = cache_root
-    return _cache_singleton
+        return _cache_singleton
 
 
 def reset_local_cache_singleton() -> None:

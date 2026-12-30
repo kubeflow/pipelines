@@ -17,6 +17,7 @@ dsl.ParallelFor."""
 
 import ast
 import concurrent.futures
+import contextvars
 import enum
 import logging
 import operator
@@ -347,6 +348,7 @@ class ParallelExecutor:
             future_to_task = {}
             for task_name, task_spec in tasks:
                 future = executor.submit(
+                    contextvars.copy_context().run,
                     execute_task,
                     task_name=task_name,
                     task_spec=task_spec,
