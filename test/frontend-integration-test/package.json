@@ -25,7 +25,7 @@
   },
   "overrides": {
     "glob": "^14.0.2",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.31",
     "cheerio-select@2.1.0": {
       "css-what": "8.1.0",
       "domutils": "0.0.0-kfp-compat"
