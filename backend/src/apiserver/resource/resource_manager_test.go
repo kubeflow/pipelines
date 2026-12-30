@@ -3811,18 +3811,24 @@ func TestRetryRunCanceledBeforeDecompression(t *testing.T) {
 	expired, stop := context.WithDeadline(t.Context(), time.Unix(0, 0))
 	defer stop()
 	for _, tc := range []struct {
-		ctx  context.Context
-		code codes.Code
+		name          string
+		ctx           context.Context
+		code          codes.Code
+		readCompleted bool
 	}{
-		{canceled, codes.Canceled},
-		{expired, codes.DeadlineExceeded},
+		{"read/canceled", canceled, codes.Canceled, false},
+		{"read/expired", expired, codes.DeadlineExceeded, false},
+		{"decompression/canceled", canceled, codes.Canceled, true},
+		{"decompression/expired", expired, codes.DeadlineExceeded, true},
 	} {
-		t.Run(tc.code.String(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			store, manager, run := initWithOneTimeFailedRunCompressed(t)
 			defer store.Close()
 			before, err := manager.GetRun(run.UUID)
 			require.NoError(t, err)
-			manager.runStore = completedRetryRead{manager.runStore}
+			if tc.readCompleted {
+				manager.runStore = completedRetryRead{manager.runStore}
+			}
 			manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: errors.New("unexpected task lookup")}
 			pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
 			manager.k8sCoreClient = pods

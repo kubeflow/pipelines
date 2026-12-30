@@ -1482,6 +1482,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
 	if err := importedRunMutationError(run); err != nil {
