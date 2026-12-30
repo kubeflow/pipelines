@@ -119,9 +119,11 @@ Cheerio 1.2.0 requests `parse5` 7.x. Keep the override until Cheerio
 resolves a patched release (8.1.1 or later) on its own. The local
 `domutils-compat` workspace uses domutils 4 and re-exports DOM predicates
 from `domhandler` for older selector libraries. Remove the adapter and its
-overrides once all consumers support domutils 4 directly. Run
-`npm run test:dependencies` after either change to check the lockfile and
-Cheerio's HTML parsing and selectors.
+overrides once all consumers support domutils 4 directly. In the same change,
+update `dependency-smoke.test.mjs` to check the minimum version of `domutils`
+instead of `domutils-v4` and replace the workspace-link assertions with checks
+that every consumer resolves a patched release. Run `npm run test:dependencies`
+after either change to check the lockfile and Cheerio's HTML parsing and selectors.
 
 `@puppeteer/browsers` remains pinned to 3.2.2 for reproducible checks. WebdriverIO
 10 supports this major directly, so the previous browser-installer override
