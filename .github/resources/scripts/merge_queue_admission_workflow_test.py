@@ -97,7 +97,61 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertEqual(self.writer['permissions'], {})
         self.assertEqual(self.caller['permissions'], self.job['permissions'])
         self.assertNotIn('secrets', self.caller)
-        self.assertNotIn('concurrency', self.caller)
+
+    def test_completion_bursts_coalesce_before_waiting_for_writer(self):
+        concurrency = self.caller['concurrency']
+        self.assertNotIn('queue', concurrency)
+        self.assertEqual(concurrency['cancel-in-progress'], 'false')
+
+        def group(
+            run,
+            event='workflow_run',
+            sha='abc',
+            repo='1',
+            origin='pull_request',
+            prs=('7',),
+            branch='topic',
+        ):
+            return render(
+                concurrency['group'],
+                {
+                    'github': {
+                        'event_name': event,
+                        'run_id': run,
+                        'event': {
+                            'workflow_run': {
+                                'event': origin,
+                                'pull_requests': [{'number': n} for n in prs],
+                                'head_branch': branch,
+                                'head_repository': {'id': repo},
+                                'head_sha': sha,
+                            }
+                        },
+                    }
+                },
+            )
+
+        self.assertEqual(group('1'), group('2'))
+        self.assertNotEqual(group('1'), 'merge-queue-admission')
+        self.assertNotEqual(group('1'), group('2', sha='def'))
+        self.assertNotEqual(group('1'), group('2', repo='2'))
+        self.assertNotEqual(group('1'), group('2', prs=('8',)))
+        self.assertNotEqual(group('1'), group('2', prs=('7', '8')))
+        self.assertNotEqual(group('1'), group('2', prs=()))
+        self.assertEqual(group('1', prs=()), group('2', prs=()))
+        self.assertNotEqual(
+            group('1', prs=()), group('2', prs=(), branch='other')
+        )
+        for origin in ('merge_group', 'workflow_dispatch'):
+            self.assertEqual(
+                group('1', origin=origin), group('2', origin=origin, prs=())
+            )
+        self.assertEqual(
+            group('1', origin='merge_group'),
+            group('2', origin='workflow_dispatch'),
+        )
+        for event in ('schedule', 'pull_request_target'):
+            self.assertNotEqual(group('1', event), group('2', event))
 
     def test_checkout_defaults_only_for_matching_merged_revision(self):
         step = self.job['steps'][0]
@@ -185,6 +239,8 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(recovery['on']['schedule'], [{'cron': '*/5 * * * *'}])
         job = recovery['jobs']['queue_recovery']
+        for writer_job in (job, self.job):
+            self.assertEqual(writer_job['concurrency'].get('queue'), 'max')
         writer = job['concurrency']['group']
         self.assertEqual(job['concurrency']['cancel-in-progress'], 'false')
         self.assertEqual(writer, 'merge-queue-admission')

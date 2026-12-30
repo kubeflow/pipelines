@@ -2414,6 +2414,51 @@ func TestDeletePipelineVersion_FileError(t *testing.T) {
 	assert.Nil(t, version)
 }
 
+func TestDeletePipelineWithAbandonedFirstVersion(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+
+	// Reproduce a previous writer that stopped between the two status updates.
+	store := clients.PipelineStore()
+	parent, version, err := store.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"}, &model.PipelineVersion{Name: "first"})
+	require.NoError(t, err)
+	require.NoError(t, store.UpdatePipelineStatus(parent.UUID, model.PipelineReady))
+	_, err = store.GetPipelineVersionWithStatus(version.UUID, model.PipelineVersionCreating)
+	require.NoError(t, err)
+	require.NoError(t, manager.DeletePipeline(parent.UUID, false))
+	_, err = manager.GetPipeline(parent.UUID)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "got %v", err)
+}
+
+func TestCreatePipelineAndVersionPublishesTogether(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+	// A separate READY update could fail after the parent became visible.
+	_, err := clients.DB().Exec(`
+CREATE TRIGGER reject_version_publication BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'interrupted first version publication');
+END`)
+	require.NoError(t, err)
+	parent, version, err := manager.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"},
+		&model.PipelineVersion{Name: "first", PipelineSpec: model.LargeText(v2SpecHelloWorld)})
+	require.NoError(t, err)
+	_, err = manager.GetPipeline(parent.UUID)
+	require.NoError(t, err)
+	stored, err := manager.GetPipelineVersion(version.UUID)
+	require.NoError(t, err)
+	require.Equal(t, parent.UUID, stored.PipelineId)
+	require.Equal(t, model.PipelineVersionReady, stored.Status)
+	err = manager.DeletePipeline(parent.UUID, false)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "got %v", err)
+	require.ErrorContains(t, err, version.UUID)
+}
+
 // Tests DeletePipeline
 func TestDeletePipeline(t *testing.T) {
 	initEnvVars()
@@ -2547,6 +2592,51 @@ func TestCreateRun_ThroughWorkflowSpecV2(t *testing.T) {
 	runDetail, err := manager.GetRun(runDetail.UUID)
 	assert.Nil(t, err)
 	assert.Equal(t, expectedRunDetail.ToV2(), runDetail.ToV2(), "CreateRun stored invalid data in database")
+}
+
+func TestCreateRun_IgnoresSuppliedStateHistory(t *testing.T) {
+	store, manager, exp := initWithExperiment(t)
+	defer store.Close()
+	apiRun := &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig: model.RuntimeConfig{
+				Parameters: "{\"text\":\"world\"}",
+			},
+		},
+		ExperimentId: exp.UUID,
+		RunDetails: model.RunDetails{
+			StateHistory: []*model.RuntimeStatus{
+				{
+					UpdateTimeInSec: 1,
+					State:           model.RuntimeStateFailed,
+					Error:           errors.New("supplied by the caller"),
+				},
+			},
+		},
+	}
+	expectedStateHistory := []*model.RuntimeStatus{
+		{
+			UpdateTimeInSec: 3,
+			State:           model.RuntimeStatePending,
+		},
+	}
+
+	runDetail, err := manager.CreateRun(context.Background(), apiRun)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "The CreateRun return has unexpected state history")
+
+	// Both reads must see only the server-seeded state.
+	runDetail, err = manager.GetRun(runDetail.UUID)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "CreateRun stored unexpected state history in database")
+	opts, err := list.NewOptions(&model.Run{}, 10, "", nil)
+	require.Nil(t, err)
+	runs, _, _, err := manager.ListRuns(
+		&model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: exp.UUID}}, opts)
+	require.Nil(t, err)
+	assert.Len(t, runs, 1)
 }
 
 func TestCreateRun_EmptyPipelineSpec(t *testing.T) {
@@ -3692,6 +3782,78 @@ func TestRetryRun_FailedDeletePodsCompressed(t *testing.T) {
 	err := manager.RetryRun(context.Background(), runDetail.UUID)
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Error(), "failed to delete pod")
+}
+
+type retryRunReadCounter struct {
+	storage.RunStoreInterface
+	reads, fullReads int
+}
+
+func (s *retryRunReadCounter) GetRun(id string, hydrate bool) (*model.Run, error) {
+	s.reads++
+	if hydrate {
+		s.fullReads++
+	}
+	return s.RunStoreInterface.GetRun(id, hydrate)
+}
+
+func (s *retryRunReadCounter) GetRunWithoutTasks(ctx context.Context, id string) (*model.Run, error) {
+	s.reads++
+	return s.RunStoreInterface.GetRunWithoutTasks(ctx, id)
+}
+
+func TestRetryRunReusesRunWithoutHydratingArtifacts(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	counter := &retryRunReadCounter{RunStoreInterface: manager.runStore}
+	manager.runStore = counter
+	require.NoError(t, manager.RetryRun(context.Background(), run.UUID))
+	assert.Zero(t, counter.fullReads)
+	assert.Equal(t, 1, counter.reads)
+}
+
+type failingRetryTaskStore struct {
+	storage.TaskStoreInterface
+	err error
+}
+
+func (s failingRetryTaskStore) GetRetryTaskIDs(context.Context, string) ([]string, error) {
+	return nil, s.err
+}
+
+func TestRetryRunTaskLookupFailureLeavesRunAndPodsUnchanged(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	before, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	lookupErr := errors.New("retry task lookup failed")
+	manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: lookupErr}
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+
+	err = manager.RetryRun(t.Context(), run.UUID)
+	require.ErrorIs(t, err, lookupErr)
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, before.State, after.State)
+	assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
+	assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
+	assert.Zero(t, pods.deletes)
+}
+
+func TestRetryRunChecksOffloadBeforeDecompression(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunOffloaded(t)
+	defer store.Close()
+	saved, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(saved.WorkflowRuntimeManifest), &wf))
+	wf.Status.CompressedNodes = "invalid-base64"
+	data, err := json.Marshal(wf)
+	require.NoError(t, err)
+	saved.WorkflowRuntimeManifest = model.LargeText(data)
+	require.NoError(t, manager.runStore.UpdateRun(saved))
+	require.ErrorContains(t, manager.RetryRun(context.Background(), run.UUID), "Cannot retry workflow with offloaded node status")
 }
 
 func TestRetryRun_FailedOffloadNodeStatus(t *testing.T) {
@@ -9795,7 +9957,7 @@ func TestLifecycleMessageForTask_MatchesPodName(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "system-container-impl", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": `Back-off pulling image "bad"`}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, `Back-off pulling image "bad"`, msg)
 }
@@ -9807,7 +9969,7 @@ func TestLifecycleMessageForTask_NoPodNamesNoMatch(t *testing.T) {
 		"parent": {ID: "parent", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"parent": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9830,11 +9992,12 @@ func TestLifecycleMessageForTask_LoopIterationIsolated(t *testing.T) {
 	}
 	resolved := map[string]string{"node-0": "ImagePullBackOff", "node-1": ""}
 
-	msg0, _, matched0 := lifecycleMessageForTask(failTask, nodes, resolved, nil)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, _, matched0 := idx.lifecycleMessageForTask(failTask, nil)
 	assert.True(t, matched0)
 	assert.Equal(t, "ImagePullBackOff", msg0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(healthyTask, nodes, resolved, nil)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(healthyTask, nil)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -9845,7 +10008,7 @@ func TestLifecycleMessageForTask_Unmatched(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9860,7 +10023,7 @@ func TestLifecycleMessageForTask_MatchedEmptyClears(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"node-1": ""}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }
@@ -9913,7 +10076,7 @@ func agentOnlyTask(t *testing.T, name string) *model.Task {
 
 func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	nodes := stuckPodNodes()
-	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
 	tests := []struct {
 		task  string
 		want  string
@@ -9926,7 +10089,7 @@ func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.task, func(t *testing.T) {
-			msg, phase, matched := lifecycleMessageForTask(agentOnlyTask(t, tc.task), nodes, resolved, nil)
+			msg, phase, matched := idx.lifecycleMessageForTask(agentOnlyTask(t, tc.task), nil)
 			assert.True(t, matched)
 			assert.Equal(t, tc.want, msg)
 			assert.Equal(t, tc.phase, phase)
@@ -9942,7 +10105,7 @@ func TestLifecycleMessageForTask_PodNameMatchWinsOverTaskNode(t *testing.T) {
 		{Name: "wf-system-container-impl-1686722696", Type: apiv2.PipelineTask_EXECUTOR},
 	})
 	require.NoError(t, err)
-	msg, _, matched := lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nil)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -9952,7 +10115,7 @@ func TestLifecycleMessageForTask_TaskNodeLeavesAmbiguousNameUnmatched(t *testing
 	nodes := stuckPodNodes()
 	nodes["other-bad-image"] = util.NodeStatus{ID: "other-bad-image", DisplayName: "bad-image", Type: "Retry", State: "Running"}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nil)
 	assert.False(t, matched)
 }
 
@@ -10043,14 +10206,15 @@ func TestLifecycleMessageForTask_TaskNodeStaysInItsOwnSubDAG(t *testing.T) {
 	tasks := twoSubDAGTasks(t)
 
 	// The task that ran in branch-b gets the failure.
-	msg, phase, matched := lifecycleMessageForTask(tasks["running"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg, phase, matched := idx.lifecycleMessageForTask(tasks["running"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 	assert.Equal(t, "Running", phase)
 
 	// The skipped copy in branch-a shares the name but not the scope, so it is not attributed to
 	// the node in branch-b.
-	_, _, matched = lifecycleMessageForTask(tasks["skipped"], nodes, resolved, tasks)
+	_, _, matched = idx.lifecycleMessageForTask(tasks["skipped"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10062,7 +10226,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesWithRootInRun(t *testing.T) 
 		"root":      {UUID: "root", Name: "root"},
 		"bad-image": scopedTask(t, "bad-image", "bad-image", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["bad-image"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["bad-image"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10078,7 +10242,7 @@ func TestLifecycleMessageForTask_TopLevelSkippedTaskNotMatchedByNestedSameName(t
 		"root":      {UUID: "root", Name: "root"},
 		"condition": scopedTask(t, "condition", "condition-1", "root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["condition"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["condition"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10094,7 +10258,7 @@ func TestLifecycleMessageForTask_TopLevelTaskNotMisplacedByDependencyEdge(t *tes
 		"a":    scopedTask(t, "a", "a", "root"),
 		"b":    scopedTask(t, "b", "b", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["b"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["b"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10112,7 +10276,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesThroughCompilerRootWrapper(t
 		"root": {UUID: "root", Name: "root"},
 		"top":  scopedTask(t, "top", "top", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["top"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["top"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10128,7 +10292,7 @@ func TestLifecycleMessageForTask_NestedTaskMatchesThroughCompilerRootWrapper(t *
 		"branch": scopedTask(t, "branch", "branch", "root"),
 		"nested": scopedTask(t, "nested", "nested", "branch"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["nested"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["nested"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10150,7 +10314,7 @@ func TestLifecycleMessageForTask_NestedTaskNamedRootStillMatchesItsOwnScope(t *t
 		"branch-a":  scopedTask(t, "branch-a", "branch-a", "root-task"),
 		"userroot":  scopedTask(t, "userroot", "root", "branch-a"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["userroot"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["userroot"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10185,7 +10349,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineNotMisplacedAtTop
 		"wf-root":       {UUID: "wf-root", Name: "wf-root"},
 		"leaf-toplevel": scopedTask(t, "leaf-toplevel", "leaf", "wf-root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["leaf-toplevel"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf-toplevel"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10197,7 +10361,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineMatchesItsRealSco
 		"user-root": scopedTask(t, "user-root", "root", "wf-root"),
 		"leaf":      scopedTask(t, "leaf", "leaf", "user-root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["leaf"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10231,12 +10395,13 @@ func TestLifecycleMessageForTask_LoopIterationMatchedThroughTaskNodeNotConfusedW
 		"loop-1":  scopedTask(t, "loop-1", "loop-iterations(1)", "wf-root"),
 	}
 
-	msg0, phase0, matched0 := lifecycleMessageForTask(tasks["loop-0"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, phase0, matched0 := idx.lifecycleMessageForTask(tasks["loop-0"], tasks)
 	assert.True(t, matched0)
 	assert.Equal(t, imagePullMsg, msg0)
 	assert.Equal(t, "Failed", phase0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(tasks["loop-1"], nodes, resolved, tasks)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(tasks["loop-1"], tasks)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -10246,7 +10411,7 @@ func TestLifecycleMessageForTask_TaskNodeUnmatchedWhenParentChainBroken(t *testi
 	nodes := twoSubDAGNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
 	orphan := scopedTask(t, "orphan", "condition-1", "missing")
-	_, _, matched := lifecycleMessageForTask(orphan, nodes, resolved, twoSubDAGTasks(t))
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(orphan, twoSubDAGTasks(t))
 	assert.False(t, matched)
 }
 
@@ -10254,7 +10419,7 @@ func TestLifecycleMessageForTask_TaskNodeDoesNotMatchExecutorNodes(t *testing.T)
 	// Every task owns an "executor" Retry node, so a task named "executor" must not be attributed to one.
 	nodes := stuckPodNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "executor"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "executor"), nil)
 	assert.False(t, matched)
 }
 
@@ -10266,7 +10431,7 @@ func TestLifecycleMessageForTask_TaskNodeUsesLatestRetryAttempt(t *testing.T) {
 		"t1": {ID: "pod-1", DisplayName: "train(1)", Type: "Pod", State: "Running"},
 	}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	msg, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "train"), nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "train"), nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }

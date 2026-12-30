@@ -153,6 +153,23 @@ func TestDisruption_AcceptedWriteNeverCompletesIsNotRetried(t *testing.T) {
 	require.Equal(t, 1, faults.attemptsFor("CreateTask"), "a write is sent once and never retried")
 }
 
+func TestDisruption_DroppedWriteResponseIsNotRetried(t *testing.T) {
+	faults := newFaultController(dropResponseRule("CreateTask", 1))
+	server := startDisruptableAPIServer(t, "127.0.0.1:0", faults)
+	policy := disruptionPolicy()
+	client, api := newDisruptionAPI(t, server.addr, policy, immediateBackoff(t, policy.MaxAttempts).env())
+	waitConnReady(t, client.Conn)
+
+	err := waitCall(t, runAsync(func() error {
+		_, err := api.CreateTask(context.Background(), &gc.CreateTaskRequest{Task: &gc.PipelineTask{Name: "task"}})
+		return err
+	}))
+
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Equal(t, 1, faults.attemptsFor("CreateTask"), "a write is sent once and never retried")
+	require.Equal(t, []string{outcomeDropped}, faults.outcomesFor("CreateTask"), "the handler ran before the response was dropped")
+}
+
 func TestDisruption_CallerCancelDuringInFlightAttempt(t *testing.T) {
 	blocked := blockRule(t, "GetRun", 1)
 	faults := newFaultController(blocked)

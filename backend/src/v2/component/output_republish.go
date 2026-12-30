@@ -177,7 +177,7 @@ func listAllChildTasks(
 // the parent and all ancestors already have all declared outputs, the parent
 // has no output definitions, or there are no preserved children with outputs.
 //
-// This repairs the retry case where resetRetriedTaskState clears a failed
+// This repairs the retry case where ResetTasksForRetry clears a failed
 // parent's outputs while successful siblings are preserved and will not rerun
 // (and therefore will not propagate again). It also repairs the partial-flush
 // case where an immediate parent looks complete but an ancestor is still

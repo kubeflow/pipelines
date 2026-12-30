@@ -25,6 +25,19 @@ func NewProtobufNullValue(value ProtobufNullValue) *ProtobufNullValue {
 	return &value
 }
 
+var protobufNullValueDefault ProtobufNullValue
+
+func init() {
+	if err := json.Unmarshal([]byte(`"NULL_VALUE"`), &protobufNullValueDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m ProtobufNullValue) Default() ProtobufNullValue {
+	return protobufNullValueDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated ProtobufNullValue.
 func (m ProtobufNullValue) Pointer() *ProtobufNullValue {
 	return &m

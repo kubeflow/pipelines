@@ -47,6 +47,9 @@ const (
 	faultFail faultKind = iota
 	// faultBlock holds the call until release is closed or the caller gives up.
 	faultBlock
+	// faultDropResponse runs the handler, so the write commits, and then
+	// returns Unavailable in place of its response.
+	faultDropResponse
 )
 
 // Recorded outcomes of a call that reached the server.
@@ -55,6 +58,7 @@ const (
 	outcomeError    = "error"
 	outcomeInjected = "injected"
 	outcomeCanceled = "canceled-while-blocked"
+	outcomeDropped  = "committed-response-dropped"
 )
 
 type faultRule struct {
@@ -68,6 +72,10 @@ type faultRule struct {
 
 func failRule(method string, code codes.Code, times int) *faultRule {
 	return &faultRule{method: method, kind: faultFail, code: code, times: times}
+}
+
+func dropResponseRule(method string, times int) *faultRule {
+	return &faultRule{method: method, kind: faultDropResponse, times: times}
 }
 
 func blockRule(t *testing.T, method string, times int) *faultRule {
@@ -130,6 +138,10 @@ func (f *faultController) intercept(ctx context.Context, req any, info *grpc.Una
 		}
 	}
 	resp, err := handler(ctx, req)
+	if rule != nil && rule.kind == faultDropResponse && err == nil {
+		f.record(method, attempt, outcomeDropped)
+		return nil, status.Error(codes.Unavailable, "injected fault")
+	}
 	outcome := outcomeOK
 	if err != nil {
 		outcome = outcomeError
@@ -198,6 +210,14 @@ type disruptableAPIServer struct {
 
 func startDisruptableAPIServer(t *testing.T, addr string, faults *faultController) *disruptableAPIServer {
 	t.Helper()
+	return startAPIServer(t, addr, faults, func(s *grpc.Server) {
+		gc.RegisterRunServiceServer(s, disruptionRunServer{})
+	})
+}
+
+// startAPIServer serves whatever register installs behind the fault interceptor.
+func startAPIServer(t *testing.T, addr string, faults *faultController, register func(*grpc.Server)) *disruptableAPIServer {
+	t.Helper()
 	listener, err := net.Listen("tcp", addr)
 	require.NoError(t, err)
 	instance := &disruptableAPIServer{
@@ -205,7 +225,7 @@ func startDisruptableAPIServer(t *testing.T, addr string, faults *faultControlle
 		server:    grpc.NewServer(grpc.UnaryInterceptor(faults.intercept), grpc.WaitForHandlers(true)),
 		serveDone: make(chan struct{}),
 	}
-	gc.RegisterRunServiceServer(instance.server, disruptionRunServer{})
+	register(instance.server)
 	go func() {
 		defer close(instance.serveDone)
 		_ = instance.server.Serve(listener)

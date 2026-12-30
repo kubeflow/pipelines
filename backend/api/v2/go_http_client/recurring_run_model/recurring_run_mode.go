@@ -24,6 +24,19 @@ func NewRecurringRunMode(value RecurringRunMode) *RecurringRunMode {
 	return &value
 }
 
+var recurringRunModeDefault RecurringRunMode
+
+func init() {
+	if err := json.Unmarshal([]byte(`"MODE_UNSPECIFIED"`), &recurringRunModeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m RecurringRunMode) Default() RecurringRunMode {
+	return recurringRunModeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated RecurringRunMode.
 func (m RecurringRunMode) Pointer() *RecurringRunMode {
 	return &m

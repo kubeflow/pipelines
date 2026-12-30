@@ -1,15 +1,21 @@
 package kfpapi
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	gc "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type recordingAPI struct {
@@ -872,4 +878,126 @@ func TestUpdateStatuses_ZeroIterationSkippedLoopPropagatesToRoot(t *testing.T) {
 	require.Len(t, api.updatedTasks, 1, "expect exactly one root update; loop is already terminal")
 	require.Equal(t, rootTask.GetTaskId(), api.updatedTasks[0].GetTaskId())
 	require.Equal(t, gc.PipelineTask_SKIPPED, api.updatedTasks[0].GetState())
+}
+
+type parentStatusRecorder struct {
+	API
+	request *gc.UpdateTaskRequest
+}
+
+func (r *parentStatusRecorder) UpdateTask(_ context.Context, req *gc.UpdateTaskRequest) (*gc.PipelineTask, error) {
+	r.request = req
+	return req.GetTask(), nil
+}
+
+func TestParentStatusWriteOmitsHydratedData(t *testing.T) {
+	// A FULL read can be larger than the accepted write size. Count the
+	// protobuf bytes without allocating the repeated wire payload.
+	artifact := &gc.Artifact{ArtifactId: "model", Metadata: map[string]*structpb.Value{
+		"note": structpb.NewStringValue(strings.Repeat("x", 256<<10)),
+	}}
+	group := &gc.PipelineTask_InputOutputs_IOArtifact{ArtifactKey: "models"}
+	for range 128 {
+		group.Artifacts = append(group.Artifacts, artifact)
+	}
+	parent := &gc.PipelineTask{
+		TaskId: "parent", RunId: "run", Name: "group", State: gc.PipelineTask_RUNNING,
+		Outputs: &gc.PipelineTask_InputOutputs{Artifacts: []*gc.PipelineTask_InputOutputs_IOArtifact{group}},
+	}
+	run := &gc.Run{Tasks: []*gc.PipelineTask{parent, {ParentTaskId: &parent.TaskId, State: gc.PipelineTask_SUCCEEDED}}}
+	require.Greater(t, proto.Size(parent), 32<<20)
+	client := &parentStatusRecorder{}
+	require.NoError(t, evaluateAndUpdateParentStatus(t.Context(), run, parent, client))
+	require.NotNil(t, client.request)
+	require.Equal(t, "parent", client.request.GetTaskId())
+	require.Equal(t, "run", client.request.GetRunId())
+	require.Equal(t, gc.PipelineTask_SUCCEEDED, client.request.GetTask().GetState())
+	require.NotNil(t, client.request.GetTask().GetEndTime())
+	require.True(t, proto.Equal(client.request.GetTask(), &gc.PipelineTask{
+		State: gc.PipelineTask_SUCCEEDED, EndTime: parent.EndTime,
+	}), "a status change should only patch the state and end time")
+	require.Same(t, group, parent.GetOutputs().GetArtifacts()[0])
+}
+
+type taskEchoServer struct {
+	gc.UnimplementedRunServiceServer
+}
+
+func (taskEchoServer) CreateTask(_ context.Context, req *gc.CreateTaskRequest) (*gc.PipelineTask, error) {
+	return req.GetTask(), nil
+}
+
+func (taskEchoServer) UpdateTask(_ context.Context, req *gc.UpdateTaskRequest) (*gc.PipelineTask, error) {
+	return req.GetTask(), nil
+}
+
+func (taskEchoServer) UpdateTasksBulk(_ context.Context, req *gc.UpdateTasksBulkRequest) (*gc.UpdateTasksBulkResponse, error) {
+	return &gc.UpdateTasksBulkResponse{Tasks: req.GetTasks()}, nil
+}
+
+func TestTaskWritesOmitOutputOnlyArtifacts(t *testing.T) {
+	// A newer API can return fields the runtime does not recognize.
+	unknown := protowire.AppendBytes(protowire.AppendTag(nil, 99, protowire.BytesType), []byte("future"))
+	checkEnvelope := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if !bytes.Equal(req.(proto.Message).ProtoReflect().GetUnknown(), unknown) {
+			return nil, fmt.Errorf("missing unknown request data")
+		}
+		return next(ctx, req)
+	}
+	client := New(newTestGRPCClient(t, func(s *grpc.Server) {
+		gc.RegisterRunServiceServer(s, taskEchoServer{})
+	}, grpc.UnaryInterceptor(checkEnvelope)))
+	task := &gc.PipelineTask{
+		TaskId: "task", RunId: "run", Name: "cached", State: gc.PipelineTask_CACHED,
+		ParentTaskId: proto.String("parent"), CachedTaskId: proto.String("producer"),
+		CacheFingerprint: "fingerprint", ScopePath: "root.cached",
+		DisplayName: "Train model", Type: gc.PipelineTask_RUNTIME,
+		TypeAttributes: &gc.PipelineTask_TypeAttributes{IterationIndex: proto.Int64(0)},
+		CreateTime:     &timestamppb.Timestamp{Seconds: 1}, EndTime: &timestamppb.Timestamp{Seconds: 2},
+		Pods:              []*gc.PipelineTask_TaskPod{{Name: "driver"}},
+		ChildTasks:        []*gc.PipelineTask_ChildTask{{TaskId: "child"}},
+		StatusMetadata:    &gc.PipelineTask_StatusMetadata{Message: "cache hit"},
+		StateHistory:      []*gc.PipelineTask_TaskStatus{{State: gc.PipelineTask_RUNNING}},
+		LifecycleMessage:  proto.String(""),
+		LifecycleCategory: proto.String(""),
+		Inputs: &gc.PipelineTask_InputOutputs{Parameters: []*gc.PipelineTask_InputOutputs_IOParameter{
+			{ParameterKey: "source", Value: structpb.NewStringValue("dataset")},
+		}},
+		Outputs: &gc.PipelineTask_InputOutputs{Parameters: []*gc.PipelineTask_InputOutputs_IOParameter{
+			{ParameterKey: "count", Value: structpb.NewNumberValue(3)},
+		}},
+	}
+	for _, message := range []proto.Message{task, task.Inputs, task.Outputs} {
+		message.ProtoReflect().SetUnknown(unknown)
+	}
+	want := proto.CloneOf(task)
+	links := []*gc.PipelineTask_InputOutputs_IOArtifact{{Artifacts: []*gc.Artifact{{Uri: proto.String("s3://bucket/model")}}}}
+	task.Inputs.Artifacts, task.Outputs.Artifacts = links, links
+	original := proto.CloneOf(task)
+	t.Run("create", func(t *testing.T) {
+		req := &gc.CreateTaskRequest{RunId: "run", Task: task}
+		req.ProtoReflect().SetUnknown(unknown)
+		got, err := client.CreateTask(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(want, got))
+	})
+	t.Run("update", func(t *testing.T) {
+		req := &gc.UpdateTaskRequest{RunId: "run", TaskId: "task", Task: task}
+		req.ProtoReflect().SetUnknown(unknown)
+		got, err := client.UpdateTask(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(want, got))
+	})
+	t.Run("bulk", func(t *testing.T) {
+		other := &gc.PipelineTask{TaskId: "other", State: gc.PipelineTask_RUNNING}
+		tasks := map[string]*gc.PipelineTask{"task": task, "other": other}
+		req := &gc.UpdateTasksBulkRequest{RunId: "run", Tasks: tasks}
+		req.ProtoReflect().SetUnknown(unknown)
+		got, err := client.UpdateTasksBulk(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(want, got.GetTasks()["task"]))
+		require.True(t, proto.Equal(other, got.GetTasks()["other"]))
+		require.Same(t, task, tasks["task"])
+	})
+	require.True(t, proto.Equal(original, task), "writes must preserve the original snapshot")
 }

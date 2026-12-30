@@ -15,18 +15,24 @@
 package argocompiler
 
 import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 
 	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	backendcommon "github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/config/proxy"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient"
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
 	"github.com/kubeflow/pipelines/kubernetes_platform/go/kubernetesplatform"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 	k8score "k8s.io/api/core/v1"
 )
 
@@ -325,6 +331,98 @@ func TestContainerDriverTemplate_OmitsPipelineJobTimeArgs(t *testing.T) {
 	args := requireDriverPluginArgs(t, tmpl)
 	assert.NotContains(t, args, "pipeline_job_create_time_utc")
 	assert.NotContains(t, args, "pipeline_job_schedule_time_epoch_seconds")
+}
+
+func TestCompileReusesPodMetadata(t *testing.T) {
+	job, platform := sharedExecutorJob(t)
+	// Repeating this annotation on every call would add over 4 MiB to the workflow.
+	description := strings.Repeat("x", 128<<10)
+	config, err := structpb.NewStruct(map[string]any{
+		"podMetadata": map[string]any{
+			"annotations": map[string]any{"description": description},
+			"labels":      map[string]any{"team": "first"},
+		},
+	})
+	require.NoError(t, err)
+	platform.DeploymentSpec.Executors["worker"] = config
+	calls := job.PipelineSpec.Fields["root"].GetStructValue().Fields["dag"].GetStructValue().Fields["tasks"].GetStructValue().Fields
+	for i := range 32 {
+		calls["copy-"+strconv.Itoa(i)] = calls["a"]
+	}
+	wf, err := Compile(job, platform, nil)
+	require.NoError(t, err)
+	require.NoError(t, util.NewWorkflow(wf).Validate(false, false))
+	raw, err := json.Marshal(wf)
+	require.NoError(t, err)
+	// The shared Kubernetes specification, original call and shared wrapper
+	// are the only places that need the annotation.
+	require.LessOrEqual(t, bytes.Count(raw, []byte(description)), 3)
+	root := wf.GetTemplateByName("root")
+	require.NotNil(t, root)
+	found := 0
+	for _, call := range root.DAG.Tasks {
+		if !strings.HasPrefix(call.Name, "copy-") || strings.HasSuffix(call.Name, "-driver") {
+			continue
+		}
+		found++
+		p := call.Arguments.GetParameterByName(paramPodAnnotationVal)
+		if p == nil {
+			wrapper := wf.GetTemplateByName(call.Template)
+			require.NotNil(t, wrapper)
+			p = wrapper.DAG.Tasks[0].Arguments.GetParameterByName(paramPodAnnotationVal)
+		}
+		require.NotNil(t, p)
+		require.True(t, p.Value.String() == description)
+	}
+	require.Equal(t, 32, found)
+}
+
+func TestSharedPodMetadataKeepsCallerScopeAndRetries(t *testing.T) {
+	metadata := &kubernetesplatform.PodMetadata{
+		Annotations: map[string]string{"attempt": "{{inputs.parameters.attempt}}"},
+		Labels:      map[string]string{"team": "ml"},
+	}
+	c := &workflowCompiler{wf: &wfapi.Workflow{}, templates: make(map[string]*wfapi.Template),
+		spec:              &pipelinespec.PipelineSpec{Components: map[string]*pipelinespec.ComponentSpec{"worker": {}}},
+		kubernetesConfigs: map[string]*kubernetesplatform.KubernetesExecutorConfig{"worker": {PodMetadata: metadata}},
+	}
+	task := &pipelinespec.PipelineTaskSpec{ComponentRef: &pipelinespec.ComponentRef{Name: "worker"}}
+	for _, retries := range []int32{0, 0, 2, 3, 4} {
+		if retries > 0 {
+			task.RetryPolicy = &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: retries}
+		}
+		call, err := c.containerExecutorTask("task", containerExecutorInputs{}, task)
+		require.NoError(t, err)
+		ref := call.Arguments.GetParameterByName(paramPodAnnotationVal)
+		require.NotNil(t, ref)
+		require.Equal(t, "{{inputs.parameters.attempt}}", ref.Value.String())
+		wrapper := c.templates[call.Template]
+		require.NotNil(t, wrapper)
+		inner := wrapper.DAG.Tasks[0]
+		require.Equal(t, inputParameter(paramPodAnnotationVal), inner.Arguments.GetParameterByName(paramPodAnnotationVal).Value.String())
+		if retries > 0 {
+			require.NotNil(t, wrapper.RetryStrategy)
+			require.Equal(t, strconv.Itoa(int(retries)), call.Arguments.GetParameterByName(paramRetryMaxCount).Value.String())
+		} else {
+			require.Nil(t, wrapper.RetryStrategy)
+		}
+	}
+}
+
+func TestExtendPodMetadataUpdatesExistingMaps(t *testing.T) {
+	labels := map[string]string{inputParameter(paramPodLabelKey + "-2"): "admin-label"}
+	annotations := map[string]string{inputParameter(paramPodAnnotationKey + "-1"): "admin-annotation"}
+	metadata := &wfapi.Metadata{Labels: labels, Annotations: annotations}
+	extendPodMetadata(metadata, &kubernetesplatform.KubernetesExecutorConfig{
+		PodMetadata: &kubernetesplatform.PodMetadata{
+			Labels:      map[string]string{"team": "ml", "name": "test"},
+			Annotations: map[string]string{"priority": "normal", "owner": "ml"},
+		},
+	})
+	assert.Equal(t, inputParameter(paramPodLabelVal+"-1"), labels[inputParameter(paramPodLabelKey+"-1")])
+	assert.Equal(t, "admin-label", metadata.Labels[inputParameter(paramPodLabelKey+"-2")])
+	assert.Equal(t, "admin-annotation", metadata.Annotations[inputParameter(paramPodAnnotationKey+"-1")])
+	assert.Equal(t, inputParameter(paramPodAnnotationVal+"-2"), annotations[inputParameter(paramPodAnnotationKey+"-2")])
 }
 
 func Test_extendPodMetadata(t *testing.T) {

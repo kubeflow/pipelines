@@ -17,6 +17,8 @@ package resource
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -160,7 +162,7 @@ func TestExecutorFailureForTask(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := executorFailureForTask(tc.task, tc.nodes, tc.resolved)
+			got, ok := newTaskNodeIndex(tc.nodes, tc.resolved).executorFailureForTask(tc.task)
 			assert.Equal(t, tc.want, ok)
 			if ok {
 				assert.NotEmpty(t, got.message)
@@ -173,7 +175,7 @@ func TestExecutorFailureForTask(t *testing.T) {
 func TestExecutorFailureForTask_UsesResolvedMessageAndFinishTime(t *testing.T) {
 	task := reconcileTestTask(t, apiv2.PipelineTask_RUNNING, apiv2.PipelineTask_RUNTIME, executorPod("p1"))
 	nodes := retryNodes("Failed", util.NodeStatus{ID: "p1", State: "Failed", CreateTime: 10, FinishTime: 99})
-	got, ok := executorFailureForTask(task, nodes, map[string]string{"attempt-0": "main: OOMKilled (exit code 137)"})
+	got, ok := newTaskNodeIndex(nodes, map[string]string{"attempt-0": "main: OOMKilled (exit code 137)"}).executorFailureForTask(task)
 	require.True(t, ok)
 	assert.Equal(t, "main: OOMKilled (exit code 137)", got.message)
 	assert.Equal(t, int64(99), got.finishedAt)
@@ -187,9 +189,24 @@ func TestExecutorFailureForTask_UnfinishedNodeFallsBackToNow(t *testing.T) {
 		"p1": {ID: "p1", Type: "Pod", State: "Error", CreateTime: 10, FinishTime: time.Time{}.Unix()},
 	}
 	before := time.Now().Unix()
-	got, ok := executorFailureForTask(task, nodes, nil)
+	got, ok := newTaskNodeIndex(nodes, nil).executorFailureForTask(task)
 	require.True(t, ok)
 	assert.GreaterOrEqual(t, got.finishedAt, before)
+}
+
+func TestLifecycleMessageSameSecondAttempts(t *testing.T) {
+	task := reconcileTestTask(t, apiv2.PipelineTask_RUNNING, apiv2.PipelineTask_RUNTIME, executorPod("old"), executorPod("new"))
+	nodes := map[string]util.NodeStatus{
+		"first":  {ID: "old", Type: "Pod", State: "Failed", CreateTime: 10, Message: "stale"},
+		"second": {ID: "new", Type: "Pod", State: "Succeeded", CreateTime: 10},
+	}
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
+	_, failed := idx.executorFailureForTask(task)
+	require.False(t, failed)
+	msg, phase, matched := idx.lifecycleMessageForTask(task, nil)
+	require.True(t, matched)
+	require.Equal(t, "Succeeded", phase)
+	require.Empty(t, msg)
 }
 
 func reconcileTestWorkflow(runName, runUUID string, nodes map[string]v1alpha1.NodeStatus) *util.Workflow {
@@ -203,6 +220,99 @@ func reconcileTestWorkflow(runName, runUUID string, nodes map[string]v1alpha1.No
 			Annotations: map[string]string{"workflows.argoproj.io/pod-name-format": "v1"},
 		},
 		Status: v1alpha1.WorkflowStatus{Phase: v1alpha1.WorkflowRunning, Nodes: nodes},
+	})
+}
+
+func TestLifecycleMessageDeepScope(t *testing.T) {
+	// Sites can configure Argo for more than its default 100 levels.
+	root := &model.Task{UUID: "root"}
+	tasks := map[string]*model.Task{root.UUID: root}
+	nodes := map[string]util.NodeStatus{}
+	parent := root
+	var boundary string
+	for i := range 130 {
+		id := "level-" + strconv.Itoa(i)
+		parent = &model.Task{UUID: id, Name: id, ParentTaskUUID: &parent.UUID}
+		tasks[id] = parent
+		nodes[id] = util.NodeStatus{Type: "Retry", DisplayName: id, BoundaryID: boundary}
+		boundary = id
+	}
+	resolved := map[string]string{boundary: "pending"}
+	msg, _, ok := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(parent, tasks)
+	require.True(t, ok)
+	require.Equal(t, "pending", msg)
+	nodes["level-0"] = util.NodeStatus{Type: "Retry", DisplayName: "level-0", BoundaryID: boundary}
+	_, _, ok = newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(parent, tasks)
+	require.False(t, ok)
+	nodes["level-0"] = util.NodeStatus{Type: "Retry", DisplayName: "level-0"}
+	parent.ParentTaskUUID = &parent.UUID
+	_, _, ok = newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(parent, tasks)
+	require.False(t, ok)
+}
+
+func TestPersistTaskLifecycleMessagesReusesReportIndexes(t *testing.T) {
+	// Compare one task with several using the same report. The incremental
+	// cost should cover task data, not another copy of the workflow graph.
+	check := func(t *testing.T, nodes map[string]v1alpha1.NodeStatus, task *model.Task, ancestors ...*model.Task) {
+		t.Helper()
+		workflow := reconcileTestWorkflow("workflow", "run", nodes)
+		manager := &ResourceManager{}
+		tasks := make([]*model.Task, 9)
+		for i := range tasks {
+			copy := *task
+			copy.UUID = strconv.Itoa(i)
+			tasks[i] = &copy
+		}
+		all := slices.Concat(ancestors, tasks)
+		allocs := func(n int) float64 {
+			var err error
+			count := testing.AllocsPerRun(5, func() {
+				err = manager.persistTaskLifecycleMessages(all[:len(ancestors)+n], workflow)
+			})
+			require.NoError(t, err)
+			return count
+		}
+		perTask := (allocs(len(tasks)) - allocs(1)) / float64(len(tasks)-1)
+		t.Logf("%.2f allocations per added task", perTask)
+		require.Less(t, perTask, 12.0)
+	}
+	t.Run("shared boundaries", func(t *testing.T) {
+		nodes := map[string]v1alpha1.NodeStatus{}
+		var boundary string
+		for i := range 24 {
+			id := "level-" + strconv.Itoa(i)
+			nodes[id] = v1alpha1.NodeStatus{ID: id, Type: v1alpha1.NodeTypeDAG, DisplayName: id + "(0)", BoundaryID: boundary}
+			boundary = id
+		}
+		nodes["task"] = v1alpha1.NodeStatus{ID: "task", Type: v1alpha1.NodeTypeRetry, DisplayName: "train", BoundaryID: boundary}
+		check(t, nodes, &model.Task{Name: "train"})
+	})
+	t.Run("shared task ancestors", func(t *testing.T) {
+		nodes := map[string]v1alpha1.NodeStatus{
+			"task":   {ID: "task", Type: v1alpha1.NodeTypeRetry, DisplayName: "train"},
+			"driver": {ID: "driver", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeRunning},
+		}
+		dag := reconcileTestTask(t, apiv2.PipelineTask_RUNNING, apiv2.PipelineTask_DAG, driverPod("driver"))
+		ancestors := make([]*model.Task, 128)
+		for i := range ancestors {
+			id := "parent-" + strconv.Itoa(i)
+			ancestors[i] = &model.Task{UUID: id, Name: id, Pods: dag.Pods, Type: dag.Type}
+			if i > 0 {
+				ancestors[i].ParentTaskUUID = &ancestors[i-1].UUID
+			}
+		}
+		check(t, nodes, &model.Task{Name: "train", ParentTaskUUID: &ancestors[len(ancestors)-1].UUID}, ancestors...)
+	})
+	t.Run("executor parents", func(t *testing.T) {
+		var children []string
+		for i := range 256 {
+			children = append(children, "earlier-"+strconv.Itoa(i))
+		}
+		nodes := map[string]v1alpha1.NodeStatus{
+			"retry":  {ID: "retry", Type: v1alpha1.NodeTypeRetry, Phase: v1alpha1.NodeRunning, Children: append(children, "latest")},
+			"latest": {ID: "executor", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeFailed},
+		}
+		check(t, nodes, reconcileTestTask(t, apiv2.PipelineTask_RUNNING, apiv2.PipelineTask_RUNTIME, executorPod("executor")))
 	})
 }
 
@@ -361,7 +471,7 @@ func TestReconcileTaskFailure_DoesNotFailARetryThatResetTheTask(t *testing.T) {
 	require.NoError(t, store.TaskStore().ResetTasksForRetry(run.UUID, run.RetryGeneration, []string{task.UUID}))
 
 	nodes := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes()).ExecutionStatus().NodeStatuses()
-	applied, err := manager.reconcileTaskFailure(staleSnapshot, nodes, util.ResolveNodeLifecycleMessages(nodes))
+	applied, err := manager.reconcileTaskFailure(staleSnapshot, newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes)))
 	require.NoError(t, err)
 	assert.False(t, applied)
 
@@ -387,7 +497,7 @@ func TestReconcileTaskFailure_DoesNotFailANewerAttemptOnAnotherPod(t *testing.T)
 	require.NoError(t, err)
 
 	nodes := reconcileTestWorkflow(run.K8SName, run.UUID, oomedWorkflowNodes()).ExecutionStatus().NodeStatuses()
-	applied, err := manager.reconcileTaskFailure(staleSnapshot, nodes, util.ResolveNodeLifecycleMessages(nodes))
+	applied, err := manager.reconcileTaskFailure(staleSnapshot, newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes)))
 	require.NoError(t, err)
 	assert.False(t, applied)
 

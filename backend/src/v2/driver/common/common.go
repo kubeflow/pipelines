@@ -96,6 +96,10 @@ type Options struct {
 	LauncherConfig config.LauncherConfigLoader `json:"-"`
 	// OutputPathPrefix aligns this invocation's outputs and uploaded driver log.
 	OutputPathPrefix string
+	// ExecutionEnvironment names where tasks run if that affects results, such
+	// as the host's Python in place of the image. It is part of the cache
+	// fingerprint. Empty for Argo Workflows.
+	ExecutionEnvironment string `json:"ExecutionEnvironment,omitempty"`
 }
 
 // Info provides information used for debugging

@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,11 +26,10 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
 const (
@@ -75,9 +75,23 @@ func (s *RunArtifactServer) ReadArtifact(response http.ResponseWriter, r *http.R
 		md.Set(key, values...)
 	}
 	authCtx := metadata.NewIncomingContext(r.Context(), md)
-	err := s.canAccessRun(authCtx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadArtifact})
+	err := s.resourceManager.AuthorizeRunArtifact(authCtx, runID)
 	if err != nil {
-		s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		// The HTTP error envelope includes both the message and the formatted
+		// error. Keep authentication and review diagnostics out of both fields.
+		switch {
+		case util.IsUserErrorCodeMatch(err, codes.Unauthenticated):
+			response.Header().Set("WWW-Authenticate", "Bearer")
+			s.writeErrorToResponse(response, http.StatusUnauthorized, errors.New("authentication required. Sign in and retry"))
+		case util.IsUserErrorCodeMatch(err, codes.Unavailable):
+			s.writeErrorToResponse(response, http.StatusServiceUnavailable, errors.New("artifact access checks are unavailable. Retry later"))
+		case util.IsUserErrorCodeMatch(err, codes.Internal):
+			s.writeErrorToResponse(response, http.StatusInternalServerError, errors.New("failed to check artifact access. Retry later"))
+		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied):
+			s.writeErrorToResponse(response, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		default:
+			s.writeErrorToResponse(response, http.StatusForbidden, errors.New("artifact access denied. Check your access to this run"))
+		}
 		return
 	}
 

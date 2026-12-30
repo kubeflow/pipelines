@@ -23,7 +23,7 @@ import re
 EXPRESSION = re.compile(r'\$\{\{(.*?)\}\}', re.DOTALL)
 TOKEN = re.compile(
     r"\s+|(?P<literal>'(?:[^']|'')*')|"
-    r'(?P<reference>(?:inputs|steps|github|env|needs|matrix)(?:\.[\w-]+)+)|'
+    r'(?P<reference>(?:inputs|steps|github|env|needs|matrix)(?:\.[\w-]+(?:\[\d+\])?)+)|'
     r'(?P<word>true|false|null|always|cancelled|success|failure|format|startsWith)\b|'
     r'(?P<operator>==|!=|&&|\|\||!|\(|\)|,)'
 )
@@ -68,7 +68,16 @@ def evaluate(expression, context, statuses=None):
         if kind == 'reference':
             value = context
             for part in token.split('.'):
-                value = value.get(part, '') if isinstance(value, dict) else ''
+                key, _, subscript = part.partition('[')
+                if not isinstance(value, dict) or key not in value:
+                    value = ''
+                    break
+                value = value[key]
+                if subscript:
+                    if not isinstance(value, list):
+                        raise AssertionError(f'Expected list for {part}')
+                    offset = int(subscript[:-1])
+                    value = value[offset] if offset < len(value) else ''
             if value is not None and type(value) not in (str, bool):
                 raise AssertionError(f'Unsupported expression value: {token}')
             return value
