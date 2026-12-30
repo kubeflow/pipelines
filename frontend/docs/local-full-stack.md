@@ -8,6 +8,18 @@ Install the [frontend prerequisites](../README.md#prerequisites) and the Go
 version in [go.mod](../../go.mod). Start each terminal at the repository root
 with the same kubeconfig. Leave each process running as you open the next terminal.
 
+> [!WARNING]
+> Before creating the cluster, block inbound connections from other machines
+> to the following TCP ports. Use firewall rules that also cover ports
+> published by your container runtime.
+>
+> - [Kind](../../tools/kind/kind-config.yaml) publishes ports 3000 (UI),
+>   3306 (MySQL), 8080 (metadata) and 9000 (SeaweedFS) on all interfaces.
+>   SeaweedFS uses default development credentials.
+> - The standalone API accepts unauthenticated requests on ports 8887 (gRPC)
+>   and 8888 (HTTP). Its liveness endpoint listens on 8889. Keep ports 8887
+>   and 8888 reachable from the local Kind cluster for the controllers.
+
 ## Terminal 1 — Create the cluster and forward MySQL
 
 ```bash
@@ -20,12 +32,6 @@ Use the port-forward because network policies can block direct host access to
 MySQL on port 3306 even when the pod is ready.
 
 ## Terminal 2 — Start the API server
-
-> [!WARNING]
-> The standalone API listens on all interfaces and allows unauthenticated
-> requests. Use a firewall to block access from other machines to HTTP
-> port 8888 and gRPC port 8887. Allow the local Kind cluster to reach both
-> ports so the controllers can connect.
 
 ```bash
 POD_NAMESPACE=kubeflow \
