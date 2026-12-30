@@ -5,7 +5,10 @@ import json
 import os
 import runpy
 import threading
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -133,7 +136,7 @@ def observed_attachments(proxy_enabled=False, ready=False, ca=False):
 
 
 @pytest.fixture
-def iam_client(monkeypatch):
+def iam_client(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     client = mock.Mock()
     monkeypatch.setattr(sync, 'iam', client)
     monkeypatch.setattr(
@@ -143,7 +146,9 @@ def iam_client(monkeypatch):
 
 
 @pytest.fixture
-def bucket_client(monkeypatch, iam_client):
+def bucket_client(
+    monkeypatch: pytest.MonkeyPatch, iam_client: mock.Mock
+) -> mock.Mock:
     client = mock.Mock()
     client.get_bucket_policy.return_value = {'Policy': '{"Statement": []}'}
     monkeypatch.setattr(sync, 's3', client)
@@ -206,24 +211,108 @@ SEAWEEDFS_ENV = {
     **ENV_BASE,
     'AWS_ENDPOINT_URL': 'http://seaweedfs.kubeflow:8111',
 }
+KeyPage = dict[str, list[dict[str, str]]]
 
 
-def profile_key(key, user=NAMESPACE, status='Active'):
+def profile_key(
+    key: str, user: str = NAMESPACE, status: str = 'Active'
+) -> dict[str, str]:
     return {'UserName': user, 'AccessKeyId': key, 'Status': status}
 
 
-def key_page(*keys):
+def key_page(*keys: dict[str, str]) -> KeyPage:
     return {'AccessKeyMetadata': list(keys)}
 
 
-def profile_with_key():
+def profile_with_key(
+    namespace: str = NAMESPACE,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     attachments = observed_attachments()
     secret = {
         **EXISTING_SECRET,
+        'metadata': {**EXISTING_SECRET['metadata'], 'namespace': namespace},
         'data': {'accesskey': 'YWNjZXNz', 'secretkey': 'c2VjcmV0'},
     }
-    attachments['Secret.v1'][f'{NAMESPACE}/mlpipeline-minio-artifact'] = secret
+    attachments['Secret.v1'] = {
+        f'{namespace}/mlpipeline-minio-artifact': secret
+    }
     return attachments, secret
+
+
+@pytest.fixture
+def new_profile_attachments(
+    bucket_client: mock.Mock,
+    legacy_policy: dict[str, Any],
+    iam_client: mock.Mock,
+) -> dict[str, Any]:
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    iam_client.create_access_key.return_value = {
+        'AccessKey': {'AccessKeyId': 'current', 'SecretAccessKey': 'value'}
+    }
+    attachments = observed_attachments()
+    attachments['Secret.v1'].clear()
+    return attachments
+
+
+@pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
+def test_bundled_admin_rejects_new_profile(
+    sync_server: ThreadingHTTPServer,
+    new_profile_attachments: dict[str, Any],
+    iam_client: mock.Mock,
+    bucket_client: mock.Mock,
+) -> None:
+    parent = {'metadata': {**PARENT['metadata'], 'name': 'kubeflow-admin'}}
+    with pytest.raises(requests.HTTPError, match='400') as failure:
+        post_sync(sync_server, parent, new_profile_attachments)
+    assert 'kubeflow-admin' in failure.value.response.reason
+    assert not iam_client.mock_calls
+    assert not bucket_client.mock_calls
+
+
+@pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
+def test_bundled_admin_preserves_existing_secret_and_bootstrap_key(
+    sync_server: ThreadingHTTPServer, iam_client: mock.Mock
+) -> None:
+    namespace = 'kubeflow-admin'
+    parent = {'metadata': {**PARENT['metadata'], 'name': namespace}}
+    attachments, secret = profile_with_key(namespace)
+    iam_client.get_paginator.return_value.paginate.return_value = [
+        key_page(
+            profile_key('bootstrap', namespace),
+            profile_key('access', namespace),
+        )
+    ]
+
+    result = post_sync(sync_server, parent, attachments)
+    assert secret in result['attachments']
+    assert 'resyncAfterSeconds' not in result
+    iam_client.delete_access_key.assert_not_called()
+    assert not iam_client.mock_calls
+
+
+@pytest.mark.parametrize(
+    ('sync_server', 'namespace'),
+    [
+        (
+            {**ENV_BASE, 'AWS_ENDPOINT_URL': 'https://iam.example.test'},
+            'kubeflow-admin',
+        ),
+        (SEAWEEDFS_ENV, 'kubeflow-admin-team'),
+    ],
+    indirect=['sync_server'],
+)
+def test_bundled_admin_reservation_is_exact_and_store_specific(
+    sync_server: ThreadingHTTPServer,
+    namespace: str,
+    new_profile_attachments: dict[str, Any],
+    iam_client: mock.Mock,
+) -> None:
+    parent = {'metadata': {**PARENT['metadata'], 'name': namespace}}
+    post_sync(sync_server, parent, new_profile_attachments)
+    iam_client.create_access_key.assert_called_once_with(UserName=namespace)
+    assert iam_client.put_user_policy.call_args.kwargs['UserName'] == namespace
 
 
 @pytest.mark.parametrize(
@@ -241,7 +330,9 @@ def profile_with_key():
     ],
     indirect=True,
 )
-def test_profile_cleanup_skips_other_stores(sync_server, iam_client):
+def test_profile_cleanup_skips_other_stores(
+    sync_server: ThreadingHTTPServer, iam_client: mock.Mock
+) -> None:
     attachments, secret = profile_with_key()
     result = post_sync(sync_server, PARENT, attachments)
     assert secret in result['attachments']
@@ -251,16 +342,11 @@ def test_profile_cleanup_skips_other_stores(sync_server, iam_client):
 
 @pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
 def test_profile_recreation_retires_keys_after_observation(
-    sync_server, bucket_client, legacy_policy, iam_client
-):
-    bucket_client.get_bucket_policy.return_value = {
-        'Policy': json.dumps(legacy_policy)
-    }
-    attachments = observed_attachments()
-    attachments['Secret.v1'].clear()
-    iam_client.create_access_key.return_value = {
-        'AccessKey': {'AccessKeyId': 'current', 'SecretAccessKey': 'value'}
-    }
+    sync_server: ThreadingHTTPServer,
+    new_profile_attachments: dict[str, Any],
+    iam_client: mock.Mock,
+) -> None:
+    attachments = new_profile_attachments
     result = post_sync(sync_server, PARENT, attachments)
     assert result['resyncAfterSeconds'] == 60
     iam_client.get_paginator.assert_not_called()
@@ -300,8 +386,10 @@ def test_profile_recreation_retires_keys_after_observation(
 
 @pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
 def test_profile_cleanup_retries_without_changing_credentials(
-    sync_server, iam_client, capsys
-):
+    sync_server: ThreadingHTTPServer,
+    iam_client: mock.Mock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     attachments, secret = profile_with_key()
     listing = iam_client.get_paginator.return_value.paginate
     listing.return_value = [
@@ -330,14 +418,14 @@ def test_profile_cleanup_retries_without_changing_credentials(
 
 @pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
 def test_profile_retries_until_iam_confirms_the_observed_key(
-    sync_server, iam_client
-):
+    sync_server: ThreadingHTTPServer, iam_client: mock.Mock
+) -> None:
     attachments, secret = profile_with_key()
     listing = iam_client.get_paginator.return_value.paginate
     old = profile_key('previous')
     current = profile_key('access')
 
-    def incomplete_pages():
+    def incomplete_pages() -> Iterator[KeyPage]:
         yield key_page(old, current)
         raise ReadTimeoutError(endpoint_url=SEAWEEDFS_ENV['AWS_ENDPOINT_URL'])
 
@@ -363,8 +451,8 @@ def test_profile_retries_until_iam_confirms_the_observed_key(
 
 @pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
 def test_cleanup_requires_an_active_key_for_the_same_profile(
-    sync_server, iam_client
-):
+    sync_server: ThreadingHTTPServer, iam_client: mock.Mock
+) -> None:
     attachments, secret = profile_with_key()
     listing = iam_client.get_paginator.return_value.paginate
     for invalid in (

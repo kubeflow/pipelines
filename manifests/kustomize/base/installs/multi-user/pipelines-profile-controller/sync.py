@@ -20,6 +20,7 @@ import os
 from fnmatch import fnmatchcase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 try:
     import botocore.session
@@ -30,6 +31,7 @@ except ModuleNotFoundError as error:
     import awscli  # noqa: F401
     import botocore.session
 
+from botocore.client import BaseClient
 from botocore.config import Config
 
 
@@ -41,8 +43,14 @@ class ProfileKeysUnavailable(Exception):
     """IAM has not yet confirmed which profile credential to keep."""
 
 
+class ReservedProfileName(Exception):
+    """The namespace matches the bundled storage administrator."""
+
+
 BUNDLED_S3_ENDPOINT = 'http://seaweedfs.kubeflow:8333'
 BUNDLED_IAM_ENDPOINT = 'http://seaweedfs.kubeflow:8111'
+# SeaweedFS provisions this shared identity for the API server and controller.
+BUNDLED_ADMIN_USER = 'kubeflow-admin'
 S3_BUCKET_NAME = 'mlpipeline'
 HEALTHZ_PATH = '/healthz'
 # Argo mounts this Secret from the workflow's namespace into every agent Pod,
@@ -255,7 +263,7 @@ def artifact_server_environment(
     ]
 
 
-def uses_bundled_storage(object_store_host):
+def uses_bundled_storage(object_store_host: str) -> bool:
     # Only the bundled service dedicates an IAM user to each profile.
     return (
         object_store_host == 'seaweedfs'
@@ -279,11 +287,14 @@ def create_iam_client():
 iam = create_iam_client()
 
 
-def retire_superseded_keys(client, namespace, secret):
+def retire_superseded_keys(
+    client: BaseClient, namespace: str, secret: dict[str, Any]
+) -> None:
     """Keep the active key observed in the profile's artifact Secret."""
     metadata = secret.get('metadata') or {}
     if (
         not namespace
+        or namespace == BUNDLED_ADMIN_USER
         or metadata.get('namespace') != namespace
         or metadata.get('deletionTimestamp')
     ):
@@ -457,8 +468,9 @@ def server_factory(
     settings."""
 
     # Keep the existing provisioning client's retry policy.
+    bundled_storage = uses_bundled_storage(object_store_host)
     key_client = None
-    if uses_bundled_storage(object_store_host):
+    if bundled_storage:
         key_client = session.create_client(
             'iam',
             region_name='foobar',
@@ -730,6 +742,16 @@ def server_factory(
             if pipeline_enabled != 'true':
                 return {'status': {}, 'attachments': []}
 
+            s3_secret = attachments['Secret.v1'].get(
+                f'{namespace}/mlpipeline-minio-artifact'
+            )
+            if (
+                bundled_storage
+                and namespace == BUNDLED_ADMIN_USER
+                and not s3_secret
+            ):
+                raise ReservedProfileName
+
             driver_agent_ca_secret = self.driver_agent_ca_secret(namespace)
 
             # Compute status based on observed state.
@@ -919,9 +941,6 @@ def server_factory(
                 json.dumps(desired_resources, sort_keys=True),
             )
 
-            s3_secret = attachments['Secret.v1'].get(
-                f'{namespace}/mlpipeline-minio-artifact'
-            )
             # Once all supported upgrades start on SeaweedFS 4.55+, remove
             # the migration in reconcile_stored_policy and move setup into
             # the new-credentials branch before issuing the access key.
@@ -1065,6 +1084,13 @@ def server_factory(
             )
             try:
                 desired = self.sync(observed['object'], observed['attachments'])
+            except ReservedProfileName:
+                self.send_error(
+                    400,
+                    f'{BUNDLED_ADMIN_USER} is reserved for bundled storage. '
+                    'Use a different profile name.',
+                )
+                return
             except BucketPolicyUnavailable:
                 self.send_error(
                     503, 'Bucket policy unavailable; retry profile provisioning'
