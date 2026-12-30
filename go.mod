@@ -11,13 +11,13 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
-	github.com/aws/smithy-go v1.32.0
+	github.com/aws/smithy-go v1.32.1
 	github.com/cenkalti/backoff v2.2.1+incompatible
 	github.com/eapache/go-resiliency v1.7.0
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-jose/go-jose/v4 v4.1.9
-	github.com/go-openapi/errors v0.22.9
+	github.com/go-openapi/errors v0.23.0
 	github.com/go-openapi/runtime v0.36.0
 	github.com/go-openapi/strfmt v0.28.2
 	github.com/go-openapi/swag/conv v0.31.0
@@ -36,15 +36,15 @@ require (
 	// Should match GRPC_GATEWAY_VERSION in backend/api/Dockerfile
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/kubeflow/pipelines/api v0.0.0-20250102152816-873e9dedd766
 	github.com/kubeflow/pipelines/kubernetes_platform v0.0.0-20240725205754-d911c8b73b49
 	github.com/kubeflow/pipelines/third_party/ml-metadata v0.0.0-20240416215826-da804407ad31
 	github.com/lestrrat-go/strftime v1.2.3
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/minio/minio-go/v7 v7.4.1
-	github.com/onsi/ginkgo/v2 v2.40.2
-	github.com/onsi/gomega v1.47.2
+	github.com/onsi/ginkgo/v2 v2.40.4
+	github.com/onsi/gomega v1.47.5
 	github.com/peterhellberg/duration v0.0.4
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.25.0
@@ -75,11 +75,11 @@ require (
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
-	k8s.io/api v0.37.4
-	k8s.io/apiextensions-apiserver v0.37.4
-	k8s.io/apimachinery v0.37.4
-	k8s.io/client-go v0.37.4
-	k8s.io/code-generator v0.37.4
+	k8s.io/api v0.38.0
+	k8s.io/apiextensions-apiserver v0.38.0
+	k8s.io/apimachinery v0.38.0
+	k8s.io/client-go v0.38.0
+	k8s.io/code-generator v0.38.0
 	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
 	sigs.k8s.io/controller-runtime v0.25.3
 	sigs.k8s.io/yaml v1.6.0
@@ -133,7 +133,6 @@ require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/doublerebel/bellows v0.0.0-20160303004610-f177d92a03d3 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
@@ -156,12 +155,9 @@ require (
 	github.com/go-openapi/loads v0.27.0 // indirect
 	github.com/go-openapi/runtime/server-middleware v0.36.0 // indirect
 	github.com/go-openapi/spec v1.0.4 // indirect
-	github.com/go-openapi/swag v0.29.2 // indirect
-	github.com/go-openapi/swag/cmdutils v0.29.2 // indirect
 	github.com/go-openapi/swag/fileutils v0.31.0 // indirect
 	github.com/go-openapi/swag/loading v0.31.0 // indirect
 	github.com/go-openapi/swag/mangling v0.31.0 // indirect
-	github.com/go-openapi/swag/netutils v0.29.2 // indirect
 	github.com/go-openapi/swag/pools v0.31.0 // indirect
 	github.com/go-openapi/swag/stringutils v0.31.0 // indirect
 	github.com/go-openapi/swag/yamlutils v0.31.0 // indirect
@@ -181,7 +177,7 @@ require (
 	github.com/huandu/xstrings v1.6.3 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
@@ -281,13 +277,15 @@ require (
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
+	k8s.io/apiextensions-api v0.38.0 // indirect
 	k8s.io/gengo/v2 v2.0.0-20260408192533-25e2208e0dc3 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
-	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
-	k8s.io/streaming v0.37.4 // indirect
+	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
+	k8s.io/streaming v0.38.0 // indirect
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
+	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
 )
 
 // These dependencies are managed relative to project root
