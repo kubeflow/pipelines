@@ -134,6 +134,10 @@
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.
 
+* Fix `kfp run create --watch` and `kfp run get --watch` stopping on a `PAUSED`
+  run and reporting it as finished. A paused run can be resumed, so watching
+  now continues until the run reaches a terminal state.
+
 * `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
 
 * `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
