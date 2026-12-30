@@ -16,7 +16,7 @@
 
 import { Button } from '@mui/material';
 import { onlineManager, useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import {
   InputOutputsIOArtifact,
   PipelineTaskTaskPod,
@@ -38,6 +38,8 @@ import {
 } from 'src/generated/platform_spec/kubernetes_platform';
 import { PlatformDeploymentConfig } from 'src/generated/pipeline_spec/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
+import { useLiveTaskLog } from 'src/hooks/useLiveTaskLog';
+import { BuildInfoContext, Capabilities } from 'src/lib/BuildInfo';
 import { logReads } from 'src/lib/LogReadScheduler';
 import {
   Apis,
@@ -254,6 +256,12 @@ function TaskNodeDetail({
   // Resume on the next staggered tick instead of refreshing all viewers on reconnect.
   const [interval] = useState(() => 10_000 + Math.floor(Math.random() * 2000));
   const live = !!task && !sourceFinished && !isTaskFinished(task.state);
+  // Without pods, a running task's log comes from the API server. Unlike other capabilities, it must
+  // be reported: older servers cannot do this.
+  const buildInfo = useContext(BuildInfoContext);
+  const streamed =
+    live && !executorPod && !!buildInfo?.capabilities?.[Capabilities.LIVE_TASK_LOGS]?.supported;
+  const liveLog = useLiveTaskLog(streamed && selectedTab === 2, runId, task?.task_id);
   const polling = {
     retry: false,
     // Paused queries resume immediately on reconnect even with refetchOnReconnect off.
@@ -289,7 +297,7 @@ function TaskNodeDetail({
         !live,
       );
     },
-    enabled: !!task && selectedTab === 2,
+    enabled: !!task && selectedTab === 2 && !streamed,
     subscribed: selectedTab === 2,
     // Pod/artifact identity changes identify a new attempt or a newly available log source. Keep
     // the last readable output visible while that source is fetched instead of blanking the tab.
@@ -347,7 +355,10 @@ function TaskNodeDetail({
     isPlaceholderData ? undefined : logsInfo,
   );
   const lastDriverLogs = useLastLogRead(JSON.stringify([...scope, driverLogUri]), driverLogsInfo);
-  const logsDetails = logsInfo?.get(LOGS_DETAILS) ?? lastLogs?.get(LOGS_DETAILS);
+  // What was streamed stays until the finished task's saved log is loaded.
+  const logsDetails =
+    (streamed ? undefined : (logsInfo?.get(LOGS_DETAILS) ?? lastLogs?.get(LOGS_DETAILS))) ??
+    liveLog.text;
   const logsQueryFailed = !!logsQueryError || !!logsInfo?.has(LOGS_BANNER_ADDITIONAL_INFO);
   const retainedNotice = lastLogs?.get(LOGS_BANNER_MESSAGE);
   let logsBannerMessage = logsInfo?.get(LOGS_BANNER_MESSAGE) ?? retainedNotice;
@@ -398,7 +409,21 @@ function TaskNodeDetail({
             />
           </div>
         )}
-        {selectedTab === 2 && (
+        {selectedTab === 2 && streamed && (
+          <LogsTabPanel
+            details={logsDetails}
+            bannerMessage={
+              liveLog.error
+                ? 'Could not follow the log. Trying again.'
+                : logsDetails
+                  ? undefined
+                  : 'Waiting for the task to write to its log.'
+            }
+            bannerAdditionalInfo={liveLog.error}
+            bannerMode={liveLog.error ? 'error' : 'info'}
+          />
+        )}
+        {selectedTab === 2 && !streamed && (
           <LogsTabPanel
             details={logsDetails || undefined}
             bannerMessage={logsBannerMessage}

@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -120,6 +121,7 @@ var (
 )
 
 type ClientManagerInterface interface {
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -160,12 +162,14 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	logLookups                chan struct{}
-	logTokenReviews           chan struct{}
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	logLookups      chan struct{}
+	logTokenReviews chan struct{}
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is the coordination state of the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -363,6 +367,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -406,7 +411,39 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	runtimeTables, err := r.runtimeStore.HasTables()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v", experimentId)
+	}
+	if runtimeTables {
+		// Checked on either engine, since they can share a database, and inside
+		// the deleting transaction, which locks the experiment's row.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses to delete an experiment with unfinished KFP
+// runtime runs. Recording their tasks needs the experiment; without it they
+// would fail and be retried forever.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
@@ -421,6 +458,14 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
+		}
+		if len(jobs) > 0 && common.UsesKFPRuntime() {
+			// Disabling recurring runs needs their ScheduledWorkflows, which
+			// this server cannot reach.
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("experiment %s has recurring runs", experimentId),
+				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
+				experimentId, jobs[0].UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace
@@ -767,6 +812,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -864,6 +914,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")
@@ -1294,21 +1347,23 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
-	if run.Namespace == "" {
-		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
-		if err != nil {
-			return util.Wrapf(err, "Failed to delete a run %v due to namespace fetching error", runId)
-		}
-		run.Namespace = namespace
-	}
-	k8sNamespace := run.Namespace
-	if k8sNamespace == "" {
-		k8sNamespace = common.GetPodNamespace()
-	}
-	err = r.getWorkflowClient(k8sNamespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+
+	onKFPRuntime, err := r.runEngine(run, "delete")
 	if err != nil {
-		// API won't need to delete the workflow CR
-		// once persistent agent sync the state to DB and set TTL for it.
+		return err
+	}
+	if onKFPRuntime {
+		return r.deleteKFPRuntimeRun(run)
+	}
+
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
+	if err != nil {
+		return util.Wrapf(err, "Failed to delete run %s due to namespace resolution error", runId)
+	}
+	run.Namespace = namespace
+
+	err = r.getWorkflowClient(namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+	if err != nil {
 		glog.Warningf("Failed to delete run %v. Error: %v", run.K8SName, err.Error())
 	}
 	err = r.runStore.DeleteRun(runId)
@@ -1460,19 +1515,26 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 	if err := importedRunMutationError(run); err != nil {
 		return err
 	}
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to terminate run %s due to namespace resolution error", runId)
 	}
 
+	// Check first: the other engine's server would record a request nothing
+	// acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
 	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
+	if onKFPRuntime {
+		// The runtime worker sees the request and stops the workloads.
+		return nil
 	}
+
 	err = TerminateWorkflow(ctx, r.getWorkflowClient(namespace), run.K8SName)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to terminate run %s due to error terminating its workflow", runId)
@@ -1492,9 +1554,9 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-	namespace, err := r.runNamespace(ctx, run)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to retry run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to retry run %s due to namespace resolution error", runId)
 	}
 
 	if run.RunDetails.WorkflowRuntimeManifest == "" {
@@ -1519,10 +1581,6 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	newExecSpec, podsToDelete, err := execSpec.GenerateRetryExecution()
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s", runId)
-	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
 	}
 
 	// If a previous retry claim has aged out, reconcile against Kubernetes
@@ -4376,6 +4434,49 @@ func (r *ResourceManager) namespaceFromExperiment(ctx context.Context, experimen
 		}
 	}
 	return experiment.Namespace, nil
+}
+
+// resolveRunExecutionNamespace determines the namespace of the actual Workflow.
+// It never falls back to the API server pod namespace.
+func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run *model.Run) (string, error) {
+	if !r.IsEmptyNamespace(run.Namespace) {
+		return run.Namespace, nil
+	}
+
+	namespace, experimentErr := r.namespaceFromExperiment(ctx, run.ExperimentId)
+	if experimentErr != nil && !util.IsNotFound(experimentErr) && !util.IsUserErrorCodeMatch(experimentErr, codes.NotFound) {
+		return "", util.Wrapf(experimentErr, "Failed to resolve execution namespace for run %s", run.UUID)
+	}
+	if !r.IsEmptyNamespace(namespace) {
+		return namespace, nil
+	}
+
+	identity, identityErr := r.storedWorkflowIdentityForRun(run)
+	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
+		if identity.name == "" {
+			return "", util.NewFailedPreconditionError(
+				errors.New("stored Workflow name is empty"),
+				"Cannot safely modify run %s because its stored Workflow name is empty",
+				run.UUID,
+			)
+		}
+		// The persisted Workflow manifest is authoritative for legacy runs.
+		// The database K8SName column may be empty or stale, so use the
+		// verified manifest identity for all Kubernetes mutations.
+		run.K8SName = identity.name
+		return identity.namespace, nil
+	}
+
+	cause := errors.New("execution namespace is missing from run, experiment, and stored Workflow metadata")
+	if identityErr != nil {
+		cause = errors.Wrap(identityErr, cause.Error())
+	}
+
+	return "", util.NewFailedPreconditionError(
+		cause,
+		"Cannot safely modify run %s because its execution namespace cannot be resolved",
+		run.UUID,
+	)
 }
 
 // Fetches namespace that a run belongs to.

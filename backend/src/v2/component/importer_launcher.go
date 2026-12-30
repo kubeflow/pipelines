@@ -68,7 +68,11 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 	}()
 
 	// Fetch Launcher config
-	launcherConfig, executionErr := config.LoadLauncherConfig(ctx, l.clientManager.K8sClient(), l.opts.Namespace)
+	loadLauncherConfig := l.opts.LauncherConfig
+	if loadLauncherConfig == nil {
+		loadLauncherConfig = config.ClusterLauncherConfigLoader(l.clientManager.K8sClient())
+	}
+	launcherConfig, executionErr := loadLauncherConfig(ctx, l.opts.Namespace)
 	if executionErr != nil {
 		return fmt.Errorf("failed to get launcher configmap: %w", executionErr)
 	}
@@ -230,6 +234,11 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 		outputIO.Producer.Iteration = l.opts.IterationIndex
 	}
 	glog.Infof("Creating artifact for importer task %s (reimport=%v)", l.opts.TaskSpec.GetTaskInfo().GetName(), l.opts.ImporterSpec.GetReimport())
+	// The server accepts an operation ID only for an artifact it does not reuse.
+	operationID := ""
+	if l.opts.ImporterSpec.GetReimport() {
+		operationID = l.opts.artifactOperationID("import", artifactOutputKey)
+	}
 	createdArtifact, executionErr := kfpAPI.CreateArtifact(ctx, &apiV2.CreateArtifactRequest{
 		Artifact:       artifactToImport,
 		RunId:          l.opts.Run.RunId,
@@ -237,6 +246,7 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 		ProducerKey:    artifactOutputKey,
 		IterationIndex: l.opts.IterationIndex,
 		ReuseIfExists:  !l.opts.ImporterSpec.GetReimport(),
+		OperationId:    operationID,
 	})
 	if executionErr != nil {
 		return executionErr

@@ -439,6 +439,41 @@ func TestDeleteExperiment(t *testing.T) {
 	assert.Contains(t, err.Error(), "not found")
 }
 
+func TestDeleteExperiment_ResourceReferences(t *testing.T) {
+	db, d := NewFakeDBOrFatal()
+	defer db.Close()
+
+	store, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(fakeID, nil), d)
+	require.NoError(t, err)
+	_, err = store.CreateExperiment(createExperiment("experiment1"))
+	require.NoError(t, err)
+
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(fakeIDTwo, nil)
+	_, err = store.CreateExperiment(createExperiment("experiment2"))
+	require.NoError(t, err)
+
+	refs := NewResourceReferenceStore(db, nil, d)
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	require.NoError(t, refs.CreateResourceReferences(tx, []*model.ResourceReference{
+		{ResourceUUID: "linked-run", ResourceType: model.RunResourceType, ReferenceUUID: fakeID, ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship},
+		{ResourceUUID: fakeID, ResourceType: model.ExperimentResourceType, ReferenceUUID: fakeIDTwo, ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship},
+		{ResourceUUID: fakeID, ResourceType: model.RunResourceType, ReferenceUUID: fakeIDTwo, ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship},
+		{ResourceUUID: "unrelated-run", ResourceType: model.RunResourceType, ReferenceUUID: fakeIDTwo, ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship},
+	}))
+	require.NoError(t, tx.Commit())
+
+	require.NoError(t, store.DeleteExperiment(fakeID))
+
+	_, err = refs.GetResourceReference("linked-run", model.RunResourceType, model.ExperimentResourceType)
+	require.Error(t, err)
+	_, err = refs.GetResourceReference(fakeID, model.ExperimentResourceType, model.ExperimentResourceType)
+	require.Error(t, err)
+	_, err = refs.GetResourceReference(fakeID, model.RunResourceType, model.ExperimentResourceType)
+	require.NoError(t, err)
+	_, err = refs.GetResourceReference("unrelated-run", model.RunResourceType, model.ExperimentResourceType)
+	require.NoError(t, err)
+}
 func TestDeleteExperiment_InternalError(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()

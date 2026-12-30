@@ -99,7 +99,9 @@ and review Markdown from the actual release range.
 | Kubernetes integration docs | Included in the unified SDK; separate for split-package maintenance releases | SDK docs, or legacy `kfp-kubernetes-MAJOR.MINOR` |
 
 For major releases the release branch is `release-MAJOR.0`. Current SDK releases
-publish the unified `kfp` distribution. Split-package maintenance branches publish
+publish the unified `kfp` distribution and, from the release that has it, `kfp-local`:
+the package behind the SDK's `local` extra, which is released with the SDK at the
+SDK's version. Split-package maintenance branches publish
 `kfp`, `kfp-pipeline-spec`, `kfp-server-api`, and `kfp-kubernetes` at the SDK version. A combined run uses one version for both backend and SDK;
 when the versions differ, use separate runs and checkpoints.
 
@@ -130,7 +132,9 @@ kfpr run \
 
 This selects Python package preparation, SDK tagging, package publication,
 Read the Docs updates, and the SDK GitHub release. It does not publish backend
-images or change the backend `VERSION`.
+images or change the backend `VERSION`. It has no `sync-master` step either:
+after a major or minor release of the SDK alone, move the version of the SDK and
+of `kfp-local` on the default branch by hand.
 
 Patch releases update the persistent `release-<major>.<minor>` documentation
 branch. Unified SDK releases include Kubernetes API documentation in the SDK
@@ -610,8 +614,15 @@ pinned to the qualified merged commit. The current `publish-packages.yml` also a
 tool setup is independent of the selected checkout, and package builds use that
 tag's Makefiles or a setuptools-compatible source-path build. Use `dry_run=true`
 to build and validate distributions without uploading them to PyPI.
-For unified tags, `all` selects only `kfp`; explicitly selecting a retired
-distribution is an error. After SDK tag creation, the current CLI inspects
+For unified tags, `all` selects `kfp` and, when the tag has a `local` directory,
+`kfp-local`; explicitly selecting a retired distribution, or `kfp-local` for a
+tag without it, is an error. `kfp-local` contains a compiled API server and the
+UI, so it is published as four wheels and no source distribution: Linux and
+macOS, each on x86_64 and ARM64. Each wheel is built on its own platform, the
+Linux ones in a `manylinux_2_28` image, whose glibc is the oldest they run with,
+and each is uploaded by a job of its own. The `kfp-local` project on PyPI must
+trust `publish-packages.yml` as a publisher before its first release.
+After SDK tag creation, the current CLI inspects
 `sdk/python/kfp` at that tag through the GitHub API. This selects installation
 instructions, PyPI polling/retries, and documentation projects from the target
 layout, regardless of which checkout supplied the running CLI. Missing or
@@ -1129,7 +1140,8 @@ SDK GitHub releases always use `--latest=false` to preserve the shared backend d
 
 For major and minor releases, `sync-master` updates the backend version on the
 development branch. When the release includes the SDK, it also updates the SDK
-version and the SDK documentation version menu. Before starting sync, activate
+version, the version of `kfp-local` with the exact pins the two have on each
+other, and the SDK documentation version menu. Before starting sync, activate
 and build the SDK tag on Read the Docs. Sync checks that the exact
 `https://kubeflow-pipelines.readthedocs.io/en/sdk-<version>/` URL returns HTTP
 200 without redirecting before promoting the stable and latest aliases.
@@ -1171,8 +1183,14 @@ leaves the installation version at the newer release.
 SDK publication checks PyPI before each upload. Split SDK releases publish missing
 packages in dependency order: pipeline spec, server API, KFP, then Kubernetes.
 Each package must become available before its dependents are dispatched. Unified
-SDK releases publish only KFP. After a workflow failure, resume `publish-sdks`;
+SDK releases publish only KFP, after `kfp-local` when the tag has it: the SDK's
+`local` extra asks for exactly that version of `kfp-local`, so the SDK is not
+public before all four wheels are. After a workflow failure, resume `publish-sdks`;
 versions already available on PyPI are skipped rather than uploaded again.
+When only some of the `kfp-local` wheels are on PyPI, `publish-sdks` stops and
+names the platforms that are missing: rerun the failed jobs of that
+`publish-packages.yml` run, which upload what the run built, and resume. A new
+dispatch would build every platform again, and PyPI refuses a file it already has.
 
 ### Promote an already published release
 

@@ -156,7 +156,8 @@ updates:
   - package-ecosystem: pip
     # Generated API clients are excluded: their requirements express generated
     # compatibility minimums and must be changed through API regeneration.
-    # The root and SDK form the uv workspace; uv owns those manifests and lock.
+    # uv owns the workspace's manifests and shared lock: root, SDK and
+    # kfp-local.
     directories:
       - "/.github/scripts"
       - "/backend/src/apiserver/migration/mlmd/fixturetools"
