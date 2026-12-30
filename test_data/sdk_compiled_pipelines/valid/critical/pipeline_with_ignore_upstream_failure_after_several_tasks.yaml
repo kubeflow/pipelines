@@ -80,8 +80,7 @@ components:
               producerSubtask: double
       tasks:
         check-positive:
-          cachingOptions:
-            enableCache: true
+          cachingOptions: {}
           componentRef:
             name: comp-check-positive
           dependentTasks:
@@ -97,8 +96,7 @@ components:
           triggerPolicy:
             strategy: ALL_UPSTREAM_TASKS_COMPLETED
         check-positive-2:
-          cachingOptions:
-            enableCache: true
+          cachingOptions: {}
           componentRef:
             name: comp-check-positive-2
           dependentTasks:
@@ -464,8 +462,7 @@ root:
   dag:
     tasks:
       check-both:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-check-both
         dependentTasks:
@@ -486,8 +483,7 @@ root:
         triggerPolicy:
           strategy: ALL_UPSTREAM_TASKS_COMPLETED
       check-collected:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-check-collected
         dependentTasks:
@@ -503,8 +499,7 @@ root:
         triggerPolicy:
           strategy: ALL_UPSTREAM_TASKS_COMPLETED
       check-value:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-check-value
         dependentTasks:
@@ -523,8 +518,7 @@ root:
         triggerPolicy:
           strategy: ALL_UPSTREAM_TASKS_COMPLETED
       check-value-2:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-check-value-2
         dependentTasks:

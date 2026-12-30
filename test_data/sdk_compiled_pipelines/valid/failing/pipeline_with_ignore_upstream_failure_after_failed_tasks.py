@@ -34,20 +34,26 @@ def cleanup(message: str) -> None:
 
 @dsl.pipeline(name='pipeline-with-ignore-upstream-failure-after-failed-tasks')
 def my_pipeline() -> None:
+    # Caching is off for the tasks the end-to-end test counts: tasks with the
+    # same inputs would otherwise be cache hits and run no executor.
     first = fail(message='first')
     second = fail(message='second')
-    cleanup(message='after both').after(first, second).ignore_upstream_failure()
+    cleanup(message='after both').after(
+        first, second
+    ).ignore_upstream_failure().set_caching_options(False)
 
     with dsl.ParallelFor([1, 2]) as number:
         failed = fail(message='in a loop')
         cleanup(message='first after the loop task').after(
             failed
-        ).ignore_upstream_failure()
+        ).ignore_upstream_failure().set_caching_options(False)
         cleanup(message='second after the loop task').after(
             failed
-        ).ignore_upstream_failure()
+        ).ignore_upstream_failure().set_caching_options(False)
 
-    cleanup(message='after the loop').after(failed).ignore_upstream_failure()
+    cleanup(message='after the loop').after(
+        failed
+    ).ignore_upstream_failure().set_caching_options(False)
 
 
 if __name__ == '__main__':

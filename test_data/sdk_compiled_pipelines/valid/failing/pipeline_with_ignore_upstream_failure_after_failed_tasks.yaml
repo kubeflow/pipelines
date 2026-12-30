@@ -47,8 +47,7 @@ components:
     dag:
       tasks:
         cleanup-2:
-          cachingOptions:
-            enableCache: true
+          cachingOptions: {}
           componentRef:
             name: comp-cleanup-2
           dependentTasks:
@@ -63,8 +62,7 @@ components:
           triggerPolicy:
             strategy: ALL_UPSTREAM_TASKS_COMPLETED
         cleanup-3:
-          cachingOptions:
-            enableCache: true
+          cachingOptions: {}
           componentRef:
             name: comp-cleanup-3
           dependentTasks:
@@ -301,8 +299,7 @@ root:
   dag:
     tasks:
       cleanup:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-cleanup
         dependentTasks:
@@ -318,8 +315,7 @@ root:
         triggerPolicy:
           strategy: ALL_UPSTREAM_TASKS_COMPLETED
       cleanup-4:
-        cachingOptions:
-          enableCache: true
+        cachingOptions: {}
         componentRef:
           name: comp-cleanup-4
         dependentTasks:
