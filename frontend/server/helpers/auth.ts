@@ -36,7 +36,7 @@ export const getAuthorizeFn = (
       return undefined;
     }
     try {
-      const rawKubeflowUserId = req.headers[authConfigs.kubeflowUserIdHeader];
+      const rawKubeflowUserId = req.headers[authConfigs.kubeflowUserIdHeader.toLowerCase()];
       const kubeflowUserId = Array.isArray(rawKubeflowUserId)
         ? rawKubeflowUserId[0]
         : rawKubeflowUserId;
