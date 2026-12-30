@@ -10,13 +10,17 @@ certifi==2026.11.20
     #   requests
 charset-normalizer==3.4.4
     # via requests
-click==8.1.8
+click==8.1.8 ; python_full_version < '3.10'
+    # via
+    #   -r requirements.in
+    #   click-option-group
+click==8.5.1 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   click-option-group
 click-option-group==0.5.7
     # via -r requirements.in
-colorama==0.4.6 ; sys_platform == 'win32'
+colorama==0.4.6 ; python_full_version < '3.10' and sys_platform == 'win32'
     # via click
 docstring-parser==0.17.0
     # via -r requirements.in
