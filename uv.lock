@@ -3439,14 +3439,14 @@ wheels = [
 
 [[package]]
 name = "python-discovery"
-version = "1.9.14"
+version = "1.9.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b3/c8/49f28623dd01ac964e3410155d73a4c08fc425aa8597343e23e003a76284/python_discovery-1.9.14.tar.gz", hash = "sha256:fe8ef14fa0cf529ff55f3a97b3b7bb271b736195cc51446fb1ba293be46d0062", size = 157500, upload-time = "2026-12-15T00:14:52.261Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/a7/fd55dee5ed8ba34c112bb3a166e75ff20a1176781bd32af3d412bd92e7d6/python_discovery-1.9.16.tar.gz", hash = "sha256:e47994a5ee081f7e59bd697f239a786720db74728989c6c5c42ffa17d145712f", size = 159863, upload-time = "2026-12-23T16:44:00.823Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/c3/beb6bc72b975da2463e170ec11d4a41e91eaf1e13f6229675224b0059fa0/python_discovery-1.9.14-py3-none-any.whl", hash = "sha256:371c2c51ee56565568e6fbd4e969284bac43229faedf22a1dfe307aa6cf2e52e", size = 101476, upload-time = "2026-12-15T00:14:51.061Z" },
+    { url = "https://files.pythonhosted.org/packages/29/0c/9b71d2541077e8cab9735cd25f9aa47e9e5f3e663d0412335bfc6b29a649/python_discovery-1.9.16-py3-none-any.whl", hash = "sha256:9223903b3c5170eeeef83a545acdcb3ded286c1e6907a114b1d6d7d60b48156a", size = 101575, upload-time = "2026-12-23T16:43:59.319Z" },
 ]
 
 [[package]]
@@ -4362,15 +4362,15 @@ wheels = [
 
 [[package]]
 name = "uvicorn"
-version = "0.54.0"
+version = "0.58.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "h11" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cfc589dfff3cb796bd07a3aeb1a3e415ba09dd89d7bb4/uvicorn-0.54.0.tar.gz", hash = "sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620", size = 112283, upload-time = "2026-09-25T06:52:37.601Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/8f/89bff6f7703a2663a234374ee3ae9ec6b99815cb4cfbec2b9f78f781b749/uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f", size = 119380, upload-time = "2026-12-16T10:15:27.532Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl", hash = "sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf", size = 87427, upload-time = "2026-09-25T06:52:35.829Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/91/6f86d2781c752382f77f9b7f1dbbbaafd5172e9cc7b36a9804f99a0d9007/uvicorn-0.58.0-py3-none-any.whl", hash = "sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e", size = 89603, upload-time = "2026-12-16T10:15:26.102Z" },
 ]
 
 [[package]]
