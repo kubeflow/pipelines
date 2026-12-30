@@ -3083,6 +3083,155 @@ func TestDeleteExperiment_DbFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "database is closed")
 }
 
+func createWorkflowDecoyInNamespace(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+	namespace string,
+	workflowName ...string,
+) {
+	t.Helper()
+
+	ctx := context.Background()
+	actualClient := store.ExecClient().Execution(run.Namespace)
+
+	actualWorkflow, err := actualClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete Workflow")
+
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	if len(workflowName) > 0 {
+		decoy.SetExecutionName(workflowName[0])
+	}
+	decoy.SetExecutionNamespace(namespace)
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+
+	_, err = store.ExecClient().Execution(namespace).Create(
+		ctx, decoy, v1.CreateOptions{},
+	)
+	require.NoError(t, err)
+}
+
+func removeLegacyRunNamespaceAndExperiment(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+) {
+	t.Helper()
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
+		"", "", run.UUID,
+	)
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`DELETE FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	)
+	require.NoError(t, err)
+}
+
+func TestTerminateRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	createWorkflowDecoyInNamespace(t, store, run, "ns2")
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.TerminateRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	terminatedInNs1, err := store.ExecClientFake.IsTerminatedInNamespace(
+		"ns1", run.K8SName,
+	)
+	require.NoError(t, err)
+	assert.True(t, terminatedInNs1,
+		"TerminateRun must target the Workflow's stored namespace")
+
+	decoyWorkflow, err := store.ExecClient().Execution("ns2").Get(
+		ctx, run.K8SName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"the decoy Workflow in the API server namespace must remain")
+
+	concreteDecoy, ok := decoyWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Nil(t, concreteDecoy.Spec.ActiveDeadlineSeconds,
+		"TerminateRun must not modify the decoy Workflow in the API server namespace")
+
+}
+
+func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
+	createWorkflowDecoyInNamespace(t, store, run, "ns2", staleWorkflowName)
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.RetryRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	retriedRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateRunning, retriedRun.State)
+
+	decoy, err := store.ExecClient().Execution("ns2").Get(
+		ctx, staleWorkflowName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"RetryRun must not delete or replace the decoy Workflow")
+
+	concreteDecoy, ok := decoy.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Equal(t, v1alpha1.WorkflowFailed, concreteDecoy.Status.Phase,
+		"the decoy Workflow must remain unchanged")
+}
 func TestTerminateRun(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeRun(t)
 	defer store.Close()
@@ -10749,4 +10898,224 @@ END
 	).Scan(&creatingCount)
 	require.NoError(t, err)
 	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
+}
+func TestResolveRunExecutionNamespace_UsesStoredWorkflowName(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	storedName := run.K8SName
+	run.Namespace = ""
+	run.ExperimentId = ""
+	run.K8SName += "-stale"
+
+	namespace, err := manager.resolveRunExecutionNamespace(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, "ns1", namespace)
+	assert.Equal(t, storedName, run.K8SName,
+		"the stored Workflow manifest name must replace stale run metadata")
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, workflowErr := workflowClient.Get(ctx, storedName, v1.GetOptions{})
+	require.NoError(t, workflowErr, "the stored Workflow must remain available")
+}
+
+func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, err := NewFakeClientManager(util.NewFakeTimeForEpoch(), util.NewUUIDGenerator())
+	require.NoError(t, err)
+	defer store.Close()
+
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	run, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "legacy-run",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, experiment.UUID, run.UUID)
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, err = workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
+		"", "", run.UUID,
+	)
+	require.NoError(t, err)
+
+	tx, err := store.DB().Begin()
+	require.NoError(t, err)
+	resourceReferenceStore := store.ResourceReferenceStore().(*storage.ResourceReferenceStore)
+	err = resourceReferenceStore.CreateResourceReferences(tx, []*model.ResourceReference{
+		{
+			ResourceUUID:  run.UUID,
+			ResourceType:  model.RunResourceType,
+			ReferenceUUID: experiment.UUID,
+			ReferenceType: model.ExperimentResourceType,
+			Relationship:  model.OwnerRelationship,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	var payload string
+	err = store.DB().QueryRow(
+		`SELECT Payload FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	).Scan(&payload)
+	require.NoError(t, err)
+	require.NotEmpty(t, payload)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, experiment.UUID, legacyRun.ExperimentId)
+	assert.Empty(t, legacyRun.Namespace)
+
+	// Keep a same-name Workflow in the API server namespace so the test
+	// detects an incorrect delete attempt even when it would otherwise succeed.
+	actualWorkflow, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok)
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	decoy.SetExecutionName(staleWorkflowName)
+	decoy.SetExecutionNamespace("ns2")
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+	_, err = store.ExecClient().Execution("ns2").Create(ctx, decoy, v1.CreateOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
+
+	viper.Set(common.PodNamespace, "ns2")
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+
+	err = manager.DeleteRun(ctx, run.UUID)
+	require.NoError(t, err, "DeleteRun must resolve the actual Workflow namespace")
+
+	_, decoyErr := store.ExecClient().Execution("ns2").Get(ctx, staleWorkflowName, v1.GetOptions{})
+	require.NoError(t, decoyErr,
+		"DeleteRun must not delete the same-name Workflow in the API server pod namespace")
+
+	_, workflowErr := workflowClient.Get(ctx, storedWorkflowName, v1.GetOptions{})
+	assert.True(t, util.IsNotFound(workflowErr),
+		"the Workflow in its actual namespace must be deleted")
+
+	_, runErr := manager.GetRun(run.UUID)
+	assert.True(t, util.IsUserErrorCodeMatch(runErr, codes.NotFound),
+		"the run record must be deleted")
+
+	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", staleWorkflowName),
+		"DeleteRun must not delete the decoy Workflow in the API server namespace")
+}
+
+func TestDeleteExperiment_LegacyRunWithExperimentUUIDUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, err := NewFakeClientManager(util.NewFakeTimeForEpoch(), util.NewUUIDGenerator())
+	require.NoError(t, err)
+	defer store.Close()
+
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	run, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "legacy-run",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, experiment.UUID, run.UUID)
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, err = workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Namespace = ? WHERE UUID = ?`,
+		"", run.UUID,
+	)
+	require.NoError(t, err)
+
+	tx, err := store.DB().Begin()
+	require.NoError(t, err)
+	resourceReferenceStore := store.ResourceReferenceStore().(*storage.ResourceReferenceStore)
+	err = resourceReferenceStore.CreateResourceReferences(tx, []*model.ResourceReference{
+		{
+			ResourceUUID:  run.UUID,
+			ResourceType:  model.RunResourceType,
+			ReferenceUUID: experiment.UUID,
+			ReferenceType: model.ExperimentResourceType,
+			Relationship:  model.OwnerRelationship,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	var payload string
+	err = store.DB().QueryRow(
+		`SELECT Payload FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	).Scan(&payload)
+	require.NoError(t, err)
+	require.NotEmpty(t, payload)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, experiment.UUID, legacyRun.ExperimentId)
+	assert.Empty(t, legacyRun.Namespace)
+
+	viper.Set(common.PodNamespace, "ns2")
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+
+	err = manager.DeleteRun(ctx, run.UUID)
+	require.NoError(t, err, "DeleteRun must resolve the actual Workflow namespace")
+
+	_, workflowErr := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	assert.True(t, util.IsNotFound(workflowErr),
+		"the Workflow in its actual namespace must be deleted")
+
+	_, runErr := manager.GetRun(run.UUID)
+	assert.True(t, util.IsUserErrorCodeMatch(runErr, codes.NotFound),
+		"the run record must be deleted")
+
+	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", run.K8SName),
+		"DeleteRun must not delete the decoy Workflow in the API server namespace")
 }

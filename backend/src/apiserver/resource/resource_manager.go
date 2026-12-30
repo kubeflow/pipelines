@@ -1347,6 +1347,7 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
+
 	onKFPRuntime, err := r.runEngine(run, "delete")
 	if err != nil {
 		return err
@@ -1354,21 +1355,15 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 	if onKFPRuntime {
 		return r.deleteKFPRuntimeRun(run)
 	}
-	if run.Namespace == "" {
-		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
-		if err != nil {
-			return util.Wrapf(err, "Failed to delete a run %v due to namespace fetching error", runId)
-		}
-		run.Namespace = namespace
-	}
-	k8sNamespace := run.Namespace
-	if k8sNamespace == "" {
-		k8sNamespace = common.GetPodNamespace()
-	}
-	err = r.getWorkflowClient(k8sNamespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		// API won't need to delete the workflow CR
-		// once persistent agent sync the state to DB and set TTL for it.
+		return util.Wrapf(err, "Failed to delete run %s due to namespace resolution error", runId)
+	}
+	run.Namespace = namespace
+
+	err = r.getWorkflowClient(namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+	if err != nil {
 		glog.Warningf("Failed to delete run %v. Error: %v", run.K8SName, err.Error())
 	}
 	err = r.runStore.DeleteRun(runId)
@@ -1520,9 +1515,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 	if err := importedRunMutationError(run); err != nil {
 		return err
 	}
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to terminate run %s due to namespace resolution error", runId)
 	}
 
 	// Check first: the other engine's server would record a request nothing
@@ -1540,9 +1535,6 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 		return nil
 	}
 
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
-	}
 	err = TerminateWorkflow(ctx, r.getWorkflowClient(namespace), run.K8SName)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to terminate run %s due to error terminating its workflow", runId)
@@ -1562,9 +1554,9 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-	namespace, err := r.runNamespace(ctx, run)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to retry run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to retry run %s due to namespace resolution error", runId)
 	}
 
 	if run.RunDetails.WorkflowRuntimeManifest == "" {
@@ -1589,10 +1581,6 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	newExecSpec, podsToDelete, err := execSpec.GenerateRetryExecution()
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s", runId)
-	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
 	}
 
 	// If a previous retry claim has aged out, reconcile against Kubernetes
@@ -4446,6 +4434,49 @@ func (r *ResourceManager) namespaceFromExperiment(ctx context.Context, experimen
 		}
 	}
 	return experiment.Namespace, nil
+}
+
+// resolveRunExecutionNamespace determines the namespace of the actual Workflow.
+// It never falls back to the API server pod namespace.
+func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run *model.Run) (string, error) {
+	if !r.IsEmptyNamespace(run.Namespace) {
+		return run.Namespace, nil
+	}
+
+	namespace, experimentErr := r.namespaceFromExperiment(ctx, run.ExperimentId)
+	if experimentErr != nil && !util.IsNotFound(experimentErr) && !util.IsUserErrorCodeMatch(experimentErr, codes.NotFound) {
+		return "", util.Wrapf(experimentErr, "Failed to resolve execution namespace for run %s", run.UUID)
+	}
+	if !r.IsEmptyNamespace(namespace) {
+		return namespace, nil
+	}
+
+	identity, identityErr := r.storedWorkflowIdentityForRun(run)
+	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
+		if identity.name == "" {
+			return "", util.NewFailedPreconditionError(
+				errors.New("stored Workflow name is empty"),
+				"Cannot safely modify run %s because its stored Workflow name is empty",
+				run.UUID,
+			)
+		}
+		// The persisted Workflow manifest is authoritative for legacy runs.
+		// The database K8SName column may be empty or stale, so use the
+		// verified manifest identity for all Kubernetes mutations.
+		run.K8SName = identity.name
+		return identity.namespace, nil
+	}
+
+	cause := errors.New("execution namespace is missing from run, experiment, and stored Workflow metadata")
+	if identityErr != nil {
+		cause = errors.Wrap(identityErr, cause.Error())
+	}
+
+	return "", util.NewFailedPreconditionError(
+		cause,
+		"Cannot safely modify run %s because its execution namespace cannot be resolved",
+		run.UUID,
+	)
 }
 
 // Fetches namespace that a run belongs to.
