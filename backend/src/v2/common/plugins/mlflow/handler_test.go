@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -1358,6 +1357,9 @@ func TestOnTaskStart_ContextDeadlineStopsRetry(t *testing.T) {
 		mu.Unlock()
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/2.0/mlflow/runs/create":
@@ -1371,7 +1373,10 @@ func TestOnTaskStart_ContextDeadlineStopsRetry(t *testing.T) {
 			mu.Lock()
 			searchCalls++
 			mu.Unlock()
-			searchStartedOnce.Do(func() { close(searchStarted) })
+			searchStartedOnce.Do(func() {
+				close(searchStarted)
+				cancel()
+			})
 			select {
 			case <-unblockSearch:
 			case <-r.Context().Done():
@@ -1388,20 +1393,17 @@ func TestOnTaskStart_ContextDeadlineStopsRetry(t *testing.T) {
 
 	handler := newTestMLflowHandler(t, server.URL, "5s")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
 	res, err := handler.OnTaskStart(ctx, taskInfoStart)
 
 	select {
 	case <-searchStarted:
 	default:
-		t.Fatal("expected recovery search to start before context deadline")
+		t.Fatal("expected recovery search to start before context cancellation")
 	}
 	require.Error(t, err)
 	// client.go:371 formats searchErr with %v rather than %w, so errors.Is
-	// does not match context.DeadlineExceeded when the deadline expires during
-	// the recovery search.
-	assert.Contains(t, err.Error(), context.DeadlineExceeded.Error())
+	// does not match context.Canceled when canceled during the recovery search.
+	assert.Contains(t, err.Error(), context.Canceled.Error())
 	assert.Nil(t, res)
 
 	mu.Lock()

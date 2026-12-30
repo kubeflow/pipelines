@@ -466,7 +466,8 @@ func (c *Client) CreateRunWithTaskIdentity(
 		}
 		if !isRetryableTransientError(err) {
 			var readErr *responseBodyReadError
-			if errors.As(err, &readErr) && strings.HasSuffix(readErr.path, pathRunsCreate) {
+			var parseErr *createRunParseError
+			if (errors.As(err, &readErr) && strings.HasSuffix(readErr.path, pathRunsCreate)) || errors.As(err, &parseErr) {
 				recovered, recErr := recoverRun(err)
 				if recErr != nil {
 					return "", recErr
@@ -554,7 +555,7 @@ func (c *Client) createRunOnce(ctx context.Context, experimentID, runName string
 		} `json:"run"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("failed to parse CreateRun response: %w", err)
+		return "", &createRunParseError{err: err}
 	}
 	return result.Run.Info.RunID, nil
 }
@@ -777,6 +778,21 @@ func (e *responseBodyReadError) Error() string {
 }
 
 func (e *responseBodyReadError) Unwrap() error {
+	return e.err
+}
+
+// createRunParseError records a failure to parse a 2xx POST /runs/create
+// response body so CreateRunWithTaskIdentity can treat it as an uncertain
+// outcome and recover by identity without issuing another create.
+type createRunParseError struct {
+	err error
+}
+
+func (e *createRunParseError) Error() string {
+	return fmt.Sprintf("failed to parse CreateRun response: %v", e.err)
+}
+
+func (e *createRunParseError) Unwrap() error {
 	return e.err
 }
 
