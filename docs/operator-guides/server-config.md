@@ -604,6 +604,14 @@ spec:
           value: localhost,127.0.0.1,.svc.cluster.local,kubernetes.default.svc,metadata-grpc-service,0,1,2,3,4,5,6,7,8,9
 ```
 
+### Pipeline URL domains
+
+List any additional download hosts in `PIPELINE_URL_ALLOWED_DOMAINS`,
+separated by commas. Use the ASCII (Punycode) form for internationalized
+hostnames. For example, enter `xn--bcher-kva.example` for `bücher.example`.
+The API server compares the hostname used for the connection with the
+configured entries. A Unicode entry will not match its ASCII form.
+
 ### Pipeline size limits
 
 The API server enforces three independent byte ceilings. Configure these environment

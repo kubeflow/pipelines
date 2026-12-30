@@ -26,7 +26,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -59,7 +58,7 @@ func TestAPIRegistration_V2WithLegacyAliases(t *testing.T) {
 	t.Cleanup(rpc.Stop)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	gateway := runtime.NewServeMux(runtime.WithIncomingHeaderMatcher(grpcCustomMatcher), runtime.WithMarshalerOption(runtime.MIMEWildcard, common.CustomMarshaler()))
+	gateway := newGatewayMux(grpcCustomMatcher, common.CustomMarshaler())
 	registerGatewayServices(func(register RegisterHttpHandlerFromEndpoint, _ string) {
 		require.NoError(t, register(ctx, gateway, listener.Addr().String(), []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}))
 	})
@@ -113,6 +112,14 @@ func TestAPIRegistration_V2WithLegacyAliases(t *testing.T) {
 	require.NoError(t, err)
 	pageToken := base64.StdEncoding.EncodeToString(cursorBytes)
 	for _, prefix := range []string{canonicalAPIPath, legacyAPIPath} {
+		// A form POST must not dispatch the registered DeleteRun RPC.
+		form := httptest.NewRequest(http.MethodPost, prefix+"/runs/missing", nil)
+		form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		form.Header.Set("X-HTTP-Method-Override", http.MethodDelete)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, form)
+		require.Equal(t, http.StatusNotImplemented, response.Code, "%s: %s", prefix, response.Body.String())
+
 		pagination := request(http.MethodGet, prefix+"/runs?page_token="+url.QueryEscape(pageToken), "", http.StatusBadRequest)
 		require.Contains(t, pagination.Body.String(), "PAGINATION_RESTART_REQUIRED")
 		require.Contains(t, pagination.Body.String(), "kubeflow.org")
