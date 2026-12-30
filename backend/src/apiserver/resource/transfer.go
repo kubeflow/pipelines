@@ -4,10 +4,12 @@
 package resource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 
 	kubernetesmodel "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
@@ -196,11 +198,16 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 }
 
 func (r *ResourceManager) ImportTransfer(ctx context.Context, namespace string, archive []byte, opts transfer.ImportOptions) (transfer.Summary, error) {
+	return r.ImportTransferFrom(ctx, namespace, bytes.NewReader(archive), opts)
+}
+
+// ImportTransferFrom reads the archive directly from the upload stream.
+func (r *ResourceManager) ImportTransferFrom(ctx context.Context, namespace string, archive io.Reader, opts transfer.ImportOptions) (transfer.Summary, error) {
 	empty := transfer.Summary{}
 	if namespace == "" && common.IsMultiUserMode() {
 		return empty, util.NewInvalidInputError("A namespace is required")
 	}
-	b, err := history.DecodeNamespace(archive)
+	b, err := history.DecodeNamespaceFrom(ctx, archive)
 	if err != nil {
 		return empty, err
 	}

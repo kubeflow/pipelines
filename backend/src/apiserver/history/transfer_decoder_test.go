@@ -4,12 +4,17 @@
 package history
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -70,4 +75,51 @@ func TestDecodeNamespacePreservesNumbersAndTags(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, tags, b.Pipelines[0].Tags)
 	require.Equal(t, json.Number("9007199254740993"), b.Entries[0].Artifacts[0].Metadata["id"])
+}
+
+func TestDecodeNamespaceStreamsTags(t *testing.T) {
+	for _, field := range []string{"PipelineTags", "VersionTags"} {
+		t.Run(field, func(t *testing.T) {
+			head := strings.NewReader(`{"` + field + `":[{"unknown":true},`)
+			tail := strings.NewReader(`{}]}`)
+			_, err := DecodeNamespaceFrom(t.Context(), io.MultiReader(head, tail))
+			require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument))
+			require.Equal(t, len(`{}]}`), tail.Len(), "reject the first invalid tag before reading the next")
+		})
+	}
+	raw := `{"PipelineTags":[{"PipelineID":"p","TagKey":"key","TagValue":"value"}],"VersionTags":[{"PipelineVersionID":"v","TagKey":"build","TagValue":"1"}]}`
+	b, err := DecodeNamespaceFrom(t.Context(), iotest.OneByteReader(strings.NewReader(raw)))
+	require.NoError(t, err)
+	require.Equal(t, []model.PipelineTag{{PipelineID: "p", TagKey: "key", TagValue: "value"}}, b.PipelineTags)
+	require.Equal(t, []model.PipelineVersionTag{{PipelineVersionID: "v", TagKey: "build", TagValue: "1"}}, b.VersionTags)
+}
+
+func TestDecodeNamespaceStreamBoundaries(t *testing.T) {
+	// Use a small budget to exercise both paths without a 256 MiB fixture.
+	const limit = 2
+	buf := bytes.NewReader([]byte("bad"))
+	_, err := decodeNamespace(t.Context(), buf, limit)
+	require.ErrorContains(t, err, "Archive exceeds")
+	require.Equal(t, 3, buf.Len(), "reject a known oversize archive before parsing")
+
+	_, err = decodeNamespace(t.Context(), strings.NewReader("{} "), limit)
+	require.ErrorContains(t, err, "Archive exceeds")
+	b, err := decodeNamespace(t.Context(), iotest.DataErrReader(strings.NewReader("{}")), limit)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+
+	// A complete object still needs a clean end of stream.
+	r := io.MultiReader(strings.NewReader("{}"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	b, err = DecodeNamespaceFrom(t.Context(), r)
+	require.Nil(t, b)
+	var readErr *transfer.ArchiveReadError
+	require.ErrorAs(t, err, &readErr)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	unread := strings.NewReader("{}")
+	_, err = DecodeNamespaceFrom(ctx, unread)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, unread.Len())
 }

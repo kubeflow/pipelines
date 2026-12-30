@@ -40,6 +40,12 @@ type TransferService interface {
 	ImportTransfer(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error)
 }
 
+// The API server's ResourceManager can decode directly from the request.
+// Keep the original TransferService contract for byte-only implementations.
+type streamingTransferImporter interface {
+	ImportTransferFrom(context.Context, string, io.Reader, transfer.ImportOptions) (transfer.Summary, error)
+}
+
 // TransferServer serves metadata downloads and uploads through the existing
 // authenticated HTTP surface, without exposing database credentials to users.
 type TransferServer struct {
@@ -221,26 +227,41 @@ func (s *TransferServer) importArchive(ctx context.Context, w http.ResponseWrite
 		return transfer.Summary{}, false
 	}
 	defer func() { <-s.active }()
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxArchiveBytes))
+	const tooLargeMessage = "Archive exceeds 256 MiB. Export a smaller completed-history date range"
+	if r.ContentLength > s.maxArchiveBytes {
+		writeTransferError(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
+		return transfer.Summary{}, false
+	}
+	body := http.MaxBytesReader(w, r.Body, s.maxArchiveBytes)
+	summary, err := s.readAndImport(ctx, r.URL.Query().Get("namespace"), body, options)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeTransferError(w, http.StatusRequestEntityTooLarge, "Archive exceeds 256 MiB. Export a smaller completed-history date range")
-		} else {
+		var readErr *transfer.ArchiveReadError
+		switch {
+		case errors.As(err, &tooLarge):
+			writeTransferError(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
+		case errors.As(err, &readErr):
 			transferReadError(w, err, "Could not read the archive. Upload the complete file and retry")
+		default:
+			transferServiceError(w, err)
 		}
 		return transfer.Summary{}, false
 	}
-	if len(data) == 0 {
-		writeTransferError(w, http.StatusBadRequest, "Select a nonempty transfer archive")
-		return transfer.Summary{}, false
-	}
-	summary, err := s.service.ImportTransfer(ctx, r.URL.Query().Get("namespace"), data, options)
-	if err != nil {
-		transferServiceError(w, err)
-		return transfer.Summary{}, false
-	}
 	return summary, true
+}
+
+func (s *TransferServer) readAndImport(ctx context.Context, namespace string, body io.Reader, options transfer.ImportOptions) (transfer.Summary, error) {
+	if importer, ok := s.service.(streamingTransferImporter); ok {
+		return importer.ImportTransferFrom(ctx, namespace, body, options)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return transfer.Summary{}, &transfer.ArchiveReadError{Err: err}
+	}
+	if len(data) == 0 {
+		return transfer.Summary{}, util.NewInvalidInputError("Select a nonempty transfer archive")
+	}
+	return s.service.ImportTransfer(ctx, namespace, data, options)
 }
 
 func transferServiceError(w http.ResponseWriter, err error) {
