@@ -3043,6 +3043,7 @@ func createWorkflowDecoyInNamespace(
 	store *FakeClientManager,
 	run *model.Run,
 	namespace string,
+	workflowName ...string,
 ) {
 	t.Helper()
 
@@ -3056,6 +3057,9 @@ func createWorkflowDecoyInNamespace(
 	require.True(t, ok, "expected a concrete Workflow")
 
 	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	if len(workflowName) > 0 {
+		decoy.SetExecutionName(workflowName[0])
+	}
 	decoy.SetExecutionNamespace(namespace)
 	decoy.UID = ""
 	decoy.ResourceVersion = ""
@@ -3146,8 +3150,17 @@ func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
 
 	ctx := context.Background()
 
-	createWorkflowDecoyInNamespace(t, store, run, "ns2")
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
+	createWorkflowDecoyInNamespace(t, store, run, "ns2", staleWorkflowName)
 	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
 
 	legacyRun, err := manager.GetRun(run.UUID)
 	require.NoError(t, err)
@@ -3164,7 +3177,7 @@ func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
 	assert.Equal(t, model.RuntimeStateRunning, retriedRun.State)
 
 	decoy, err := store.ExecClient().Execution("ns2").Get(
-		ctx, run.K8SName, v1.GetOptions{},
+		ctx, staleWorkflowName, v1.GetOptions{},
 	)
 	require.NoError(t, err,
 		"RetryRun must not delete or replace the decoy Workflow")
@@ -10937,7 +10950,10 @@ func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	require.NoError(t, err)
 	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
 	require.True(t, ok)
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
 	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	decoy.SetExecutionName(staleWorkflowName)
 	decoy.SetExecutionNamespace("ns2")
 	decoy.UID = ""
 	decoy.ResourceVersion = ""
@@ -10945,17 +10961,24 @@ func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	_, err = store.ExecClient().Execution("ns2").Create(ctx, decoy, v1.CreateOptions{})
 	require.NoError(t, err)
 
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
+
 	viper.Set(common.PodNamespace, "ns2")
 	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
 
 	err = manager.DeleteRun(ctx, run.UUID)
 	require.NoError(t, err, "DeleteRun must resolve the actual Workflow namespace")
 
-	_, decoyErr := store.ExecClient().Execution("ns2").Get(ctx, run.K8SName, v1.GetOptions{})
+	_, decoyErr := store.ExecClient().Execution("ns2").Get(ctx, staleWorkflowName, v1.GetOptions{})
 	require.NoError(t, decoyErr,
 		"DeleteRun must not delete the same-name Workflow in the API server pod namespace")
 
-	_, workflowErr := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	_, workflowErr := workflowClient.Get(ctx, storedWorkflowName, v1.GetOptions{})
 	assert.True(t, util.IsNotFound(workflowErr),
 		"the Workflow in its actual namespace must be deleted")
 
@@ -10963,7 +10986,7 @@ func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
 	assert.True(t, util.IsUserErrorCodeMatch(runErr, codes.NotFound),
 		"the run record must be deleted")
 
-	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", run.K8SName),
+	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", staleWorkflowName),
 		"DeleteRun must not delete the decoy Workflow in the API server namespace")
 }
 
