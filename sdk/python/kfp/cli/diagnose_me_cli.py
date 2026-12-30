@@ -93,6 +93,7 @@ def print_to_sdtout(results: ResultsType, human_readable: bool):
             output_dict[key.name] = (
                 f'Following error occurred during the diagnoses: {val.stderr}'
             )
+            human_readable_result.append(f'{key.name} failed')
             continue
 
         output_dict[key.name] = val.json_output
