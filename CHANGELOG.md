@@ -22,9 +22,15 @@ Changelog
   typed details in `state_history[].error.details` or
   `tasks[].state_history[].error.details`.
 
-  Responses can still include typed details. Plain `error.code` and
-  `error.message` fields and ordinary `@type` keys in a pipeline specification
-  remain valid inputs.
+  This rule applies to all HTTP JSON writes, including task creation,
+  updates and batch updates. When writing task history, keep the states,
+  timestamps, `error.code` and `error.message`. Omit typed entries from
+  each `state_history[].error.details` list. The same rule applies to
+  `error.details` in pipelines, pipeline versions and recurring runs.
+
+  Responses can still include typed details. Ordinary `@type` keys in a
+  pipeline specification, runtime parameters and plugin inputs remain
+  valid. The gRPC API is unchanged.
 
 - **Pagination during upgrades** An older server may have kept only one
   predicate when an artifact list request used different filters for `id`
