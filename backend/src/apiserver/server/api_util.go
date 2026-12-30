@@ -61,6 +61,9 @@ func pipelineSpecStructToYamlString(s *structpb.Struct) (string, error) {
 // If platform spec is empty, then return pipeline spec directly. Else, return a struct with
 // pipeline spec and platform spec as subfields.
 func YamlStringToPipelineSpecStruct(s string) (*structpb.Struct, error) {
+	if spec, err := anchoredPipelineSpec(s); spec != nil || err != nil {
+		return spec, err
+	}
 	if s == "" {
 		return nil, nil
 	}
