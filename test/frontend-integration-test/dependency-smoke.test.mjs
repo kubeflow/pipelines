@@ -110,7 +110,11 @@ test("the integration lockfile excludes affected glob and minimatch versions", (
       );
     }
     if (entry.endsWith("/minimatch")) {
-      assert.doesNotMatch(version, /^11\.0\.[6-9]$/, entry);
+      const [major, minor, patch] = version.split(".").map(Number);
+      assert.ok(
+        major !== 11 || minor > 0 || patch >= 25,
+        `${entry}@${version}`,
+      );
     }
   }
 });
