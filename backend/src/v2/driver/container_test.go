@@ -17,9 +17,13 @@ package driver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	argologging "github.com/argoproj/argo-workflows/v4/util/logging"
+	argocommon "github.com/argoproj/argo-workflows/v4/workflow/common"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -29,6 +33,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 )
 
 func TestContainer_UsesRequestOutputPrefixAndLogger(t *testing.T) {
@@ -53,6 +59,39 @@ func TestContainer_UsesRequestOutputPrefixAndLogger(t *testing.T) {
 		}
 	}
 	assert.Contains(t, logOutput.String(), "Creating task create-dataset")
+}
+
+func TestContainer_PodSpecPatchPreservesLiteralTemplates(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/cache_test.yaml")
+	require.NoError(t, tc.Push("create-dataset"))
+	opts := tc.setupContainerOptions(tc.RootTask, tc.GetLast().GetTaskSpec(), nil)
+	const greeting = `Hello "{{workflow.name}}" from {{{city}}}`
+	opts.Container.Command = []string{"echo"}
+	opts.Container.Args = []string{"{{$}}", greeting}
+	opts.Container.Env = []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{
+		{Name: "GREETING", Value: greeting},
+	}
+
+	execution, err := Container(t.Context(), opts, tc.ClientManager)
+	require.NoError(t, err)
+
+	// Even a known Argo variable should reach the launcher as literal text.
+	tmpl, err := argocommon.ProcessArgs(argologging.TestContext(t.Context()),
+		&wfv1.Template{PodSpecPatch: execution.PodSpecPatch}, &wfv1.Arguments{},
+		argocommon.Parameters{"workflow.name": "test-run"}, argocommon.Parameters{},
+		false, "test", nil)
+	require.NoError(t, err)
+
+	base := []byte(`{"serviceAccountName":"pipeline-runner"}`)
+	merged, err := strategicpatch.StrategicMergePatch(base, []byte(tmpl.PodSpecPatch), corev1.PodSpec{})
+	require.NoError(t, err)
+	var pod corev1.PodSpec
+	require.NoError(t, json.Unmarshal(merged, &pod))
+	require.Equal(t, "pipeline-runner", pod.ServiceAccountName)
+	require.Len(t, pod.Containers, 1)
+	require.Equal(t, []string{"echo", "{{$}}", greeting}, pod.Containers[0].Args)
+	require.Contains(t, pod.Containers[0].Env, corev1.EnvVar{Name: "GREETING", Value: greeting})
+	require.NotContains(t, execution.PodSpecPatch, "{{")
 }
 
 // TestConvertArtifactsToArtifactList_MultipleMetrics tests that multiple metric
