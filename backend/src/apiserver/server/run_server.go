@@ -18,10 +18,12 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/golang/glog"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/auth"
@@ -85,6 +87,9 @@ var (
 )
 
 const defaultListRunsFullViewMaxPageSize = 100
+
+// A committed tick can be acknowledged without waiting indefinitely for run details.
+const scheduledRunReadTimeout = 2 * time.Second
 
 type RunServerOptions struct {
 	CollectMetrics bool `json:"collect_metrics,omitempty"`
@@ -308,9 +313,23 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 		)
 	}
 
-	modelRun, err := toModelRun(request.GetRun())
+	if err := s.resourceManager.IsAuthenticated(ctx); err != nil {
+		return nil, util.Wrap(err, "Failed to create a run due to authentication error")
+	}
+
+	// Project only create inputs. A resubmitted run can contain large output
+	// collections, including old tasks and state transitions. Never convert
+	// those into new writes or modify the caller's protobuf.
+	input := request.GetRun()
+	modelRun, err := toModelRun(&apiv2.Run{
+		DisplayName: input.GetDisplayName(), Description: input.GetDescription(),
+		ExperimentId: input.GetExperimentId(), Namespace: input.GetNamespace(),
+		PipelineSource: input.GetPipelineSource(), RuntimeConfig: input.GetRuntimeConfig(),
+		ServiceAccount: input.GetServiceAccount(), PluginsInput: input.GetPluginsInput(),
+		RecurringRunId: input.GetRecurringRunId(), ScheduledAt: input.GetScheduledAt(),
+	})
 	if err != nil {
-		return nil, util.Wrap(err, "CreateJob(job.ToV2())Failed to create a run due to conversion error")
+		return nil, util.Wrap(err, "Failed to create a run due to conversion error")
 	}
 	// run_id is output only. The API server generates run IDs, and those of
 	// scheduled ticks are derived from public values, so a caller must not be
@@ -328,6 +347,33 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 
 	if s.options.CollectMetrics {
 		runCount.Inc()
+	}
+	// A recurring tick can replay an existing run or include inputs from
+	// the stored schedule. Creating a run does not grant read access to it.
+	if common.IsMultiUserMode() && run.RecurringRunId != "" {
+		// A legacy row may lack a namespace. createRun already resolved and
+		// authorized the namespace of the submitted experiment.
+		namespace := run.Namespace
+		if s.resourceManager.IsEmptyNamespace(namespace) && run.ExperimentId == modelRun.ExperimentId {
+			namespace = modelRun.Namespace
+		}
+		reviewCtx, cancel := context.WithTimeout(ctx, scheduledRunReadTimeout)
+		err := s.authorizeRunScope(reviewCtx, run.UUID, &authorizationv1.ResourceAttributes{
+			Namespace: namespace,
+			Name:      run.K8SName,
+			Verb:      common.RbacResourceVerbGet,
+		})
+		cancel()
+		if err != nil {
+			// Creation or replay has already succeeded. Even if the read
+			// review is unavailable, acknowledge the tick without details.
+			return &apiv2.Run{
+				RunId: run.UUID, ExperimentId: run.ExperimentId, Namespace: namespace,
+				RecurringRunId: run.RecurringRunId, DisplayName: run.DisplayName,
+				CreatedAt:   timestamppb.New(time.Unix(run.CreatedAtInSec, 0)),
+				ScheduledAt: timestamppb.New(time.Unix(run.ScheduledAtInSec, 0)),
+			}, nil
+		}
 	}
 	return toAPIRun(run), nil
 }
@@ -647,6 +693,7 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 		Tasks: make(map[string]*apiv2.PipelineTask),
 	}
 
+	artifactsByID := make(map[string]*apiv2.Artifact)
 	for _, taskID := range taskIDs {
 		task := request.GetTasks()[taskID]
 		modelTask, err := toModelTask(task)
@@ -670,7 +717,8 @@ func (s *RunServer) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTa
 		}
 		taskChildren = filterTaskChildrenByRun(taskChildren, updatedTask.RunUUID)
 
-		apiTask, err := toAPITask(updatedTask, taskChildren)
+		cache := newTaskArtifactCache(artifactsByID)
+		apiTask, err := cache.toAPITask(updatedTask, taskChildren)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to convert task to API for task %s", taskID)
 		}
@@ -759,11 +807,12 @@ func (s *RunServer) ListTasks(ctx context.Context, request *apiv2.ListTasksReque
 		return nil, util.Wrap(err, "Failed to get task children")
 	}
 
+	cache := newTaskArtifactCache(nil)
 	apiTasks := make([]*apiv2.PipelineTask, len(tasks))
 	for i, task := range tasks {
 		taskChildren := childTasksByParent[task.UUID]
 		taskChildren = filterTaskChildrenByRun(taskChildren, task.RunUUID)
-		apiTasks[i], err = toAPITask(task, taskChildren)
+		apiTasks[i], err = cache.toAPITask(task, taskChildren)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to convert task to API")
 		}

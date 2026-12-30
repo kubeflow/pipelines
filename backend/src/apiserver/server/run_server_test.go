@@ -198,6 +198,48 @@ func TestCreateRun_MultiuserRecurringRunNamespaceBoundToOwner(t *testing.T) {
 	assert.Contains(t, err.Error(), "A recurring run can only create runs in its own namespace")
 }
 
+func TestCreateRun_MultiuserAuthenticatesBeforeConversion(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+	clients, manager, _ := initWithExperiment(t)
+	defer clients.Close()
+	server := createRunServer(manager)
+
+	// The run has no name, so converting it fails. A caller without an identity
+	// must be refused before the conversion is attempted.
+	request := &apiv2.CreateRunRequest{Run: &apiv2.Run{Namespace: "ns1"}}
+	_, err := server.CreateRun(context.Background(), request)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+	_, err = server.CreateRun(ctx, request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Run name cannot be empty")
+}
+
+func TestCreateRunIgnoresOutputCollections(t *testing.T) {
+	clients, manager, exp := initWithExperiment(t)
+	defer clients.Close()
+	category := "image-pull"
+	input := &apiv2.Run{
+		DisplayName: "copy", ExperimentId: exp.UUID,
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: mustTestPipelineSpec(t)},
+		StateHistory:   []*apiv2.RuntimeStatus{{State: apiv2.RuntimeState_FAILED}},
+		// Output from an older server need not pass task-write validation.
+		Tasks: []*apiv2.PipelineTask{{TaskId: "old", LifecycleCategory: &category}},
+	}
+	created, err := createRunServer(manager).CreateRun(context.Background(), &apiv2.CreateRunRequest{Run: input})
+	require.NoError(t, err)
+	require.Len(t, created.StateHistory, 1)
+	assert.Equal(t, apiv2.RuntimeState_PENDING, created.StateHistory[0].State)
+	assert.Empty(t, created.Tasks)
+	require.Len(t, input.Tasks, 1)
+	require.Len(t, input.StateHistory, 1)
+	assert.Equal(t, apiv2.RuntimeState_FAILED, input.StateHistory[0].State)
+}
+
 func TestValidateRecurringRunNamespace_MultiuserLegacyOwner(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
