@@ -16,6 +16,9 @@ package server
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,6 +314,34 @@ func TestScheduledRunResponseRequiresRunReadPermission(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, proto.Equal(acknowledgement, replayed), "a deleted tick must only be acknowledged: %v", replayed)
 	require.Zero(t, f.clients.ExecClientFake.GetWorkflowCount())
+}
+
+func TestScheduledRunReadReviewDiagnostics(t *testing.T) {
+	if os.Getenv("KFP_TEST_SCHEDULED_READ_LOG") == "1" {
+		f := newRecurringAcknowledgementFixture(t)
+		f.review.reviewRunRead = func(context.Context) error { return context.DeadlineExceeded }
+		limited, err := f.submit("same-tick")
+		require.NoError(t, err)
+		f.review.reviewRunRead = nil
+		f.review.deniedResource, f.review.deniedVerb = "runs", "get"
+		denied, err := f.submit("same-tick")
+		require.NoError(t, err)
+		require.True(t, proto.Equal(limited, denied))
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestScheduledRunReadReviewDiagnostics$", "-logtostderr")
+	cmd.Env = append(os.Environ(), "KFP_TEST_SCHEDULED_READ_LOG=1")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	const warning = "Scheduled run acknowledged without details"
+	require.Equal(t, 1, strings.Count(string(output), warning), "an ordinary denial should be quiet")
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.Contains(line, warning) {
+			require.Contains(t, line, "runs/get review failed (Unavailable)")
+			require.NotContains(t, line, scheduleControllerIdentity)
+			require.NotContains(t, line, "ns1")
+		}
+	}
 }
 
 func TestScheduledRunAcknowledgesCommitWhenReadReviewTimesOut(t *testing.T) {

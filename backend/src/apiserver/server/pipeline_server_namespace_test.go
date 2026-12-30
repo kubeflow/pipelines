@@ -272,17 +272,25 @@ func TestListPipelines_MultiUserClientFilters(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, clients.Close()) })
 			if backend == "kubernetes" {
 				cached, uncached := k8sPipelineClient(t)
+				require.NoError(t, cached.Create(t.Context(), &v2beta1.Pipeline{
+					ObjectMeta: metav1.ObjectMeta{UID: "00000000-0000-0000-0000-00000000000c", Name: "other", Namespace: "tenant-a"},
+				}))
 				clients.SetPipelineStore(storage.NewPipelineStoreKubernetes(cached, uncached))
 			} else {
 				for _, ns := range []string{"", "tenant-a"} {
-					_, err := clients.PipelineStore().CreatePipeline(&model.Pipeline{
-						Name: "shared-name", DisplayName: "shared-name", Namespace: ns, Status: model.PipelineReady,
-					})
-					require.NoError(t, err)
+					for _, name := range []string{"shared-name", "other"} {
+						_, err := clients.PipelineStore().CreatePipeline(&model.Pipeline{
+							Name: name, DisplayName: name, Namespace: ns, Status: model.PipelineReady,
+						})
+						require.NoError(t, err)
+					}
 				}
 			}
 			manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
 			server := createPipelineServer(manager, nil)
+			unfiltered, err := server.ListPipelines(userContext(), &apiv2.ListPipelinesRequest{Namespace: "tenant-a"})
+			require.NoError(t, err)
+			require.Len(t, unfiltered.Pipelines, 2, "the filter must exclude a pipeline in the requested namespace")
 			clients.SubjectAccessReviewClientFake = client.NewFakeSubjectAccessReviewClientUnauthorized()
 			denied := createPipelineServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}), nil)
 			for clientName, filter := range map[string]string{

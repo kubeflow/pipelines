@@ -85,6 +85,12 @@ The view role grants `viewers` `get`, while the edit role adds `create` and `del
 Check that the upgraded manifests and their aggregation labels are installed.
 Custom roles copied from older releases need explicit updates.
 
+The UI uses the `/auth` endpoint to check access to artifacts.
+`MULTIUSER_SHARED_READ` no longer bypasses this check. If users can list runs
+but cannot view their artifacts after upgrading, check that their role grants
+`get` on `viewers.kubeflow.org` in the artifact's namespace. Granting `get`
+does not require granting `create` or `delete`.
+
 **Viewer creation grants workload-creation authority.** A caller with
 `create` on `viewers.kubeflow.org` can supply a custom image and Pod template,
 including containers, volumes and a ServiceAccount in the Viewer namespace.
