@@ -107,25 +107,37 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	if err != nil {
 		return nil, fmt.Errorf("evaluation error: %w", err)
 	}
-	// CEL lists and maps can hold CEL values that structpb.NewValue rejects,
-	// e.g. the results of map() and filter(), so let CEL convert them.
+	raw := result.Value()
+	if _, isProtoMessage := raw.(proto.Message); isProtoMessage {
+		switch v := raw.(type) {
+		case *structpb.ListValue:
+			return structpb.NewListValue(v), nil
+		case *structpb.NullValue:
+			return structpb.NewNullValue(), nil
+		case *structpb.Struct:
+			return structpb.NewStructValue(v), nil
+		default:
+			return nil, fmt.Errorf("failed to convert result to protobuf.Value: unsupported type %T", v)
+		}
+	}
+	resultVal, err := structpb.NewValue(raw)
+	if err == nil {
+		return resultVal, nil
+	}
+	// structpb.NewValue rejects lists and maps that hold CEL values, e.g. the
+	// results of map() and filter(), so let CEL convert those. Results that
+	// already convert keep the path above, and so keep their encoding.
 	switch result.(type) {
 	case traits.Lister, traits.Mapper:
-		native, err := result.ConvertToNative(reflect.TypeOf(&structpb.Value{}))
-		if err != nil {
-			return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
+		native, convErr := result.ConvertToNative(reflect.TypeOf(&structpb.Value{}))
+		if convErr != nil {
+			return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", convErr)
 		}
-		value, ok := native.(*structpb.Value)
-		if !ok {
-			return nil, fmt.Errorf("failed to convert result to protobuf.Value: got %T", native)
+		if value, ok := native.(*structpb.Value); ok {
+			return value, nil
 		}
-		return value, nil
 	}
-	resultVal, err := structpb.NewValue(result.Value())
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
-	}
-	return resultVal, nil
+	return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
 }
 
 // Condition evaluates condition expression against executor input, it returns
