@@ -118,7 +118,7 @@ that version so Mocha shares glob 14.0.6 with WebdriverIO and archiver-utils.
 The dependency checks exercise wildcard and extension lookup because this
 crosses Mocha's declared major version. Remove the override when all consumers
 accept a patched glob. The minimatch override keeps modern consumers on
-11.0.12 while preserving the legacy API used by Mocha.
+11.0.31 while preserving the legacy API used by Mocha.
 
 WebdriverIO uses Cheerio for shadow DOM handling in `getHTML`. The
 `cheerio-select@2.1.0` override keeps both selector consumers on `css-what`
