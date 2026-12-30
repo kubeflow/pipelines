@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -120,6 +121,7 @@ var (
 )
 
 type ClientManagerInterface interface {
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -160,12 +162,14 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	logLookups                chan struct{}
-	logTokenReviews           chan struct{}
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	logLookups      chan struct{}
+	logTokenReviews chan struct{}
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is the coordination state of the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -363,6 +367,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -406,7 +411,39 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	runtimeTables, err := r.runtimeStore.HasTables()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v", experimentId)
+	}
+	if runtimeTables {
+		// Checked on either engine, since they can share a database, and inside
+		// the deleting transaction, which locks the experiment's row.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses to delete an experiment with unfinished KFP
+// runtime runs. Recording their tasks needs the experiment; without it they
+// would fail and be retried forever.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
@@ -421,6 +458,14 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
+		}
+		if len(jobs) > 0 && common.UsesKFPRuntime() {
+			// Disabling recurring runs needs their ScheduledWorkflows, which
+			// this server cannot reach.
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("experiment %s has recurring runs", experimentId),
+				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
+				experimentId, jobs[0].UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace
@@ -767,6 +812,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -864,12 +914,18 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")
 	}
 	err = executionSpec.Validate(false, false)
 	if err != nil {
+		if util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
+			return nil, util.Wrapf(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
+		}
 		return nil, util.NewInternalServerError(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
 	}
 	// Create argo workflow CR resource
@@ -1004,6 +1060,8 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		run.RunDetails.ScheduledAtInSec = run.RunDetails.CreatedAtInSec
 	}
 	run.State = model.RuntimeStatePending
+	// State history is output only. The run store seeds the first transition.
+	run.StateHistory = nil
 	run.Conditions = string(run.State.ToExecutionPhase())
 
 	newRun, err := r.runStore.CreateRun(run)
@@ -1201,6 +1259,16 @@ func (r *ResourceManager) GetRunWithHydration(runID string, hydrateTasks bool) (
 	return run, nil
 }
 
+// GetRunWithoutTasks reads the run once for authorization. Do not query
+// the task graph or load artifact payloads until access has been granted.
+func (r *ResourceManager) GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error) {
+	return r.runStore.GetRunWithoutTasks(ctx, runID)
+}
+
+func (r *ResourceManager) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
+	return r.runStore.LoadRunTasks(run, hydrateTasks)
+}
+
 // ListRuns fetches runs with full task hydration (backward compatible).
 func (r *ResourceManager) ListRuns(filterContext *model.FilterContext, opts *list.Options) ([]*model.Run, int, string, error) {
 	return r.ListRunsWithHydration(filterContext, opts, true)
@@ -1279,6 +1347,13 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
+	onKFPRuntime, err := r.runEngine(run, "delete")
+	if err != nil {
+		return err
+	}
+	if onKFPRuntime {
+		return r.deleteKFPRuntimeRun(run)
+	}
 	if run.Namespace == "" {
 		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
 		if err != nil {
@@ -1318,7 +1393,7 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 
 // Creates a task entry.
 func (r *ResourceManager) CreateTask(t *model.Task) (*model.Task, error) {
-	run, err := r.GetRun(t.RunUUID)
+	run, err := r.GetRunWithoutTasks(context.Background(), t.RunUUID)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to create a task for run %v", t.RunUUID)
 	}
@@ -1450,9 +1525,19 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
 	}
 
+	// Check first: the other engine's server would record a request nothing
+	// acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
+	}
+	if onKFPRuntime {
+		// The runtime worker sees the request and stops the workloads.
+		return nil
 	}
 
 	if namespace == "" {
@@ -3924,7 +4009,7 @@ func (r *ResourceManager) UpdateTask(new *model.Task) (*model.Task, error) {
 	if new == nil || new.UUID == "" {
 		return r.taskStore.UpdateTask(new)
 	}
-	existing, err := r.taskStore.GetTask(new.UUID)
+	existing, err := r.GetTaskSummary(new.UUID)
 	if err != nil {
 		return nil, err
 	}
@@ -4193,6 +4278,16 @@ func (r *ResourceManager) GetPipelineVersionTemplate(pipelineVersionId string) (
 	} else {
 		return bytes, nil
 	}
+}
+
+// IsAuthenticated checks identity before a costly request conversion. It does
+// not grant access to any resource or replace the subsequent access review.
+func (r *ResourceManager) IsAuthenticated(ctx context.Context) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	_, err := r.authenticate(ctx)
+	return err
 }
 
 // Verifies whether the user identity, which is contained in the context object,
@@ -4521,7 +4616,19 @@ func logServiceAccountAuditDenial(reason, serviceAccount, namespace string) {
 	glog.Warningf("security_audit control=service_account mode=audit operation=authorize_service_account reason=%s namespace=%q service_account=%q disposition=allow_policy_violation", reason, namespace, serviceAccount)
 }
 
-// GetTasksByIDs fetches tasks keyed by task ID without hydrating artifacts.
+// GetTaskSummary returns a task's identity and ownership without loading its payload or links.
+func (r *ResourceManager) GetTaskSummary(taskID string) (*model.Task, error) {
+	tasks, err := r.GetTasksByIDs([]string{taskID})
+	if err != nil {
+		return nil, err
+	}
+	if tasks[taskID] == nil {
+		return nil, util.NewResourceNotFoundError("task", taskID)
+	}
+	return tasks[taskID], nil
+}
+
+// GetTasksByIDs returns task ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	tasksByID, err := r.taskStore.GetTasksByIDs(taskIDs)
 	if err != nil {
@@ -4590,7 +4697,7 @@ func (r *ResourceManager) GetArtifact(artifactID string) (*model.Artifact, error
 	return artifact, nil
 }
 
-// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+// GetArtifactsByIDs returns artifact ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
 	artifactsByID, err := r.artifactStore.GetArtifactsByIDs(artifactIDs)
 	if err != nil {

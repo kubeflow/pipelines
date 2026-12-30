@@ -23,6 +23,19 @@ func NewMetadataValueRenderType(value MetadataValueRenderType) *MetadataValueRen
 	return &value
 }
 
+var metadataValueRenderTypeDefault MetadataValueRenderType
+
+func init() {
+	if err := json.Unmarshal([]byte(`"UNSPECIFIED"`), &metadataValueRenderTypeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m MetadataValueRenderType) Default() MetadataValueRenderType {
+	return metadataValueRenderTypeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated MetadataValueRenderType.
 func (m MetadataValueRenderType) Pointer() *MetadataValueRenderType {
 	return &m

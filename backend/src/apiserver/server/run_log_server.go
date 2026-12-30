@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -39,6 +40,17 @@ type RunLogServer struct {
 	*BaseRunServer
 	httpClient *http.Client
 	admission  logAdmission
+	// read replaces reading the logs of pods and archives, if set.
+	read LogReader
+}
+
+// LogReader copies the log of a run's node to destination.
+type LogReader func(ctx context.Context, runID, nodeID string, follow bool, destination io.Writer) error
+
+// ReadFrom makes the server use reader, for a deployment without pods or
+// archives. Access and capacity are checked as before.
+func (s *RunLogServer) ReadFrom(reader LogReader) {
+	s.read = reader
 }
 
 // Log streaming endpoint
@@ -135,6 +147,15 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
+	read := s.resourceManager.ReadLog
+	if s.read != nil {
+		read = s.read
+	}
+	if kind == "context" && s.read != nil {
+		w.Header().Set("X-KFP-Log-Source", "unavailable")
+		s.writeErrorToResponse(w, http.StatusNotFound, resource.ErrLogSourceUnavailable)
+		return
+	}
 	if kind == "context" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(ctx, runId, nodeId)
 		if expired() {
@@ -167,7 +188,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			dst.stop()
 		}
 	}()
-	err := s.resourceManager.ReadLog(r.Context(), runId, nodeId, follow, dst)
+	err := read(r.Context(), runId, nodeId, follow, dst)
 	if dst.stop != nil {
 		if ctx.Err() != nil {
 			panic(http.ErrAbortHandler)
