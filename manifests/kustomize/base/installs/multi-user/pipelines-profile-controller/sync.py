@@ -309,9 +309,9 @@ def retire_superseded_keys(
         if not current or not base64.b64decode(
             data['secretkey'], validate=True
         ):
-            return
+            raise ProfileKeysUnavailable
     except (KeyError, TypeError, ValueError):
-        return
+        raise ProfileKeysUnavailable from None
 
     # Read all pages before deleting anything. During rotation the new key
     # may not yet be visible, or may appear after the old one.

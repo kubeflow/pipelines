@@ -454,6 +454,42 @@ def test_profile_retries_until_iam_confirms_the_observed_key(
 
 
 @pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
+@pytest.mark.parametrize('field', ['accesskey', 'secretkey'])
+@pytest.mark.parametrize(
+    'invalid',
+    [None, '', 'invalid base64'],
+    ids=['missing', 'empty', 'malformed'],
+)
+def test_profile_retries_invalid_secret(
+    sync_server: ThreadingHTTPServer,
+    iam_client: mock.Mock,
+    field: str,
+    invalid: str | None,
+) -> None:
+    attachments, secret = profile_with_key()
+    original = secret['data'].pop(field)
+    if invalid is not None:
+        secret['data'][field] = invalid
+
+    result = post_sync(sync_server, PARENT, attachments)
+    assert secret in result['attachments']
+    assert result.get('resyncAfterSeconds') == 60
+    assert not iam_client.mock_calls
+
+    secret['data'][field] = original
+    iam_client.get_paginator.return_value.paginate.return_value = [
+        key_page(profile_key('access'), profile_key('previous'))
+    ]
+    retry = post_sync(sync_server, PARENT, attachments)
+    assert secret in retry['attachments']
+    assert 'resyncAfterSeconds' not in retry
+    iam_client.create_access_key.assert_not_called()
+    iam_client.delete_access_key.assert_called_once_with(
+        UserName=NAMESPACE, AccessKeyId='previous'
+    )
+
+
+@pytest.mark.parametrize('sync_server', [SEAWEEDFS_ENV], indirect=True)
 def test_cleanup_requires_an_active_key_for_the_same_profile(
     sync_server: ThreadingHTTPServer, iam_client: mock.Mock
 ) -> None:
@@ -473,14 +509,16 @@ def test_cleanup_requires_an_active_key_for_the_same_profile(
     secret['metadata'] = dict(
         secret['metadata'], deletionTimestamp='2026-01-01T00:00:00Z'
     )
-    post_sync(sync_server, PARENT, attachments)
+    assert 'resyncAfterSeconds' not in post_sync(
+        sync_server, PARENT, attachments
+    )
     timestamp = secret['metadata'].pop('deletionTimestamp')
     terminating = {
         'metadata': {**PARENT['metadata'], 'deletionTimestamp': timestamp}
     }
-    post_sync(sync_server, terminating, attachments)
-    secret['data']['accesskey'] = 'invalid base64'
-    assert secret in post_sync(sync_server, PARENT, attachments)['attachments']
+    assert 'resyncAfterSeconds' not in post_sync(
+        sync_server, terminating, attachments
+    )
     assert listing.call_count == 3
     iam_client.create_access_key.assert_not_called()
     iam_client.delete_access_key.assert_not_called()
