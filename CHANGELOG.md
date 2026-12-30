@@ -59,6 +59,11 @@ Changelog
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
 
+- **Pipeline uploads** Use POST for `/pipelines/upload` and
+  `/pipelines/upload_version` under both `/apis/v2` and `/apis/v2beta1`.
+  Other methods now return HTTP 405 with `Allow: POST`. The SDK and UI
+  already use POST.
+
 - **Pipeline imports:** Keep the original download URL if you need to
   fetch the package again. Stored URLs omit credentials, query parameters
   and fragments. Both creation routes accept filenames in query values
