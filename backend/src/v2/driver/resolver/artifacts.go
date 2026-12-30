@@ -850,6 +850,15 @@ func (r *runIndex) collectionOccurrences(
 			if !found {
 				return nil, false
 			}
+			// An output traced through a nested pipeline records no loop
+			// iteration, so it takes that of the nearest enclosing loop.
+			if iteration := int64(taskIterationIndex(child)); group.GetType() == apiv2.PipelineTask_LOOP && iteration >= 0 {
+				for i := range nested {
+					if nested[i].iteration == nil {
+						nested[i].iteration = &iteration
+					}
+				}
+			}
 			occurrences = append(occurrences, nested...)
 		default:
 			return nil, false

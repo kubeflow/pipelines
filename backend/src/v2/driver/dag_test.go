@@ -1841,6 +1841,37 @@ func TestCollectedLoopCacheHitsKeepEveryInstance(t *testing.T) {
 	})
 }
 
+// make runs inside a nested pipeline, so its output records no loop iteration
+// of its own and the order has to come from the loops above it.
+func TestCollectedNestedPipelineLoopsKeepInnermostMajorOrder(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/collected_nested_pipeline_loops.yaml")
+	_, outer := tc.RunDagDriver("for-loop-2", tc.RootTask)
+	var models []string // models[2*i+j]: outer iteration i, inner iteration j
+	for i := int64(0); i < 2; i++ {
+		_, inner := tc.RunDagDriver("for-loop-4", outer, i)
+		for j := int64(0); j < 2; j++ {
+			_, nested := tc.RunDagDriver("make-once", inner, j)
+			made, _ := tc.RunContainerDriver("make", nested, nil, false)
+			task := tc.RunLauncher(made, map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}, true).Task
+			models = append(models, outputArtifactIDs(task, "model")...)
+			tc.ExitDag()
+		}
+		tc.ExitDag()
+	}
+	tc.ExitDag()
+	require.Len(t, models, 4)
+	assert.Equal(t, []string{models[0], models[2], models[1], models[3]}, collectedModelIDs(tc))
+}
+
+func collectedModelIDs(tc *TestContext) []string {
+	execution, _ := tc.RunContainerDriver("summarize", tc.RootTask, nil, true)
+	var ids []string
+	for _, model := range execution.ExecutorInput.GetInputs().GetArtifacts()["models"].GetArtifacts() {
+		ids = append(ids, model.GetArtifactId())
+	}
+	return ids
+}
+
 func TestWorkspaceImportedArtifactIsReadFromWorkspaceInNestedDAG(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/workspace_artifact_nested.yaml")
 	// The importer launcher records its output after downloading it into the workspace.
