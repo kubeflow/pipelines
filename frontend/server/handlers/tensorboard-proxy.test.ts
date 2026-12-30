@@ -16,6 +16,22 @@ import express from 'express';
 import requests from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { ErrorDetails } from '../utils.js';
+
+let capturedPathRewrite: ((path: string, req: any) => string) | undefined;
+vi.mock('http-proxy-middleware', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('http-proxy-middleware')>();
+  return {
+    ...actual,
+    createProxyMiddleware: (options: any) => {
+      capturedPathRewrite = options.pathRewrite;
+      return (req: express.Request, res: express.Response) => {
+        const rewritten = options.pathRewrite(req.url, req);
+        res.status(200).type('text/plain').send(rewritten);
+      };
+    },
+  };
+});
+
 import registerTensorboardProxy, {
   buildTensorboardProxyTarget,
   buildTensorboardProxyUpstreamPath,
@@ -275,5 +291,43 @@ describe('tensorboard-proxy', () => {
         url: expect.stringContaining('/pipeline/apps/tensorboard/proxy/'),
       }),
     );
+  });
+
+  it('preserves repeated and raw query parameters in proxy pathRewrite', async () => {
+    const app = express();
+    const authorizeFn = vi.fn(async (): Promise<ErrorDetails | undefined> => undefined);
+    const proxyPath = createTensorboardProxyPath(
+      'test-ns',
+      'viewer-abcdefg',
+      TENSORBOARD_PROXY_SIGNING_SECRET,
+    );
+    registerTensorboardProxy(
+      app,
+      '/pipeline',
+      {
+        clusterDomain: '.svc.cluster.local',
+        proxySigningSecret: TENSORBOARD_PROXY_SIGNING_SECRET,
+        tfImageName: 'tensorflow/tensorflow',
+      },
+      authorizeFn,
+    );
+
+    await requests(app)
+      .get(`/pipeline/${proxyPath}data/plugin/scalars/scalars?tag=loss&tag=acc&run=train`)
+      .expect(
+        200,
+        '/tensorboard/viewer-abcdefg/data/plugin/scalars/scalars?tag=loss&tag=acc&run=train',
+      );
+
+    await requests(app)
+      .get(`/pipeline/${proxyPath}data/logdir`)
+      .expect(200, '/tensorboard/viewer-abcdefg/data/logdir');
+
+    expect(capturedPathRewrite).toBeDefined();
+    expect(
+      capturedPathRewrite!('/pipeline/foo?a=1?b=2', {
+        tensorboardProxy: { proxyPath: '/foo', viewerName: 'viewer-abcdefg' },
+      }),
+    ).toBe('/tensorboard/viewer-abcdefg/foo?a=1%3Fb%3D2');
   });
 });

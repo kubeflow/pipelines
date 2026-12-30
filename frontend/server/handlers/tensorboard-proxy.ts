@@ -336,10 +336,12 @@ export default function registerTensorboardProxy(
         const { namespace, viewerName } = req.tensorboardProxy as TensorboardProxyPayload;
         return buildTensorboardProxyTarget(namespace, viewerName, tensorboardConfig.clusterDomain);
       },
-      pathRewrite: (_: any, req: any) => {
+      pathRewrite: (pathStr: string, req: any) => {
         const { proxyPath, viewerName } = req.tensorboardProxy as ParsedTensorboardProxyRequest &
           TensorboardProxyPayload;
-        return buildTensorboardProxyUpstreamPath(viewerName, proxyPath, req.query);
+        const queryIndex = pathStr.indexOf('?');
+        const query = queryIndex >= 0 ? pathStr.slice(queryIndex + 1) : '';
+        return buildTensorboardProxyUpstreamPath(viewerName, proxyPath, query);
       },
       headers: HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS,
     }),
