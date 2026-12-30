@@ -3988,16 +3988,16 @@ wheels = [
 
 [[package]]
 name = "sphinx-click"
-version = "6.2.0"
+version = "6.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "docutils" },
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/ed/a9767cd1b8b7fbdf260a89d5c8c86e20e3536b9878579e5ab7965a291e55/sphinx_click-6.2.0.tar.gz", hash = "sha256:fc78b4154a4e5159462e36de55b8643747da6cda86b3b52a8bb62289e603776c", size = 27035, upload-time = "2025-12-04T19:33:05.437Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/9b/b739177b59be1d4f5948b175fe2f32a347cb0c5d1a534ad46afed6a000ad/sphinx_click-6.3.0.tar.gz", hash = "sha256:2bff8b793c9ffd65609409e15a65f1f019caf02ad160ebe8837b1fa4e1bc1bc0", size = 35218, upload-time = "2026-12-21T17:13:39.69Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/bd/cb244695f67f77b0a36200ce1670fc42a6fe2770847e870daab99cc2b177/sphinx_click-6.2.0-py3-none-any.whl", hash = "sha256:1fb1851cb4f2c286d43cbcd57f55db6ef5a8d208bfc3370f19adde232e5803d7", size = 8939, upload-time = "2025-12-04T19:33:04.037Z" },
+    { url = "https://files.pythonhosted.org/packages/44/27/dcf51c14073b2fce428b9e8aeef98b4c0807a74bd4ffd2a483664b0d0b18/sphinx_click-6.3.0-py3-none-any.whl", hash = "sha256:5d2200a86316f2c75490f148268df66dffd74dc480ef8bdd0c5a8098c954cd38", size = 9689, upload-time = "2026-12-21T17:13:38.579Z" },
 ]
 
 [[package]]
