@@ -186,6 +186,12 @@ make PLATFORM=linux DATABASE=postgres -C backend dev-kind-cluster
 make PLATFORM=macOS DATABASE=mysql -C backend dev-kind-cluster
 ```
 
+#### Running the API server and frontend together
+
+For a terminal-based MySQL setup with a local Node server and Vite, follow
+[Run the frontend and backend locally](../frontend/docs/local-full-stack.md).
+If you already created the cluster, start with the MySQL port-forward.
+
 #### Launching the API Server With VSCode
 
 After the cluster is provisioned, you may leverage the following sample `.vscode/launch.json` configurations to run the API
@@ -266,7 +272,7 @@ server locally.
 Once the cluster is provisioned and the API server is running, you can access:
 
 - **API server**: [http://localhost:8888](http://localhost:8888) (e.g. [http://localhost:8888/apis/v2/pipelines](http://localhost:8888/apis/v2/pipelines))
-- **KFP web interface**: [http://localhost:3000](http://localhost:3000)
+- **In-cluster KFP web interface**: [http://localhost:3000](http://localhost:3000)
 
 **Connect to the database directly:**
 
