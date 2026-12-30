@@ -190,7 +190,8 @@ make PLATFORM=macOS DATABASE=mysql -C backend dev-kind-cluster
 
 For a terminal-based MySQL setup with a local Node server and Vite, follow
 [Run the frontend and backend locally](../frontend/docs/local-full-stack.md).
-If you already created the cluster, start with the MySQL port-forward.
+If you already created a MySQL cluster, start with the MySQL port-forward.
+For PostgreSQL, use the PostgreSQL configuration below.
 
 #### Launching the API Server With VSCode
 

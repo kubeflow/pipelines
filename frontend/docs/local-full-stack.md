@@ -21,6 +21,12 @@ MySQL on port 3306 even when the pod is ready.
 
 ## Terminal 2 — Start the API server
 
+> [!WARNING]
+> The standalone API listens on all interfaces and allows unauthenticated
+> requests. Use a firewall to block access from other machines to HTTP
+> port 8888 and gRPC port 8887. Allow the local Kind cluster to reach both
+> ports so the controllers can connect.
+
 ```bash
 POD_NAMESPACE=kubeflow \
 DBCONFIG_MYSQLCONFIG_HOST=127.0.0.1 DBCONFIG_MYSQLCONFIG_PORT=13306 \
@@ -34,6 +40,8 @@ The persistence agent and scheduled workflow controller can stay in
 
 ## Terminal 3 — Build and serve the UI
 
+Run this block in Bash or Zsh. The endpoint rewrite maps the in-cluster
+SeaweedFS names to the local object store for artifact viewing.
 Wait for the first command to return JSON (possibly `{}` on a new cluster).
 
 ```bash
@@ -45,6 +53,7 @@ npm run build
 FRONTEND_SERVER_LISTEN_HOST=127.0.0.1 \
 ML_PIPELINE_SERVICE_HOST=127.0.0.1 ML_PIPELINE_SERVICE_PORT=8888 \
 MINIO_HOST=127.0.0.1 MINIO_NAMESPACE= \
+MINIO_ENDPOINT_REWRITE=$(printf '%s=http://127.0.0.1:9000,' seaweedfs.kubeflow{,.svc,.svc.cluster.local}:{80,9000}) \
 node server/dist/server.js build 3001
 ```
 
@@ -62,16 +71,15 @@ npm run start -- --port 3003 --strictPort
 ```
 
 Open [Pipelines in Vite](http://localhost:3003/#/pipelines). To check the
-whole path, run this once from the repository root in another terminal.
-It creates a pipeline in the development database.
+whole path, select **Upload pipeline**, enter `local-dev-check` as the pipeline
+name, select **Upload a file**, then use **Choose file** to select
+`test_data/sdk_compiled_pipelines/valid/hello_world.yaml` from the
+repository and click **Create**. Check that the new pipeline appears in the
+UI and in the response from the local API server.
 
 ```bash
-curl -fsS -F 'uploadfile=@test_data/sdk_compiled_pipelines/valid/hello_world.yaml' \
-  'http://localhost:3003/apis/v2/pipelines/upload?name=local-dev-check'
 curl -fsS http://127.0.0.1:8888/apis/v2/pipelines
 ```
-
-Refresh the page and look for `local-dev-check` in both the UI and the API response.
 
 ## Troubleshooting
 
