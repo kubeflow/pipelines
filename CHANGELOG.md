@@ -16,10 +16,15 @@ Changelog
   in those details. Rejecting them avoids unnecessary decoding against the
   server’s full type registry.
 
-  **Before upgrading**, build new requests from input fields. If you copy a
-  run response, omit `error.details` before submitting it. Responses can still
-  include typed details. Plain `error.code` and `error.message` fields and
-  ordinary `@type` keys in a pipeline specification remain valid inputs.
+  **Before upgrading**, build each run request from input fields. If you
+  start from a response, drop output fields including `error`, `state_history`
+  and `tasks`. Removing only the top-level `error.details` can still leave
+  typed details in `state_history[].error.details` or
+  `tasks[].state_history[].error.details`.
+
+  Responses can still include typed details. Plain `error.code` and
+  `error.message` fields and ordinary `@type` keys in a pipeline specification
+  remain valid inputs.
 
 - **Pagination during upgrades** An older server may have kept only one
   predicate when an artifact list request used different filters for `id`
