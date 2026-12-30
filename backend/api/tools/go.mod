@@ -7,7 +7,7 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
-	dario.cat/mergo v1.0.2 // indirect
+	dario.cat/mergo v1.1.0 // indirect
 	github.com/Masterminds/goutils v1.1.1 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Masterminds/sprig/v3 v3.3.0 // indirect
@@ -24,10 +24,10 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ini/ini v1.67.0 // indirect
-	github.com/go-openapi/analysis v1.0.5 // indirect
-	github.com/go-openapi/codegen v0.0.12 // indirect
-	github.com/go-openapi/codegen/formatting/enable/gofumpt v0.0.12 // indirect
-	github.com/go-openapi/codegen/mangling v0.0.12 // indirect
+	github.com/go-openapi/analysis v1.1.0 // indirect
+	github.com/go-openapi/codegen v0.0.13 // indirect
+	github.com/go-openapi/codegen/formatting/enable/gofumpt v0.0.13 // indirect
+	github.com/go-openapi/codegen/mangling v0.0.13 // indirect
 	github.com/go-openapi/codescan v0.36.10 // indirect
 	github.com/go-openapi/core/json v0.0.5 // indirect
 	github.com/go-openapi/errors v0.23.0 // indirect
@@ -59,7 +59,7 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/handlers v1.5.2 // indirect
 	github.com/hashicorp/hcl/v2 v2.26.0 // indirect
-	github.com/huandu/xstrings v1.6.12 // indirect
+	github.com/huandu/xstrings v1.7.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jessevdk/go-flags v1.6.1 // indirect
 	github.com/jinzhu/copier v0.4.0 // indirect

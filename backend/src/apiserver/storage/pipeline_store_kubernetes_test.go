@@ -1589,3 +1589,188 @@ func TestDeleteK8sPipelineAndVersions_RetriesAfterVersionDeleteFailure(t *testin
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, err.(*util.UserError).ExternalStatusCode())
 }
+
+func TestListK8sPipelines_FilterParity(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v2beta1.AddToScheme(scheme))
+
+	emptyTagNoDisplay := &v2beta1.Pipeline{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-pipeline", Namespace: "ns1", UID: types.UID("p-1")},
+		Spec:       v2beta1.PipelineSpec{Tags: map[string]string{"env": ""}},
+	}
+	missingTagExplicitDisplay := &v2beta1.Pipeline{
+		ObjectMeta: metav1.ObjectMeta{Name: "beta-pipeline", Namespace: "ns1", UID: types.UID("p-2")},
+		Spec:       v2beta1.PipelineSpec{DisplayName: "Beta Display", Tags: map[string]string{"team": "ml"}},
+	}
+	nilTagsNoDisplay := &v2beta1.Pipeline{
+		ObjectMeta: metav1.ObjectMeta{Name: "gamma-pipeline", Namespace: "ns1", UID: types.UID("p-3")},
+	}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(emptyTagNoDisplay, missingTagExplicitDisplay, nilTagsNoDisplay).Build()
+	store := NewPipelineStoreKubernetes(k8sClient, k8sClient)
+	nsCtx := &model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.NamespaceResourceType, ID: "ns1"}}
+
+	t.Run("empty tag matches only explicitly empty value", func(t *testing.T) {
+		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", nil)
+		require.NoError(t, err)
+		got, total, _, err := store.ListPipelines(nsCtx, opts, map[string]string{"env": ""})
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, got, 1)
+		assert.Equal(t, "alpha-pipeline", got[0].Name)
+	})
+
+	t.Run("non-empty tag matches exact value", func(t *testing.T) {
+		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", nil)
+		require.NoError(t, err)
+		got, total, _, err := store.ListPipelines(nsCtx, opts, map[string]string{"team": "ml"})
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		assert.Equal(t, "beta-pipeline", got[0].Name)
+	})
+
+	t.Run("display_name filter matches omitted displayName fallback", func(t *testing.T) {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Key: "display_name", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "alpha-pipeline"}},
+		}})
+		require.NoError(t, err)
+		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", f)
+		require.NoError(t, err)
+		got, total, _, err := store.ListPipelines(nsCtx, opts)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		assert.Equal(t, "alpha-pipeline", got[0].Name)
+		assert.Equal(t, "alpha-pipeline", got[0].DisplayName)
+	})
+
+	t.Run("display_name filter matches explicit displayName", func(t *testing.T) {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Key: "display_name", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "Beta Display"}},
+		}})
+		require.NoError(t, err)
+		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", f)
+		require.NoError(t, err)
+		got, total, _, err := store.ListPipelines(nsCtx, opts)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		assert.Equal(t, "beta-pipeline", got[0].Name)
+	})
+}
+
+func TestListK8sPipelineVersions_FilterParity(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "ns1")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, v2beta1.AddToScheme(scheme))
+
+	validIR := v2beta1.IRSpec{
+		Value: map[string]any{
+			"pipelineInfo":  map[string]any{"name": "alpha-pipeline"},
+			"root":          map[string]any{"dag": map[string]any{"tasks": map[string]any{}}},
+			"schemaVersion": "2.1.0",
+			"sdkVersion":    "kfp-2.0.0",
+		},
+	}
+	// Filtered-out versions must skip ToModel() YAML parsing.
+	unparseableIR := v2beta1.IRSpec{
+		Value: map[string]any{"invalid": true},
+	}
+	makeVersion := func(name, uid string, spec v2beta1.PipelineVersionSpec, conditions []v2beta1.SimplifiedCondition) *v2beta1.PipelineVersion {
+		return &v2beta1.PipelineVersion{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "ns1",
+				UID:       types.UID(uid),
+				Labels:    map[string]string{"pipelines.kubeflow.org/pipeline-id": "p-1"},
+				OwnerReferences: []metav1.OwnerReference{
+					{APIVersion: v2beta1.GroupVersion.String(), Kind: "Pipeline", Name: "alpha-pipeline", UID: types.UID("p-1")},
+				},
+			},
+			Spec:   spec,
+			Status: v2beta1.PipelineVersionStatus{Conditions: conditions},
+		}
+	}
+
+	vEmptyTagNoConds := makeVersion(
+		"alpha-pipeline-v1", "pv-1",
+		v2beta1.PipelineVersionSpec{VersionName: "v1", PipelineSpec: validIR, Tags: map[string]string{"env": ""}},
+		nil,
+	)
+	vUnrelatedConds := makeVersion(
+		"legacy-v2", "pv-2",
+		v2beta1.PipelineVersionSpec{PipelineSpec: validIR, Tags: map[string]string{"team": "ml"}},
+		[]v2beta1.SimplifiedCondition{{Type: "OtherCondition", Reason: "SomeOtherReason"}},
+	)
+	vReadyAfterUnrelated := makeVersion(
+		"alpha-pipeline-v3", "pv-3",
+		v2beta1.PipelineVersionSpec{VersionName: "v3", DisplayName: "Version Three", PipelineSpec: validIR},
+		[]v2beta1.SimplifiedCondition{
+			{Type: "OtherCondition", Reason: "SomeOtherReason"},
+			{Type: "PipelineVersionStatus", Reason: string(model.PipelineVersionReady)},
+		},
+	)
+	vFilteredOutBadYAML := makeVersion(
+		"alpha-pipeline-v4", "pv-4",
+		v2beta1.PipelineVersionSpec{VersionName: "v4", PipelineSpec: unparseableIR},
+		[]v2beta1.SimplifiedCondition{{Type: "PipelineVersionStatus", Reason: string(model.PipelineVersionDeleting)}},
+	)
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		vEmptyTagNoConds, vUnrelatedConds, vReadyAfterUnrelated, vFilteredOutBadYAML,
+	).Build()
+	store := NewPipelineStoreKubernetes(k8sClient, k8sClient)
+
+	listWithFilter := func(t *testing.T, pred *api.Predicate, tags map[string]string) []string {
+		t.Helper()
+		var f *filter.Filter
+		var err error
+		if pred != nil {
+			f, err = filter.New(&api.Filter{Predicates: []*api.Predicate{pred}})
+			require.NoError(t, err)
+		}
+		opts, err := list.NewOptions(&model.PipelineVersion{}, 10, "", f)
+		require.NoError(t, err)
+		got, total, _, err := store.ListPipelineVersions("p-1", opts, tags)
+		require.NoError(t, err)
+		require.Equal(t, len(got), total)
+		names := make([]string, len(got))
+		for i, v := range got {
+			names[i] = v.Name
+		}
+		slices.Sort(names)
+		return names
+	}
+
+	t.Run("empty tag matches only explicitly empty value", func(t *testing.T) {
+		assert.Equal(t, []string{"v1"}, listWithFilter(t, nil, map[string]string{"env": ""}))
+	})
+
+	t.Run("display_name falls back to spec.versionName", func(t *testing.T) {
+		pred := &api.Predicate{Key: "display_name", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "v1"}}
+		assert.Equal(t, []string{"v1"}, listWithFilter(t, pred, nil))
+	})
+
+	t.Run("display_name falls back to resource name when versionName is omitted", func(t *testing.T) {
+		pred := &api.Predicate{Key: "display_name", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "legacy-v2"}}
+		assert.Equal(t, []string{"legacy-v2"}, listWithFilter(t, pred, nil))
+	})
+
+	t.Run("status CREATING matches no conditions and unrelated conditions only", func(t *testing.T) {
+		pred := &api.Predicate{Key: "status", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "CREATING"}}
+		assert.Equal(t, []string{"legacy-v2", "v1"}, listWithFilter(t, pred, nil))
+	})
+
+	t.Run("status READY matches PipelineVersionStatus after unrelated condition", func(t *testing.T) {
+		pred := &api.Predicate{Key: "status", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: "READY"}}
+		assert.Equal(t, []string{"v3"}, listWithFilter(t, pred, nil))
+	})
+
+	t.Run("status ignores unrelated condition reasons and nil string", func(t *testing.T) {
+		for _, status := range []string{"SomeOtherReason", "<nil>"} {
+			pred := &api.Predicate{Key: "status", Operation: api.Predicate_EQUALS, Value: &api.Predicate_StringValue{StringValue: status}}
+			assert.Empty(t, listWithFilter(t, pred, nil), "status=%q should not match", status)
+		}
+	})
+}

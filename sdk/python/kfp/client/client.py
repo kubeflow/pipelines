@@ -34,7 +34,7 @@ from google.protobuf import json_format
 
 import kfp.server_api
 from kfp import compiler
-from kfp.client import auth, set_volume_credentials
+from kfp.client import auth, local_installation, set_volume_credentials
 from kfp.client.token_credentials_base import TokenCredentialsBase
 from kfp.dsl import base_component
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -115,6 +115,10 @@ class Client:
             the in-cluster service DNS name will be used, which only works if
             the current environment is a pod in the same cluster (such as a
             Jupyter instance spawned by Kubeflow's JupyterHub). (`More information on connecting. <https://www.kubeflow.org/docs/components/pipelines/user-guides/core-functions/connect-api/>`_)
+            ``'local'`` connects to the installation that ``kfp local ui`` or
+            ``kfp local server`` runs on this machine, at the address it was
+            started on. It needs the ``local`` extra, ``pip install "kfp[local]"``.
+            Name a server whose hostname is ``local`` as ``'https://local'``.
         client_id: Client ID used by Identity-Aware Proxy.
         namespace: Kubernetes namespace to use. Used for multi-user deployments. For single-user deployments, this should be left as ``None``.
         other_client_id: Client ID used to obtain the auth codes and refresh
@@ -178,18 +182,27 @@ class Client:
         )
 
         host = host or os.environ.get(KF_PIPELINES_ENDPOINT_ENV)
-        self._uihost = os.environ.get(
-            KF_PIPELINES_UI_ENDPOINT_ENV, ui_host or host
-        )
-        client_id = client_id or os.environ.get(
-            KF_PIPELINES_IAP_OAUTH2_CLIENT_ID_ENV
-        )
-        other_client_id = other_client_id or os.environ.get(
-            KF_PIPELINES_APP_OAUTH2_CLIENT_ID_ENV
-        )
-        other_client_secret = other_client_secret or os.environ.get(
-            KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET_ENV
-        )
+        if host == local_installation.HOST:
+            # The installation "kfp local" runs on this machine.
+            host, local_ui_host = local_installation.endpoints()
+            # Ignore the KF_PIPELINES_* variables, which may belong to another
+            # deployment: its UI would be used in links, and its OAuth client
+            # IDs would trigger a Google sign-in. Constructor arguments still
+            # apply.
+            self._uihost = ui_host or local_ui_host or host
+        else:
+            self._uihost = os.environ.get(
+                KF_PIPELINES_UI_ENDPOINT_ENV, ui_host or host
+            )
+            client_id = client_id or os.environ.get(
+                KF_PIPELINES_IAP_OAUTH2_CLIENT_ID_ENV
+            )
+            other_client_id = other_client_id or os.environ.get(
+                KF_PIPELINES_APP_OAUTH2_CLIENT_ID_ENV
+            )
+            other_client_secret = other_client_secret or os.environ.get(
+                KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET_ENV
+            )
         config = self._load_config(
             host,
             client_id,
