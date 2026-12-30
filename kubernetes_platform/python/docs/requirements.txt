@@ -2,6 +2,6 @@ autodocsumm>=0.2.15,<1
 setuptools<85
 docutils>=0.23.2
 sphinx>=9.2.0,<10
-sphinx-click>=6.0.0,<7
+sphinx-click>=6.3.0,<7
 sphinx-immaterial>=0.13.12,<1
 m2r2>=2.1.0,<3
