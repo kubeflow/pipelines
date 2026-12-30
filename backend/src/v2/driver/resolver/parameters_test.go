@@ -1478,6 +1478,18 @@ func TestResolveParameters_NullPipelineChannelInConstants(t *testing.T) {
 		assert.Equal(t, map[string]interface{}{"config": "default"}, values(parameters))
 	})
 
+	t.Run("whole optional string without a default is left out", func(t *testing.T) {
+		parameters, err := resolveParameters(optionsFor(
+			constant(t, channel),
+			&pipelinespec.ComponentInputsSpec_ParameterSpec{
+				ParameterType: pipelinespec.ParameterType_STRING,
+				IsOptional:    true,
+			},
+		))
+		require.NoError(t, err)
+		assert.Empty(t, values(parameters))
+	})
+
 	t.Run("whole required string fails", func(t *testing.T) {
 		_, err := resolveParameters(optionsFor(
 			constant(t, channel),
