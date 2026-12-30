@@ -51,8 +51,8 @@ func (r *ResourceManager) prepareRecurringRunTick(run *model.Run, owner *schedul
 			"Recreate the recurring run through the KFP API")
 	}
 	if !job.Enabled || !owner.Spec.Enabled {
-		return nil, util.NewFailedPreconditionError(fmt.Errorf("the recurring run is disabled"),
-			"Enable the recurring run through the KFP API before triggering runs")
+		return nil, r.disabledRecurringRunError(job, util.NewFailedPreconditionError(fmt.Errorf("the recurring run is disabled"),
+			"Enable the recurring run through the KFP API before triggering runs"))
 	}
 	state, err := r.jobStore.GetRecurringRunState(job.UUID)
 	if err != nil {
