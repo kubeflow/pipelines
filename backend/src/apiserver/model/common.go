@@ -73,6 +73,8 @@ func (lt *LargeText) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// AllModels returns the models whose tables every deployment has. See also
+// RuntimeModels.
 func AllModels() []any {
 	return []any{
 		&DBStatus{},

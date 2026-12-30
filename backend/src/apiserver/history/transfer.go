@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -446,6 +447,14 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 		j := &b.Schedules[i]
 		j.ExperimentId = mapped("experiment", j.ExperimentId)
 		spec(&j.PipelineSpec)
+		// A resource path can point back to the source installation. With
+		// only an inline manifest, even a display name triggers a catalog
+		// lookup on restart. Keep display names on catalog-backed jobs.
+		names := common.ParseResourceIdsFromFullName(j.PipelineName)
+		inlineOnly := j.PipelineId == "" && j.PipelineVersionId == ""
+		if inlineOnly || names[common.PipelineIDResourceNameKey] != "" || names[common.PipelineVersionIDResourceNameKey] != "" {
+			j.PipelineName = ""
+		}
 	}
 	for i := range b.Entries {
 		e := &b.Entries[i]

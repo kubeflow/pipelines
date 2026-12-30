@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -37,8 +36,6 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -99,6 +96,9 @@ type TaskStoreInterface interface {
 	// applied is false, with no error, when the guard does not hold.
 	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
 
+	// GetRetryTaskIDs selects attempts that have not completed successfully.
+	GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error)
+
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
 	ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error
@@ -109,7 +109,7 @@ type TaskStoreInterface interface {
 	// GetChildTasksByParentIDs fetches child task summaries for a batch of parent task IDs.
 	GetChildTasksByParentIDs(parentTaskIDs []string) (map[string][]*model.Task, error)
 
-	// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
+	// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
 	GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error)
 
 	// GetTaskCountsForRuns fetches task counts keyed by run ID.
@@ -365,7 +365,39 @@ type taskQueryer interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
+// Read each linked artifact once in the same snapshot as the link query.
+// The subquery deduplicates by ID without comparing JSON columns.
+func linkedArtifactsByID(db taskQueryer, taskIDs []string, d dialect.DBDialect) (map[string]*model.Artifact, error) {
+	q := d.QuoteIdentifier
+	qb := d.QueryBuilder()
+	linkedIDs := qb.Select(q("ArtifactID")).From(q("artifact_tasks")).
+		Where(sq.Eq{q("TaskID"): taskIDs}).PlaceholderFormat(sq.Question)
+	query, args, err := qb.Select(dialect.QuoteAll(q, artifactColumns)...).
+		From(q(artifactTableName)).
+		Where(sq.Expr(q("UUID")+" IN (?)", linkedIDs)).
+		ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	byID := make(map[string]*model.Artifact)
+	for rows.Next() {
+		artifact, err := scanArtifactRow(rows)
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to scan linked artifact")
+		}
+		byID[artifact.UUID] = artifact
+	}
+	return byID, rows.Err()
+}
+
 // hydrateArtifactsForTasks replaces transient artifact slices in one batch.
+// Links share read-only artifact values within this snapshot.
 func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
 	q := d.QuoteIdentifier
 	qb := d.QueryBuilder()
@@ -390,7 +422,12 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		return nil
 	}
 
-	// Query artifact links for these tasks
+	artifactsByID, err := linkedArtifactsByID(db, taskIDs, d)
+	if err != nil || len(artifactsByID) == 0 {
+		return err
+	}
+
+	// Select the stored UUID so lookups use its canonical spelling on case-insensitive databases.
 	sqlStr, args, err := qb.
 		Select(
 			q("artifact_tasks")+"."+q("TaskID"),
@@ -399,15 +436,6 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 			q("artifact_tasks")+"."+q("ArtifactKey"),
 			q("artifact_tasks")+"."+q("Iteration"),
 			q("artifacts")+"."+q("UUID"),
-			q("artifacts")+"."+q("Namespace"),
-			q("artifacts")+"."+q("Type"),
-			q("artifacts")+"."+q("URI"),
-			q("artifacts")+"."+q("Name"),
-			q("artifacts")+"."+q("Description"),
-			q("artifacts")+"."+q("CreatedAtInSec"),
-			q("artifacts")+"."+q("LastUpdateInSec"),
-			q("artifacts")+"."+q("Metadata"),
-			q("artifacts")+"."+q("NumberValue"),
 		).
 		From(q("artifact_tasks")).
 		Join(q("artifacts")+" ON "+q("artifact_tasks")+"."+q("ArtifactID")+" = "+q("artifacts")+"."+q("UUID")).
@@ -436,46 +464,15 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		var producer sql.NullString
 		var key string
 		var iteration int64
-		var artUUID, artNamespace, artName string
-		var artDescription sql.NullString
-		var artType sql.NullInt32
-		var createdAt, updatedAt sql.NullInt64
-		var metadata, artURI sql.NullString
-		var numberValue sql.NullFloat64
-
-		if err := rows.Scan(&taskID, &linkType, &producer, &key, &iteration,
-			&artUUID, &artNamespace, &artType, &artURI, &artName, &artDescription, &createdAt, &updatedAt, &metadata, &numberValue); err != nil {
+		var artifactID string
+		if err := rows.Scan(&taskID, &linkType, &producer, &key, &iteration, &artifactID); err != nil {
 			return err
 		}
 
 		task := taskByID[taskID]
-		if task == nil {
+		artifact := artifactsByID[artifactID]
+		if task == nil || artifact == nil {
 			continue
-		}
-
-		var metaMap model.JSONData
-		if metadata.Valid {
-			if err := json.Unmarshal([]byte(metadata.String), &metaMap); err != nil {
-				return err
-			}
-		}
-		mArtifact := &model.Artifact{
-			UUID:            artUUID,
-			Namespace:       artNamespace,
-			Type:            model.ArtifactType(artType.Int32),
-			Name:            artName,
-			CreatedAtInSec:  createdAt.Int64,
-			LastUpdateInSec: updatedAt.Int64,
-			Metadata:        metaMap,
-		}
-		if artURI.Valid {
-			mArtifact.URI = &artURI.String
-		}
-		if artDescription.Valid {
-			mArtifact.Description = artDescription.String
-		}
-		if numberValue.Valid {
-			mArtifact.NumberValue = &numberValue.Float64
 		}
 
 		// Parse producer JSON to IOProducer using protobuf-aware decoding
@@ -514,7 +511,7 @@ func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBD
 		}
 
 		h := model.TaskArtifactHydrated{
-			Value:    mArtifact,
+			Value:    artifact,
 			Producer: producerProto,
 			Key:      key,
 			Type:     apiv2.IOType(linkType.Int32),
@@ -1194,11 +1191,10 @@ func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID strin
 	return nil
 }
 
-// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
-// It joins the requested IDs to the stored UUIDs in SQL using the column's
-// own comparison semantics, returning the matching request spelling alongside
-// each row to preserve database collation and trailing whitespace behavior.
-// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+// GetTasksByIDs returns ownership summaries (UUID, namespace, run ID and name) keyed by requested ID.
+// Each request is compared directly with the UUID column. A request index
+// preserves its exact spelling independently of database collation rules.
+// Requests with many distinct IDs are partitioned into bounded
 // batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -1224,28 +1220,36 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		return tasksByID, nil
 	}
 
-	selectCols := append([]string{q("req") + "." + q("req_id")}, s.taskProjection(tableName)...)
+	taskColumn := dialect.QualifiedColumn(q, tableName)
+	batchSize := ownershipBatchSize(s.dbDialect)
+	selectCols := []string{taskColumn("UUID"), taskColumn("Namespace"), taskColumn("RunUUID"), taskColumn("Name")}
 
-	for i := 0; i < len(dedupedTaskIDs); i += maxIDsPerQuery {
-		end := i + maxIDsPerQuery
+	for i := 0; i < len(dedupedTaskIDs); i += batchSize {
+		end := i + batchSize
 		if end > len(dedupedTaskIDs) {
 			end = len(dedupedTaskIDs)
 		}
 		chunk := dedupedTaskIDs[i:end]
 
-		args := make([]interface{}, len(chunk))
-		for j, id := range chunk {
-			args[j] = id
-		}
-
-		unionClause := "(SELECT ? AS " + q("req_id") + strings.Repeat(" UNION ALL SELECT ?", len(chunk)-1) + ") " + q("req")
-		joinClause := unionClause + " ON " + q(tableName) + "." + q("UUID") + " = " + q("req") + "." + q("req_id")
-
-		queryBuilder := qb.
-			Select(selectCols...).
+		// Direct column comparisons retain each database's point-lookup
+		// collation semantics, including MariaDB PAD SPACE collations.
+		queryBuilder := qb.Select().
+			Column("0 AS " + q("req_id")).
+			Columns(selectCols...).
 			From(q(tableName)).
-			Join(joinClause, args...).
-			OrderBy(q(tableName)+"."+q("RunUUID")+" ASC", q(tableName)+"."+q("CreatedAtInSec")+" ASC", q(tableName)+"."+q("UUID")+" ASC")
+			Where(sq.Eq{q("UUID"): chunk[0]})
+		for index, id := range chunk[1:] {
+			part, args, buildErr := qb.Select().
+				Column(strconv.Itoa(index+1) + " AS " + q("req_id")).
+				Columns(selectCols...).
+				From(q(tableName)).
+				Where(sq.Eq{q("UUID"): id}).
+				PlaceholderFormat(sq.Question).ToSql()
+			if buildErr != nil {
+				return nil, util.NewInternalServerError(buildErr, "Failed to build ownership lookup")
+			}
+			queryBuilder = queryBuilder.Suffix("UNION ALL "+part, args...)
+		}
 
 		var rowsSQL string
 		var rowsArgs []interface{}
@@ -1265,17 +1269,15 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		}
 
 		for rows.Next() {
-			var reqID string
-			scanner := &reqIDRowScanner{
-				reqID: &reqID,
-				inner: rows,
-			}
-			task, err := scanTaskRowWithProvenance(scanner)
-			if err != nil {
+			var requestIndex int
+			var name sql.NullString
+			task := &model.Task{}
+			if err := rows.Scan(&requestIndex, &task.UUID, &task.Namespace, &task.RunUUID, &name); err != nil {
 				rows.Close()
 				return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
 			}
-			tasksByID[reqID] = task
+			task.Name = name.String
+			tasksByID[chunk[requestIndex]] = task
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -1629,6 +1631,37 @@ func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model
 	return s.GetTask(new.UUID)
 }
 
+// GetRetryTaskIDs avoids loading task payloads and artifacts for successful
+// siblings. ResetTasksForRetry checks state again while holding the row locks.
+func (s *TaskStore) GetRetryTaskIDs(ctx context.Context, runUUID string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().
+		Select(q("UUID")).From(q(tableName)).
+		Where(sq.Eq{q("RunUUID"): runUUID}).
+		Where(sq.NotEq{q("State"): []apiv2.PipelineTask_TaskState{
+			apiv2.PipelineTask_SUCCEEDED, apiv2.PipelineTask_CACHED, apiv2.PipelineTask_SKIPPED,
+		}}).ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
 func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
@@ -1819,36 +1852,16 @@ func mergeParameters(old, new model.JSONSlice) (model.JSONSlice, error) {
 	if err != nil {
 		return nil, err
 	}
-	makeKey := func(p *apiv2.PipelineTask_InputOutputs_IOParameter) (string, error) {
-		key := fmt.Sprintf("%v-%s", p.Type, p.ParameterKey)
-		if p.Producer != nil {
-			key = fmt.Sprintf("%s-%s", key, p.Producer.TaskName)
-			if p.Producer.Iteration != nil {
-				key = fmt.Sprintf("%s-%d", key, *p.Producer.Iteration)
-			}
-		}
-		// Include the value hash only for collected/iterator cases that lack
-		// iteration identity. Ordinary parameters use type+key+producer(+iteration)
-		// so a later update with a different value replaces the earlier entry.
-		if parameterMergeKeyNeedsValueHash(p) {
-			valueHash, err := hashProtoValue(p.GetValue())
-			if err != nil {
-				return "", err
-			}
-			key = fmt.Sprintf("%s-%s", key, valueHash)
-		}
-		return key, nil
-	}
 	mergedParams := map[string]*apiv2.PipelineTask_InputOutputs_IOParameter{}
 	for _, p := range oldParams {
-		key, err := makeKey(p)
+		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
 		mergedParams[key] = p
 	}
 	for _, p := range newParams {
-		key, err := makeKey(p)
+		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
@@ -1863,25 +1876,6 @@ func mergeParameters(old, new model.JSONSlice) (model.JSONSlice, error) {
 		return nil, err
 	}
 	return parameters, nil
-}
-
-// parameterMergeKeyNeedsValueHash reports whether a parameter's merge identity
-// must include the value hash. Collected/iterator payloads sometimes propagate
-// without an iteration index; hashing the value keeps those entries distinct.
-// Ordinary parameters intentionally omit the value so later updates replace earlier ones.
-func parameterMergeKeyNeedsValueHash(p *apiv2.PipelineTask_InputOutputs_IOParameter) bool {
-	if p == nil {
-		return false
-	}
-	switch p.Type {
-	case apiv2.IOType_COLLECTED_INPUTS,
-		apiv2.IOType_ITERATOR_INPUT,
-		apiv2.IOType_ITERATOR_INPUT_RAW,
-		apiv2.IOType_ITERATOR_OUTPUT:
-		return p.Producer == nil || p.Producer.Iteration == nil
-	default:
-		return false
-	}
 }
 
 func (s *TaskStore) GetChildTasks(taskID string) ([]*model.Task, error) {
@@ -2052,16 +2046,6 @@ func (s *TaskStore) GetTaskCountsForRuns(runIDs []string) (map[string]int, error
 		return nil, util.NewInternalServerError(err, "Failed to iterate grouped task counts: %v", err.Error())
 	}
 	return countsByRunID, nil
-}
-
-func hashProtoValue(v *structpb.Value) (string, error) {
-	// Deterministic binary marshal
-	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // getLastTaskState retrieves the state from the last entry in task state history.

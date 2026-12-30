@@ -141,4 +141,17 @@ describe('parseStoragePath', () => {
       source: StorageService.VOLUME,
     });
   });
+
+  it('handles a local file by its absolute path', () => {
+    // A file URI has no bucket: the key is the absolute path without its leading slash.
+    expect(parseStoragePath('file:///home/me/kfp-local/artifacts/run/task/model')).toEqual({
+      bucket: 'local',
+      key: 'home/me/kfp-local/artifacts/run/task/model',
+      source: StorageService.FILE,
+    });
+  });
+
+  it('rejects a file URI that names a host', () => {
+    expect(() => parseStoragePath('file://server/share/model')).toThrow('Unsupported storage path');
+  });
 });

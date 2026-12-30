@@ -955,3 +955,111 @@ sdkVersion: kfp-2.13.0`,
 	assert.Equal(t, "my-pipeline", result.Name, "expected bare name, not composite %q", result.Name)
 	assert.Equal(t, "my-pipeline", result.Spec.VersionName)
 }
+
+func TestPipelineVersionGetField_DisplayNameMatchesToModel(t *testing.T) {
+	baseSpec := IRSpec{
+		Value: map[string]interface{}{
+			"pipelineInfo":  map[string]interface{}{"name": "my-pipeline"},
+			"root":          map[string]interface{}{"dag": map[string]interface{}{"tasks": map[string]interface{}{}}},
+			"schemaVersion": "2.1.0",
+		},
+	}
+	tests := []struct {
+		name    string
+		version *PipelineVersion
+		want    string
+	}{
+		{
+			name: "explicit display name",
+			version: &PipelineVersion{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-pipeline-v1"},
+				Spec:       PipelineVersionSpec{VersionName: "v1", DisplayName: "Version One", PipelineSpec: baseSpec},
+			},
+			want: "Version One",
+		},
+		{
+			name: "omitted display name falls back to spec.versionName",
+			version: &PipelineVersion{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-pipeline-v1"},
+				Spec:       PipelineVersionSpec{VersionName: "v1", PipelineSpec: baseSpec},
+			},
+			want: "v1",
+		},
+		{
+			name: "omitted display name and versionName falls back to resource name",
+			version: &PipelineVersion{
+				ObjectMeta: metav1.ObjectMeta{Name: "legacy-version"},
+				Spec:       PipelineVersionSpec{PipelineSpec: baseSpec},
+			},
+			want: "legacy-version",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			modelVersion, err := tc.version.ToModel()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, tc.version.GetField("pipeline_versions.DisplayName"))
+			assert.Equal(t, tc.want, modelVersion.DisplayName)
+		})
+	}
+}
+
+func TestPipelineVersionGetField_StatusMatchesToModel(t *testing.T) {
+	baseSpec := IRSpec{
+		Value: map[string]interface{}{
+			"pipelineInfo":  map[string]interface{}{"name": "my-pipeline"},
+			"root":          map[string]interface{}{"dag": map[string]interface{}{"tasks": map[string]interface{}{}}},
+			"schemaVersion": "2.1.0",
+		},
+	}
+	tests := []struct {
+		name       string
+		conditions []SimplifiedCondition
+		want       string
+	}{
+		{
+			name:       "no conditions defaults to CREATING",
+			conditions: nil,
+			want:       string(model.PipelineVersionCreating),
+		},
+		{
+			name: "unrelated conditions only defaults to CREATING",
+			conditions: []SimplifiedCondition{
+				{Type: "OtherCondition", Reason: "SomeOtherReason"},
+			},
+			want: string(model.PipelineVersionCreating),
+		},
+		{
+			name: "matching status condition after unrelated condition",
+			conditions: []SimplifiedCondition{
+				{Type: "OtherCondition", Reason: "SomeOtherReason"},
+				{Type: "PipelineVersionStatus", Reason: string(model.PipelineVersionReady)},
+			},
+			want: string(model.PipelineVersionReady),
+		},
+		{
+			name: "first matching status condition wins",
+			conditions: []SimplifiedCondition{
+				{Type: "OtherCondition", Reason: "Ignored"},
+				{Type: "PipelineVersionStatus", Reason: string(model.PipelineVersionReady)},
+				{Type: "PipelineVersionStatus", Reason: string(model.PipelineVersionDeleting)},
+			},
+			want: string(model.PipelineVersionReady),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pv := &PipelineVersion{
+				ObjectMeta: metav1.ObjectMeta{Name: "v1"},
+				Spec:       PipelineVersionSpec{PipelineSpec: baseSpec},
+				Status:     PipelineVersionStatus{Conditions: tc.conditions},
+			}
+			modelVersion, err := pv.ToModel()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, pv.GetField("pipeline_versions.Status"))
+			assert.Equal(t, tc.want, string(modelVersion.Status))
+		})
+	}
+}

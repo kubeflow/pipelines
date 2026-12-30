@@ -21,10 +21,48 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+// fileScheme requires an absolute path and an empty host.
+const fileScheme = "file:///"
+
+// uriReservedCharacters are rejected in file roots: this package reads paths
+// literally, but others parse them as URLs.
+const uriReservedCharacters = "%#"
+
+// localRoot is the directory file roots must be in, or nil if disabled.
+var localRoot atomic.Pointer[string]
+
+// SetLocalRoot permits file:// roots inside directory and returns it cleaned.
+// "" disables them.
+//
+// They are disabled by default: users supply pipeline roots, so a multi-user
+// process could otherwise write anywhere it has permission to.
+func SetLocalRoot(directory string) (string, error) {
+	if directory == "" {
+		localRoot.Store(nil)
+		return "", nil
+	}
+	if !filepath.IsAbs(directory) {
+		return "", fmt.Errorf("local artifact root %q is not an absolute path; specify an absolute directory", directory)
+	}
+	if strings.ContainsAny(directory, uriReservedCharacters+"?") {
+		return "", fmt.Errorf("local artifact root %q contains one of the characters %q, which a file:// URI cannot carry unescaped; choose a directory without them", directory, uriReservedCharacters+"?")
+	}
+	cleaned := filepath.Clean(directory)
+	localRoot.Store(&cleaned)
+	return cleaned, nil
+}
+
+// LocalRootEnabled reports whether file:// roots are accepted.
+func LocalRootEnabled() bool {
+	return localRoot.Load() != nil
+}
 
 // DefaultEndpointInMultiUserMode uses Kubernetes service DNS name with namespace:
 // https://kubernetes.io/docs/concepts/services-networking/service/#dns
@@ -114,6 +152,41 @@ func (b *Config) PrefixedBucket() string {
 	return b.Scheme + path.Join(b.BucketName, b.Prefix)
 }
 
+// localDirectory returns a file root's directory, or an error if it is outside
+// the local root.
+func (b *Config) localDirectory() (string, error) {
+	if b.QueryString != "" {
+		return "", fmt.Errorf("file root %q has query parameters, which are not supported; remove them", b.PrefixedBucket()+b.QueryString)
+	}
+	slashPath := "/" + b.BucketName + "/" + b.Prefix
+	if strings.ContainsAny(slashPath, uriReservedCharacters) {
+		return "", fmt.Errorf("file root %q contains one of the characters %q, which are not supported; rename the directory", b.PrefixedBucket(), uriReservedCharacters)
+	}
+	for _, segment := range strings.Split(slashPath, "/") {
+		if segment == ".." {
+			return "", fmt.Errorf("file root %q contains a parent-directory segment; specify the directory without \"..\"", b.PrefixedBucket())
+		}
+	}
+	directory := filepath.Clean(filepath.FromSlash(slashPath))
+	root := localRoot.Load()
+	if root == nil {
+		return "", fmt.Errorf("file root %q is not supported by this deployment; use an object store root such as s3://bucket/path", b.PrefixedBucket())
+	}
+	relative, err := filepath.Rel(*root, directory)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("file root %q is outside the local artifact root %q; use a directory inside it", b.PrefixedBucket(), *root)
+	}
+	return directory, nil
+}
+
+// CheckRoot reports why a root can never be written to: it is malformed, or a
+// file root this process does not serve. It does not check that an object store
+// is reachable.
+func CheckRoot(root string) error {
+	_, err := ParseBucketPathToConfig(root)
+	return err
+}
+
 func (b *Config) Hash() string {
 	h := sha256.New()
 	fmt.Fprintf(h,
@@ -138,8 +211,7 @@ func ParseBucketPathToConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse bucket config failed: unrecognized pipeline root format: %q", path)
 	}
 
-	// TODO: Verify/add support for file:///.
-	if ms[1] != "gs://" && ms[1] != "s3://" && ms[1] != "minio://" && ms[1] != "mem://" {
+	if ms[1] != "gs://" && ms[1] != "s3://" && ms[1] != "minio://" && ms[1] != "mem://" && ms[1] != fileScheme {
 		return nil, fmt.Errorf("parse bucket config failed: unsupported Cloud bucket: %q", path)
 	}
 
@@ -148,12 +220,18 @@ func ParseBucketPathToConfig(path string) (*Config, error) {
 		prefix += "/"
 	}
 
-	return &Config{
+	config := &Config{
 		Scheme:      ms[1],
 		BucketName:  ms[2],
 		Prefix:      prefix,
 		QueryString: ms[4],
-	}, nil
+	}
+	if config.Scheme == fileScheme {
+		if _, err := config.localDirectory(); err != nil {
+			return nil, fmt.Errorf("parse bucket config failed: %w", err)
+		}
+	}
+	return config, nil
 }
 
 func IsWithinBucketRoot(rootConfig, candidateConfig *Config) bool {
@@ -203,7 +281,9 @@ func ParseProviderFromPath(uri string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(bucketConfig.Scheme, "://"), nil
+	// Cut at the colon: a file root's scheme also carries its path's leading slash.
+	provider, _, _ := strings.Cut(bucketConfig.Scheme, ":")
+	return provider, nil
 }
 
 func StructuredS3Params(p map[string]string) (*S3Params, error) {

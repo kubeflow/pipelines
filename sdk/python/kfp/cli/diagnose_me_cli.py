@@ -65,7 +65,7 @@ def diagnose_me(
 
     for k8_command in k8.Commands:
         results[k8_command] = k8.get_kubectl_configuration(
-            k8_command, human_readable=not json
+            k8_command, namespace=namespace, human_readable=not json
         )
 
     for dev_env_command in dev_env.Commands:

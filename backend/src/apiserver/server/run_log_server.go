@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -39,6 +40,17 @@ type RunLogServer struct {
 	*BaseRunServer
 	httpClient *http.Client
 	admission  logAdmission
+	// read replaces reading the logs of pods and archives, if set.
+	read LogReader
+}
+
+// LogReader copies the log of a run's node to destination.
+type LogReader func(ctx context.Context, runID, nodeID string, follow bool, destination io.Writer) error
+
+// ReadFrom makes the server use reader, for a deployment without pods or
+// archives. Access and capacity are checked as before.
+func (s *RunLogServer) ReadFrom(reader LogReader) {
+	s.read = reader
 }
 
 // Log streaming endpoint
@@ -135,6 +147,15 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
+	read := s.resourceManager.ReadLog
+	if s.read != nil {
+		read = s.read
+	}
+	if kind == "context" && s.read != nil {
+		w.Header().Set("X-KFP-Log-Source", "unavailable")
+		s.writeErrorToResponse(w, http.StatusNotFound, resource.ErrLogSourceUnavailable)
+		return
+	}
 	if kind == "context" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(ctx, runId, nodeId)
 		if expired() {
@@ -167,7 +188,7 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			dst.stop()
 		}
 	}()
-	err := s.resourceManager.ReadLog(r.Context(), runId, nodeId, follow, dst)
+	err := read(r.Context(), runId, nodeId, follow, dst)
 	if dst.stop != nil {
 		if ctx.Err() != nil {
 			panic(http.ErrAbortHandler)
@@ -268,6 +289,9 @@ func (s *RunLogServer) authorize(r *http.Request, runID string, admit func(strin
 // only for a run that reached that check. Keep diagnostic details server-side.
 func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, denied string) {
 	switch {
+	case util.IsUserErrorCodeMatch(err, codes.Unauthenticated):
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeRunLogError(w, http.StatusUnauthorized, err, "authentication required. Sign in and retry")
 	case util.IsUserErrorCodeMatch(err, codes.Internal):
 		writeRunLogError(w, http.StatusInternalServerError, err, "failed to resolve run log access. Retry later")
 	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
@@ -283,7 +307,7 @@ func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err
 
 func writeRunLogError(w http.ResponseWriter, code int, cause error, publicMessage string) {
 	switch code {
-	case http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		// The cause may include caller identity, namespace or resource names.
 		// Keep routine diagnostics anonymous. These logs are not an audit trail.
 		var userErr *util.UserError

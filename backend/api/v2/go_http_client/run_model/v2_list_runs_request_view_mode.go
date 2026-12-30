@@ -24,6 +24,19 @@ func NewV2ListRunsRequestViewMode(value V2ListRunsRequestViewMode) *V2ListRunsRe
 	return &value
 }
 
+var v2ListRunsRequestViewModeDefault V2ListRunsRequestViewMode
+
+func init() {
+	if err := json.Unmarshal([]byte(`"DEFAULT"`), &v2ListRunsRequestViewModeDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2ListRunsRequestViewMode) Default() V2ListRunsRequestViewMode {
+	return v2ListRunsRequestViewModeDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2ListRunsRequestViewMode.
 func (m V2ListRunsRequestViewMode) Pointer() *V2ListRunsRequestViewMode {
 	return &m

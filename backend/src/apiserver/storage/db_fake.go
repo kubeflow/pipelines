@@ -34,7 +34,7 @@ func NewFakeDB() (*sql.DB, dialect.DBDialect, error) {
 		return nil, nil, util.Wrap(err, "Could not create the GORM database")
 	}
 	// Create tables
-	if err := dbInstance.AutoMigrate(model.AllModels()...); err != nil {
+	if err := dbInstance.AutoMigrate(append(model.AllModels(), model.RuntimeModels()...)...); err != nil {
 		return nil, nil, util.Wrap(err, "Failed to automigrate models")
 	}
 
