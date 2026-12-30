@@ -28,6 +28,8 @@ import (
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	swffake "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned/fake"
 	swfinformers "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/informers/externalversions"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -760,4 +762,45 @@ func TestSyncHandlerUpdatesObservedGenerationAcrossModeAndOneOffChanges(t *testi
 			assert.Equal(t, tc.wantConditionType, statusUpdated.Status.Conditions[0].Type)
 		})
 	}
+}
+
+func TestSyncHandlerRecordsValidSwflistDuration(t *testing.T) {
+	histogram, ok := processNextItemOperationDuration.WithLabelValues("swflist", "ok").(prometheus.Histogram)
+	require.True(t, ok)
+
+	var before dto.Metric
+	require.NoError(t, histogram.Write(&before))
+
+	swf := &swfapi.ScheduledWorkflow{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "sched-metric",
+			Namespace:  "tenant-a",
+			Generation: 1,
+		},
+		Spec: swfapi.ScheduledWorkflowSpec{Enabled: false},
+	}
+	fakeSWF := swffake.NewSimpleClientset()
+	fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
+		return true, action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy(), nil
+	})
+	informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
+	require.NoError(t, informer.Informer().GetStore().Add(swf))
+	controller := &Controller{
+		swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
+		workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
+		runClient:      &fakeRunClient{},
+		multiUser:      true,
+		location:       time.UTC,
+		time:           commonutil.NewFakeTimeForEpoch(),
+	}
+
+	_, _, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+	require.NoError(t, err)
+
+	var after dto.Metric
+	require.NoError(t, histogram.Write(&after))
+	require.Equal(t, before.GetHistogram().GetSampleCount()+1, after.GetHistogram().GetSampleCount())
+	deltaSeconds := after.GetHistogram().GetSampleSum() - before.GetHistogram().GetSampleSum()
+	assert.GreaterOrEqual(t, deltaSeconds, 0.0)
+	assert.Less(t, deltaSeconds, 10.0, "swflist duration must be measured from time.Now(), not zero time.Time{}")
 }
