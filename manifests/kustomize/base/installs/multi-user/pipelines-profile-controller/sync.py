@@ -37,6 +37,12 @@ class BucketPolicyUnavailable(Exception):
     """Policy setup must succeed before the controller issues new keys."""
 
 
+class ProfileKeysUnavailable(Exception):
+    """IAM has not yet confirmed which profile credential to keep."""
+
+
+BUNDLED_S3_ENDPOINT = 'http://seaweedfs.kubeflow:8333'
+BUNDLED_IAM_ENDPOINT = 'http://seaweedfs.kubeflow:8111'
 S3_BUCKET_NAME = 'mlpipeline'
 HEALTHZ_PATH = '/healthz'
 # Argo mounts this Secret from the workflow's namespace into every agent Pod,
@@ -53,20 +59,19 @@ PRESERVED_SECRET_METADATA = ('name', 'namespace', 'labels', 'annotations')
 
 session = botocore.session.get_session()
 # S3 client for lifecycle policy management
-s3_endpoint_url = os.environ.get(
-    'S3_ENDPOINT_URL', 'http://seaweedfs.kubeflow:8333'
-)
+s3_endpoint_url = os.environ.get('S3_ENDPOINT_URL', BUNDLED_S3_ENDPOINT)
 s3 = session.create_client(
     's3', region_name='foobar', endpoint_url=s3_endpoint_url
 )
-# Bound policy requests so Metacontroller can retry a failed sync.
+# Bound policy and key cleanup requests so Metacontroller can retry a failed sync.
+storage_config = Config(
+    connect_timeout=1, read_timeout=2, retries={'total_max_attempts': 1}
+)
 policy_client = session.create_client(
     's3',
     region_name='foobar',
     endpoint_url=s3_endpoint_url,
-    config=Config(
-        connect_timeout=1, read_timeout=2, retries={'total_max_attempts': 1}
-    ),
+    config=storage_config,
 )
 
 
@@ -250,6 +255,17 @@ def artifact_server_environment(
     ]
 
 
+def uses_bundled_storage(object_store_host):
+    # Only the bundled service dedicates an IAM user to each profile.
+    return (
+        object_store_host == 'seaweedfs'
+        and os.environ.get('AWS_ENDPOINT_URL', '').rstrip('/')
+        == BUNDLED_IAM_ENDPOINT
+        and os.environ.get('S3_ENDPOINT_URL', BUNDLED_S3_ENDPOINT).rstrip('/')
+        == BUNDLED_S3_ENDPOINT
+    )
+
+
 def create_iam_client():
     # To interact with SeaweedFS user management. Region does not matter.
     endpoint_url = os.environ.get('AWS_ENDPOINT_URL')
@@ -261,6 +277,51 @@ def create_iam_client():
 
 
 iam = create_iam_client()
+
+
+def retire_superseded_keys(client, namespace, secret):
+    """Keep the active key observed in the profile's artifact Secret."""
+    metadata = secret.get('metadata') or {}
+    if (
+        not namespace
+        or metadata.get('namespace') != namespace
+        or metadata.get('deletionTimestamp')
+    ):
+        return
+    data = secret.get('data') or {}
+    try:
+        current = base64.b64decode(data['accesskey'], validate=True).decode(
+            'ascii'
+        )
+        if not current or not base64.b64decode(
+            data['secretkey'], validate=True
+        ):
+            return
+    except (KeyError, TypeError, ValueError):
+        return
+
+    # Read all pages before deleting anything. During rotation the new key
+    # may not yet be visible, or may appear after the old one.
+    pages = client.get_paginator('list_access_keys').paginate(
+        UserName=namespace
+    )
+    keys = {}
+    for page in pages:
+        if page.get('IsTruncated') and not page.get('Marker'):
+            raise ProfileKeysUnavailable
+        for key in page['AccessKeyMetadata']:
+            if not all(
+                key.get(field)
+                for field in ('UserName', 'AccessKeyId', 'Status')
+            ):
+                raise ProfileKeysUnavailable
+            if key['UserName'] == namespace:
+                keys[key['AccessKeyId']] = key['Status']
+    if keys.get(current) != 'Active':
+        raise ProfileKeysUnavailable
+    for key_id in keys:
+        if key_id != current:
+            client.delete_access_key(UserName=namespace, AccessKeyId=key_id)
 
 
 def main():
@@ -394,6 +455,16 @@ def server_factory(
 ):
     """Returns a ThreadingHTTPServer populated with Handler with customized
     settings."""
+
+    # Keep the existing provisioning client's retry policy.
+    key_client = None
+    if uses_bundled_storage(object_store_host):
+        key_client = session.create_client(
+            'iam',
+            region_name='foobar',
+            endpoint_url=BUNDLED_IAM_ENDPOINT,
+            config=storage_config,
+        )
 
     class Controller(BaseHTTPRequestHandler):
         def upsert_lifecycle_policy(self, bucket_name, artifact_retention_days):
@@ -944,7 +1015,28 @@ def server_factory(
                     if existing:
                         desired_resources[index] = preserved_secret(existing)
 
-            return {'status': desired_status, 'attachments': desired_resources}
+            result = {
+                'status': desired_status,
+                'attachments': desired_resources,
+            }
+            if key_client is None or parent['metadata'].get(
+                'deletionTimestamp'
+            ):
+                return result
+            # Wait for the next Secret observation. Request a follow-up in case
+            # the attachment event is missed during provisioning.
+            if not s3_secret:
+                result['resyncAfterSeconds'] = 60
+                return result
+            try:
+                retire_superseded_keys(key_client, namespace, s3_secret)
+            except Exception as error:
+                self.log_error(
+                    'Profile key cleanup failed (%s). Retrying in 60 seconds.',
+                    storage_error_code(error),
+                )
+                result['resyncAfterSeconds'] = 60
+            return result
 
         def do_GET(self):
             # Liveness/readiness endpoint; must not call external services.
