@@ -18,13 +18,6 @@ Changelog
   Before upgrading, replace strings such as `"0x1538"` or `"5432.0"` with
   `5432` to avoid startup failure.
 
-- **Argo variables in component text:** Command arguments and environment
-  values now reach the component as written. Argo previously replaced variables
-  such as `{{workflow.name}}` and `{{pod.name}}` in that text. If a component
-  relied on this, pass `dsl.PIPELINE_JOB_RESOURCE_NAME_PLACEHOLDER` as a
-  component input for the workflow name, and read the `KFP_POD_NAME`
-  environment variable for the pod name. KFP placeholders are unaffected.
-
 - **SDK component builds:** When using `pip_index_urls`, supply each
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
   IPv6 with a port. The CLI rejects malformed entries before writing build files.
@@ -41,6 +34,13 @@ Changelog
   3.0 adoption is claimed. No prior 2.18 artifact approval/readiness rollout is
   assumed. See [compatibility and remaining limits](frontend/README.md#multi-user-artifact-ownership).
 
+
+- **Argo variables in component text:** Command arguments and environment
+  values now reach the component as written. Argo previously replaced variables
+  such as `{{workflow.name}}` and `{{pod.name}}` in that text. If a component
+  relied on this, pass `dsl.PIPELINE_JOB_RESOURCE_NAME_PLACEHOLDER` as a
+  component input for the workflow name, and read the `KFP_POD_NAME`
+  environment variable for the pod name. KFP placeholders are unaffected.
 
 - **Run retention:** required indexes are now prepared automatically in the
   background when retention is enabled; no ordinary manual SQL step is needed.
