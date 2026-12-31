@@ -13,7 +13,8 @@ and command line reference.
 
 Current KFP packages require **Python 3.11 or newer**. Python 3.9 and 3.10 are no
 longer supported. This applies to `kfp`, `kfp-kubernetes`, `kfp-pipeline-spec`, and
-`kfp-server-api`, as well as the repository's development tools.
+`kfp-server-api`. The repository's uv workspace requires **Python 3.11.5 or newer**
+for its development tools.
 
 Python 3.9 reached upstream end of life in October 2025, and Python 3.10 reaches
 end of life in October 2026. The [support decision](https://github.com/kubeflow/pipelines/issues/14534)
