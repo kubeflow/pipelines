@@ -26,7 +26,9 @@ Alternatively, a proxy that preserves Host and **overwrites** `X-Forwarded-Proto
 with the external `http` or `https` scheme can set `UI_TRUST_PROXY_PROTO=true`.
 Only enable this behind a trusted gateway that sanitizes that header; otherwise use
 `UI_PUBLIC_ORIGIN`. The shipped multi-user overlay enables this for the Istio
-gateway. Forwarded host headers are never used. An explicit public origin takes
+gateway. The OpenShift overlay enables it for its edge-terminated Route, which is
+annotated to replace forwarded headers; keep that annotation if you customize the
+Route. Forwarded host headers are never used. An explicit public origin takes
 precedence over proxy headers. This setting does not enable Express's general proxy
 trust behavior.
 

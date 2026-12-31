@@ -11,6 +11,7 @@ resources:
   - route.yaml
 
 patches:
+  - path: patches/ui-trust-proxy-proto.yaml
   # Turn off V1 components
   - path: patches/viewer-crd.yaml
     target:

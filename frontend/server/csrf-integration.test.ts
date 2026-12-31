@@ -105,4 +105,48 @@ describe('browser mutation protection at the UI proxy', () => {
     expect(received[0].body).toContain('pipelineSpec: synthetic\n');
     expect(received[0].body).toContain('filename="pipeline.yaml"');
   });
+
+  describe('without a configured public origin', () => {
+    async function restart(env: Record<string, string> = {}) {
+      const address = upstream.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+      await ui.close();
+      ui = new UIServer(
+        loadConfigs(argv, {
+          ML_PIPELINE_SERVICE_HOST: 'localhost',
+          ML_PIPELINE_SERVICE_PORT: String(address.port),
+          ...env,
+        }),
+      );
+    }
+
+    it('allows mutations through the Vite development proxy', async () => {
+      await restart();
+      // vite.config.mts sets changeOrigin: false, so Host keeps the Vite port.
+      await requests(ui.app)
+        .post('/apis/v2beta1/runs')
+        .set('Host', 'localhost:3000')
+        .set('Origin', 'http://localhost:3000')
+        .set('Sec-Fetch-Site', 'same-origin')
+        .send({ run: 'synthetic' })
+        .expect(200);
+      expect(received).toHaveLength(1);
+    });
+
+    it.each([
+      ['https://kfp.apps.example', 200],
+      ['http://kfp.apps.example', 403],
+      ['https://attacker.example', 403],
+    ])('checks %s behind an edge-terminated OpenShift Route', async (origin, status) => {
+      await restart({ UI_TRUST_PROXY_PROTO: 'true' });
+      await requests(ui.app)
+        .post('/apis/v2beta1/runs')
+        .set('Host', 'kfp.apps.example')
+        .set('X-Forwarded-Proto', 'https')
+        .set('Origin', origin)
+        .send({ run: 'synthetic' })
+        .expect(status);
+      expect(received).toHaveLength(status === 200 ? 1 : 0);
+    });
+  });
 });
