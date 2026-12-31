@@ -781,8 +781,8 @@ class PipelineTask:
 
         Args:
             limit: Maximum number of accelerators allowed. Must be a
-                non-negative integer, a string of digits, or a pipeline
-                parameter or task output. None is not accepted.
+                non-negative integer, a string of ASCII digits (0-9), or a
+                pipeline parameter or task output. None is not accepted.
 
         Returns:
             Self return to allow chained setting calls.
@@ -802,7 +802,7 @@ class PipelineTask:
                 limit = str(limit)
             if (
                 not isinstance(limit, str)
-                or re.fullmatch(r'\d+', limit) is None
+                or re.fullmatch(r'[0-9]+', limit) is None
             ):
                 raise ValueError('limit must be a non-negative integer.')
 
