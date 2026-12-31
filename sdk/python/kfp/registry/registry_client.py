@@ -17,8 +17,8 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
 import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import google.auth
 import requests

@@ -417,13 +417,19 @@ class RegistryClientTest(parameterized.TestCase):
 
     @parameterized.parameters(
         ('list_packages', (), 'packages', '/packages', '?'),
-        ('list_versions', ('pack',), 'versions',
-         '/packages/pack/versions?view=FULL', '&'),
+        (
+            'list_versions',
+            ('pack',),
+            'versions',
+            '/packages/pack/versions?view=FULL',
+            '&',
+        ),
         ('list_tags', ('pack',), 'tags', '/packages/pack/tags', '?'),
     )
     @mock.patch('requests.get', autospec=True)
-    def test_list_follows_next_page_token(self, method, args, key, path,
-                                          separator, mock_get):
+    def test_list_follows_next_page_token(
+        self, method, args, key, path, separator, mock_get
+    ):
         pages = [
             {key: [{'name': 'a'}], 'nextPageToken': 't+/='},
             {'nextPageToken': 't3'},
@@ -437,13 +443,18 @@ class RegistryClientTest(parameterized.TestCase):
         items = getattr(client, method)(*args)
 
         self.assertEqual(items, [{'name': 'a'}, {'name': 'b'}])
-        url = ('https://artifactregistry.googleapis.com/v1/projects/proj/'
-               'locations/us-central1/repositories/repo' + path)
-        self.assertEqual([c.kwargs['url'] for c in mock_get.call_args_list], [
-            url,
-            f'{url}{separator}pageToken=t%2B%2F%3D',
-            f'{url}{separator}pageToken=t3',
-        ])
+        url = (
+            'https://artifactregistry.googleapis.com/v1/projects/proj/'
+            'locations/us-central1/repositories/repo' + path
+        )
+        self.assertEqual(
+            [c.kwargs['url'] for c in mock_get.call_args_list],
+            [
+                url,
+                f'{url}{separator}pageToken=t%2B%2F%3D',
+                f'{url}{separator}pageToken=t3',
+            ],
+        )
 
     @mock.patch('requests.delete', autospec=True)
     def test_delete_tag(self, mock_delete):
