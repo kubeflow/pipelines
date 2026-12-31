@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* Include effective runner environment overrides in local task cache keys, preserving runner precedence and explicit custom keys.
+
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.
