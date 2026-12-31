@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
 """Check that the OpenShift UI can verify browser origins behind edge TLS."""
 
 import unittest
@@ -20,7 +19,7 @@ from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
 
 class OpenShiftUIOriginTest(unittest.TestCase):
-    def test_ui_trusts_only_the_protocol_set_by_the_route(self):
+    def test_ui_trusts_only_the_protocol_set_by_the_route(self) -> None:
         resources = render(REPO_ROOT / 'manifests/kustomize/env/openshift/base')
         route = resource(resources, 'Route', 'ml-pipeline-ui')
         self.assertEqual(route['spec']['tls']['termination'], 'edge')
