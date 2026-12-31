@@ -20,7 +20,6 @@ from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
 
 class OpenShiftUIOriginTest(unittest.TestCase):
-
     def test_ui_trusts_only_the_protocol_set_by_the_route(self):
         resources = render(REPO_ROOT / 'manifests/kustomize/env/openshift/base')
         route = resource(resources, 'Route', 'ml-pipeline-ui')
