@@ -62,9 +62,17 @@ the overlapping `octokit_request_hook` records to those totals: the latter
 measure logical client requests. Shared-image `gh_api_invocations` are a separate
 process boundary and retain their explicit opaque-transport limitation. Quota
 header deltas reflect the shared installation pool, not usage attributable to
-one step. These summaries add no API calls and do not change polling, retries,
-Dependabot scheduling, or rebase policy. The Argo manifest verify emits its own
-`verify` summary for its single producer-run read.
+one step. These summaries add no API calls. The Argo manifest verify emits its
+own `verify` summary for its single producer-run read.
+
+The artifact download wrapper normally retries once after 20 seconds. On a
+failed primary download, the Node preload reports a retry time only for
+GitHub artifact GETs with HTTP 403 or 429, zero remaining core quota and a
+reset timestamp. A longer numeric `Retry-After` takes precedence. If the
+ordinary retry would run at or before that time, the wrapper fails immediately
+and reports when to retry the failed jobs. This releases the runner. The
+wrapper never schedules another workflow run. Transport failures and incomplete
+downloads keep the usual retry and file validation.
 
 Use the per-candidate `queue_candidate_dispatch` summary to correlate the SHA
 with validation attempts, reservation writes attempted and workflow dispatches
