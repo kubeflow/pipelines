@@ -577,3 +577,11 @@ func TestModelToPersistedRun_CarriesRetryGeneration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), pr.RetryGeneration)
 }
+
+func TestDeserializePluginsOutput_KeepsOutputFromNewerServer(t *testing.T) {
+	raw := model.LargeText(`{"mlflow":{"state":"PLUGIN_SUCCEEDED","futureField":1}}`)
+	result, err := DeserializePluginsOutput(&raw)
+	require.NoError(t, err)
+	require.Contains(t, result, "mlflow")
+	assert.Equal(t, apiv2.PluginState_PLUGIN_SUCCEEDED, result["mlflow"].GetState())
+}

@@ -2392,6 +2392,10 @@ func TestJSONToPluginsOutput(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:  "fields from a newer server",
+			input: strPtr(`{"mlflow":{"futureField":1,"entries":{"run_url":{"value":"https://mlflow.example.com","futureField":1}},"state":"PLUGIN_SUCCEEDED","stateMessage":"ok"}}`),
+		},
+		{
 			name:  "valid JSON with enum fields",
 			input: strPtr(`{"mlflow":{"entries":{"run_url":{"value":"https://mlflow.example.com","renderType":"URL"}},"state":"PLUGIN_SUCCEEDED","stateMessage":"ok"}}`),
 		},
@@ -3572,4 +3576,27 @@ func TestEnableCachingKeptWithParameters(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, modelConfig.EnableCaching)
 	assert.False(t, *modelConfig.EnableCaching)
+}
+
+func TestToAPITask_ReadsFieldsFromNewerServer(t *testing.T) {
+	task := &model.Task{
+		UUID:             "task",
+		Pods:             model.JSONSlice{map[string]interface{}{"name": "pod", "type": "EXECUTOR", "futureField": 1}},
+		StatusMetadata:   model.JSONData{"message": "failed", "futureField": 1},
+		StateHistory:     model.JSONSlice{map[string]interface{}{"state": "FAILED", "futureField": 1}},
+		InputParameters:  model.JSONSlice{map[string]interface{}{"parameterKey": "in", "futureField": 1}},
+		OutputParameters: model.JSONSlice{map[string]interface{}{"parameterKey": "out", "futureField": 1}},
+		TypeAttrs:        model.JSONData{"futureField": 1},
+	}
+	got, err := toAPITask(task, nil)
+	require.NoError(t, err)
+	require.Len(t, got.GetPods(), 1)
+	assert.Equal(t, "pod", got.GetPods()[0].GetName())
+	assert.Equal(t, "failed", got.GetStatusMetadata().GetMessage())
+	require.Len(t, got.GetStateHistory(), 1)
+	assert.Equal(t, apiv2.PipelineTask_FAILED, got.GetStateHistory()[0].GetState())
+	require.Len(t, got.GetInputs().GetParameters(), 1)
+	assert.Equal(t, "in", got.GetInputs().GetParameters()[0].GetParameterKey())
+	require.Len(t, got.GetOutputs().GetParameters(), 1)
+	assert.Equal(t, "out", got.GetOutputs().GetParameters()[0].GetParameterKey())
 }

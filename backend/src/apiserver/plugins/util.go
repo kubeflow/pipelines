@@ -172,7 +172,7 @@ func DeserializePluginsOutput(raw *model.LargeText) (map[string]*apiv2.PluginOut
 	}
 	envelope.forEachEntry(func(name string, payload json.RawMessage) {
 		output := &apiv2.PluginOutput{}
-		if err := protojson.Unmarshal(payload, output); err == nil {
+		if err := model.UnmarshalStoredProto(payload, output); err == nil {
 			result[name] = output
 		}
 	})
