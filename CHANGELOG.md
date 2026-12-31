@@ -65,6 +65,23 @@ Changelog
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
 
+- **Pipeline uploads** Use POST for `/pipelines/upload` and
+  `/pipelines/upload_version` under both `/apis/v2` and `/apis/v2beta1`.
+  Other methods now return HTTP 405 with `Allow: POST`. The SDK and UI
+  already use POST.
+
+- **Pipeline imports:** Keep the original download URL if you need to
+  fetch the package again. Stored URLs omit credentials, query parameters
+  and fragments. Both creation routes accept filenames in query values
+  (such as `?file=spec.yaml`) and bare queries (such as `?spec.yaml`).
+  The API checks upload permissions before reading the package, so callers
+  without access may receive an authorization error before a format error.
+  Update clients that expect HTTP 400 for upload authorization failures.
+  Missing or invalid credentials return 401, permission denials return 403,
+  and failed authorization checks return 503 when the service is unavailable
+  or 500 for other internal errors. For internationalized download hosts,
+  use [Punycode in the domain allowlist](docs/operator-guides/server-config.md#pipeline-url-domains).
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance

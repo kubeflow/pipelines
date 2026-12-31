@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -437,5 +439,54 @@ func TestSafeDialContext_AllowedCIDRPassesIPCheck(t *testing.T) {
 	_, err := safeDialContext(ctx, "tcp", "10.20.30.40:9")
 	if err != nil {
 		assert.NotContains(t, err.Error(), "blocked IP range denied")
+	}
+}
+
+func TestPipelineURLValidatesTransportHostname(t *testing.T) {
+	viper.Reset()
+	viper.Set("PIPELINE_URL_ALLOWED_DOMAINS", "2001:db8::20,192.0.2.20")
+	resetURLConfig()
+	t.Cleanup(func() {
+		viper.Reset()
+		resetURLConfig()
+	})
+	for _, tc := range []struct{ host, want string }{
+		{"[2001:db8::20%25eth0]", "zone"},
+		{"é.example.invalid", "xn--9ca.example.invalid"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			address := "https://" + tc.host + "/pipeline.yaml"
+			assert.ErrorContains(t, ValidatePipelineURL(address), tc.want)
+			req, err := http.NewRequest(http.MethodGet, address, nil)
+			if assert.NoError(t, err) {
+				assert.ErrorContains(t, SafePipelineHTTPClient().CheckRedirect(req, nil), tc.want)
+			}
+		})
+	}
+	assert.NoError(t, ValidatePipelineURL("https://[2001:db8::20]/pipeline.yaml"))
+	assert.NoError(t, ValidatePipelineURL("https://192.0.2.20/pipeline.yaml"))
+	// The same IP with Unicode digits normalizes to the allowed literal.
+	assert.NoError(t, ValidatePipelineURL("https://１９２.０.２.２０/pipeline.yaml"))
+}
+
+func TestPipelineURLRejectionLogs(t *testing.T) {
+	if os.Getenv("KFP_TEST_URL_REJECTIONS") == "1" {
+		resetURLConfig()
+		for _, source := range []string{
+			"ftp://private.example/spec.yaml",
+			"https://private.example:8443/spec.yaml",
+			"https://private.invalid/spec.yaml",
+		} {
+			assert.Error(t, ValidatePipelineURL(source+"?token=private"))
+		}
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPipelineURLRejectionLogs$", "-logtostderr", "-v=2")
+	cmd.Env = append(os.Environ(), "KFP_TEST_URL_REJECTIONS=1")
+	output, err := cmd.CombinedOutput()
+	assert.NoError(t, err, "%s", output)
+	assert.NotContains(t, string(output), "private")
+	for _, reason := range []string{"scheme", "port", "domain"} {
+		assert.Contains(t, string(output), "Pipeline URL rejected: "+reason)
 	}
 }

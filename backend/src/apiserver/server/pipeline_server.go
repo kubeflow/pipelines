@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -203,7 +204,11 @@ func queryNamesPipelineSpec(source *url.URL) bool {
 	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
 		return false
 	}
-	for _, values := range source.Query() {
+	for key, values := range source.Query() {
+		// A bare query such as ?spec.yaml parses as a key with an empty value.
+		if (isYamlFile(key) || isJSONFile(key)) && slices.Contains(values, "") {
+			return true
+		}
 		for _, value := range values {
 			if isYamlFile(value) || isJSONFile(value) {
 				return true
@@ -624,9 +629,10 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 		return nil, util.NewInvalidInputError("name is required")
 	}
 
-	// Check authorization
+	// Check authorization. A version is authorized against its parent pipeline,
+	// so the namespace and the name come from the stored pipeline and not from
+	// the version name chosen by the caller.
 	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Name: pv.Name,
 		Verb: common.RbacResourceVerbCreate,
 	}
 	if err := s.canAccessPipeline(ctx, pv.PipelineId, resourceAttributes); err != nil {
@@ -982,10 +988,9 @@ func authorizePipelineAccessAndGet(ctx context.Context, resourceManager *resourc
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if it exists and have a namespace assigned", pipelineID)
 		}
+		// A version's name may differ from the name of the pipeline being authorized.
 		resourceAttributes.Namespace = pipeline.Namespace
-		if resourceAttributes.Name == "" {
-			resourceAttributes.Name = pipeline.Name
-		}
+		resourceAttributes.Name = pipeline.Name
 	}
 	// Skip authorization for read-only operations on shared pipelines in multi-user mode.
 	// Write operations (create, update, delete) on shared pipelines must still be authorized

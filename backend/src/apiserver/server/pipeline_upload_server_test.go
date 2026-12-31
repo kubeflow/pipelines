@@ -28,7 +28,10 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -47,6 +50,15 @@ const (
 	fakeVersionName = "a_fake_version_name"
 	fakeDescription = "a_fake_description"
 )
+
+func requireUploadError(t *testing.T, response *httptest.ResponseRecorder) apiError {
+	t.Helper()
+	var body apiError
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.NotEmpty(t, body.ErrorMessage)
+	assert.Equal(t, body.ErrorMessage, body.ErrorDetails)
+	return body
+}
 
 func TestUploadPipelineAuthorization(t *testing.T) {
 	for _, apiVersion := range []string{"v2"} {
@@ -95,17 +107,19 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						endpoint = "/apis/" + apiVersion + "/pipelines/upload_version?name=test-version&pipelineid=" + DefaultFakeUUID
 						handler = server.UploadPipelineVersion
 					}
-					request := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(buffer.Bytes()))
+					body := bytes.NewReader(buffer.Bytes())
+					request := httptest.NewRequest(http.MethodPost, endpoint, body)
+					request.Header.Set("Expect", "100-continue")
 					request.Header.Set("Content-Type", writer.FormDataContentType())
 					request.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
 					response := httptest.NewRecorder()
 					handler(response, request)
 					if tc.multiUser && !tc.allowed {
-						assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-						var responseError struct {
-							ErrorMessage string `json:"error_message"`
-						}
-						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &responseError))
+						assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+						// Denials must not trigger a 100 Continue or parse the form.
+						assert.Nil(t, request.MultipartForm)
+						assert.Equal(t, buffer.Len(), body.Len())
+						responseError := requireUploadError(t, response)
 						assert.Contains(t, responseError.ErrorMessage, "permission to create pipelines.pipelines.kubeflow.org")
 						switch {
 						case versionUpload:
@@ -149,13 +163,170 @@ func TestUploadPipelineAuthorization(t *testing.T) {
 						expectedNamespace = "kfp-system-test"
 					}
 					require.Len(t, review.requests, 1)
+					var expectedName string
+					if versionUpload {
+						expectedName = "existing-pipeline"
+					}
 					assert.Equal(t, authorizationv1.ResourceAttributes{
+						Name:      expectedName,
 						Namespace: expectedNamespace, Verb: common.RbacResourceVerbCreate,
 						Group: common.RbacPipelinesGroup, Version: common.RbacPipelinesVersion,
 						Resource: common.RbacResourceTypePipelines,
 					}, review.requests[0])
 				})
 			}
+		}
+	}
+}
+
+type uploadTestRoute struct {
+	path    string
+	handler http.HandlerFunc
+}
+
+func multiUserUploadRoutes(t *testing.T, review client.SubjectAccessReviewInterface) []uploadTestRoute {
+	t.Helper()
+	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader, common.PodNamespace} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.PodNamespace, "kfp-system-test")
+	viper.Set(common.MultiUserMode, false)
+	viper.Set(common.KubeflowUserIDHeader, "kubeflow-userid")
+	clients, server := setupClientManagerAndServer()
+	t.Cleanup(func() { clients.Close() })
+	_, err := server.resourceManager.CreatePipeline(&model.Pipeline{Name: "parent", Namespace: "team"})
+	require.NoError(t, err)
+	clients.SubjectAccessReviewClientFake = review
+	server = updateClientManager(clients, util.NewUUIDGenerator())
+	viper.Set(common.MultiUserMode, true)
+	return []uploadTestRoute{
+		{"/apis/v2/pipelines/upload?namespace=team", server.UploadPipeline},
+		{"/apis/v2/pipelines/upload_version?pipelineid=" + DefaultFakeUUID, server.UploadPipelineVersion},
+	}
+}
+
+func TestPipelineUploadAuthorizationOutage(t *testing.T) {
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, tc := range []struct {
+		name   string
+		review client.SubjectAccessReviewInterface
+		status int
+	}{
+		{"timeout", logReviewTimeout{}, http.StatusServiceUnavailable},
+		{"transport", client.NewFakeSubjectAccessReviewClientError(), http.StatusInternalServerError},
+		{"evaluation", &taskAccessReview{evaluationError: true}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, route := range multiUserUploadRoutes(t, tc.review) {
+				t.Run(route.path, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(buffer.Bytes()))
+					req.Header.Set("Content-Type", writer.FormDataContentType())
+					req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+					w := httptest.NewRecorder()
+					route.handler(w, req)
+					assert.Equal(t, tc.status, w.Code)
+					assert.Contains(t, requireUploadError(t, w).ErrorMessage, "Retry later")
+					assert.NotContains(t, w.Body.String(), "tenant@example.com")
+					assert.NotContains(t, w.Body.String(), "SubjectAccessReview")
+					assert.Nil(t, req.MultipartForm)
+				})
+			}
+		})
+	}
+}
+
+type uploadDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *uploadDeadlineRecorder) SetReadDeadline(d time.Time) error {
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+
+// Simulate a deadline expiring on the first read, without sleeping.
+type timedOutUploadBody struct {
+	t      *testing.T
+	writer *uploadDeadlineRecorder
+}
+
+func (b timedOutUploadBody) Read([]byte) (int, error) {
+	require.Len(b.t, b.writer.deadlines, 1)
+	require.False(b.t, b.writer.deadlines[0].IsZero())
+	return 0, os.ErrDeadlineExceeded
+}
+
+func TestRejectedUploadReadDeadline(t *testing.T) {
+	for _, route := range multiUserUploadRoutes(t, &recordingSubjectAccessReviewClient{allowed: false}) {
+		t.Run(route.path, func(t *testing.T) {
+			w := &uploadDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			req := httptest.NewRequest(http.MethodPost, route.path, timedOutUploadBody{t, w})
+			req.ContentLength = 512
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+			req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+			start := time.Now()
+			route.handler(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), "permission to create")
+			require.Nil(t, req.MultipartForm)
+			require.Len(t, w.deadlines, 1)
+			assert.True(t, w.deadlines[0].After(start))
+			assert.WithinDuration(t, time.Now(), w.deadlines[0], 5*time.Second)
+			assert.Equal(t, "close", w.Header().Get("Connection"))
+		})
+	}
+}
+
+func TestRejectedUploadHTTPBody(t *testing.T) {
+	buffer, writer := setupWriter("")
+	setWriterWithBuffer(FormFileKey, "pipeline.yaml", v2SpecHelloWorld, writer)
+	for _, route := range multiUserUploadRoutes(t, &recordingSubjectAccessReviewClient{allowed: false}) {
+		form := writer.FormDataContentType()
+		length := int64(buffer.Len())
+		for _, tc := range []struct {
+			name        string
+			major       int
+			length      int64
+			contentType string
+			remaining   int
+			unsupported bool
+		}{
+			{"no deadline support", 1, length, form, buffer.Len(), true},
+			{"HTTP1 fixed length", 1, length, form, 0, false},
+			{"HTTP1 stream", 1, -1, form, buffer.Len(), false},
+			{"HTTP2", 2, length, form, buffer.Len(), false},
+			{"not a form", 1, length, "text/plain", buffer.Len(), false},
+			{"missing boundary", 1, length, "multipart/form-data", buffer.Len(), false},
+		} {
+			t.Run(route.path+"/"+tc.name, func(t *testing.T) {
+				body := bytes.NewReader(buffer.Bytes())
+				req := httptest.NewRequest(http.MethodPost, route.path, body)
+				req.ProtoMajor, req.ContentLength = tc.major, tc.length
+				req.Header.Set("Content-Type", tc.contentType)
+				req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+				w := httptest.NewRecorder()
+				if tc.unsupported {
+					route.handler(w, req)
+					assert.Equal(t, "close", w.Header().Get("Connection"))
+				} else {
+					rec := &uploadDeadlineRecorder{ResponseRecorder: w}
+					route.handler(rec, req)
+					if tc.remaining == 0 {
+						require.Len(t, rec.deadlines, 2)
+						assert.False(t, rec.deadlines[0].IsZero())
+						assert.True(t, rec.deadlines[1].IsZero())
+					} else {
+						assert.Empty(t, rec.deadlines)
+					}
+				}
+				require.Equal(t, http.StatusForbidden, w.Code)
+				require.Contains(t, w.Body.String(), "permission to create")
+				require.Nil(t, req.MultipartForm)
+				require.Equal(t, tc.remaining, body.Len())
+			})
 		}
 	}
 }
@@ -539,7 +710,7 @@ func TestUploadPipeline_GetFormFileError(t *testing.T) {
 	response := uploadPipeline("/apis/v2/pipelines/upload",
 		bytes.NewReader(bytesBuffer.Bytes()), writer, server.UploadPipeline)
 	assert.Equal(t, 400, response.Code)
-	assert.Contains(t, response.Body.String(), "Failed to read pipeline")
+	assert.Contains(t, requireUploadError(t, response).ErrorMessage, "Failed to read pipeline")
 }
 
 func TestUploadPipeline_SpecifyFileName(t *testing.T) {
@@ -659,7 +830,7 @@ func TestUploadPipelineVersion_GetFromFileError(t *testing.T) {
 	response = uploadPipeline("/apis/v2/pipelines/upload_version?name="+fakeVersionName+"&pipelineid="+DefaultFakeUUID,
 		bytes.NewReader(bytesBuffer.Bytes()), writer, server.UploadPipelineVersion)
 	assert.Equal(t, 400, response.Code)
-	assert.Contains(t, response.Body.String(), "Failed to create a pipeline version")
+	assert.Contains(t, requireUploadError(t, response).ErrorMessage, "Failed to create a pipeline version")
 }
 
 func TestUploadPipelineVersion_NameTooLong(t *testing.T) {
@@ -1102,17 +1273,19 @@ sdkVersion: kfp-1.6.5
 
 func TestPipelineUploadAuthorizationErrorDoesNotExposeInfrastructureDetails(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name   string
+		err    error
+		status int
+		want   string
 	}{
-		{"unauthenticated", util.NewUnauthenticatedError(fmt.Errorf("private authentication detail"), "private identity"), "Authenticate the client"},
-		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), "Retry later"},
-		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), "Retry later"},
-		{"unknown", fmt.Errorf("private unexpected error"), "Retry later"},
+		{"unauthenticated", util.NewUnauthenticatedError(fmt.Errorf("private authentication detail"), "private identity"), http.StatusUnauthorized, "Authenticate the client"},
+		{"unavailable", util.NewUnavailableServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusServiceUnavailable, "Retry later"},
+		{"internal", util.NewInternalServerError(fmt.Errorf("private infrastructure detail"), "private review endpoint"), http.StatusInternalServerError, "Retry later"},
+		{"unknown", fmt.Errorf("private unexpected error"), http.StatusInternalServerError, "Retry later"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := pipelineUploadAuthorizationError(util.Wrap(tc.err, "Authorization Failure"), "tenant-ns", false)
+			status, err := pipelineUploadAuthorizationError(util.Wrap(tc.err, "Authorization Failure"), "tenant-ns", false)
+			assert.Equal(t, tc.status, status)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.NotContains(t, err.Error(), "private")
 			assert.NotContains(t, err.Error(), "permission to create")

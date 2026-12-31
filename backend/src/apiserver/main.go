@@ -777,6 +777,19 @@ func newHealthzResponse(pipelineStore string) healthzResponse {
 	}
 }
 
+// Keep both paths reserved for uploads. A route with only a POST matcher
+// would let the gateway treat other methods as requests for a pipeline by ID.
+func requireUploadPOST(upload http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "Use POST to upload a pipeline or pipeline version", http.StatusMethodNotAllowed)
+			return
+		}
+		upload(w, r)
+	}
+}
+
 // buildHTTPRouter constructs the top-level HTTP router with all API routes
 // registered. It does not start a listener, making it testable in isolation.
 func buildHTTPRouter(handlerDeps HTTPRouterDeps, grpcGatewayHandler http.Handler, pipelineStore string) *mux.Router {
@@ -799,8 +812,8 @@ func buildHTTPRouter(handlerDeps HTTPRouterDeps, grpcGatewayHandler http.Handler
 	if handlerDeps.CollectRuntimeGarbage != nil {
 		topMux.HandleFunc(canonicalAPIPath+runtimeGarbageCollectionPath, handlerDeps.CollectRuntimeGarbage)
 	}
-	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload", handlerDeps.UploadPipeline)
-	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload_version", handlerDeps.UploadPipelineVersion)
+	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload", requireUploadPOST(handlerDeps.UploadPipeline))
+	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload_version", requireUploadPOST(handlerDeps.UploadPipelineVersion))
 	topMux.HandleFunc(canonicalAPIPath+"/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, newHealthzResponse(pipelineStore))
 	})
