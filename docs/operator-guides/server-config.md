@@ -18,6 +18,12 @@ multipart pipeline uploads. Custom browser integrations must use the same origin
 adding an Authorization header does not exempt a browser request.
 
 By default the expected origin uses the request Host and direct HTTP/TLS connection.
+When the browser sends `Sec-Fetch-Site: same-origin`, only the host and port must
+match Host, because a proxy may end TLS before the request reaches the UI server.
+Current browsers send that header to HTTPS sites. To support browsers that do not
+send it when a load balancer ends TLS, configure the external origin as described
+below.
+
 For custom reverse proxies, set `UI_PUBLIC_ORIGIN` to the exact externally visible
 origin, for example `https://pipelines.example.com` (no path, query, or fragment).
 This also supports proxies that rewrite Host. Invalid configuration fails startup.

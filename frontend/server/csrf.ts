@@ -77,7 +77,12 @@ export function createCsrfGuard(options: CsrfOptions = {}): RequestHandler {
       let expected = configuredOrigin;
       if (!expected) {
         let protocol = req.socket instanceof TLSSocket && req.socket.encrypted ? 'https' : 'http';
-        if (options.trustProxyProto) {
+        const source = origin ?? referer;
+        if (site === 'same-origin' && source !== undefined) {
+          // The browser already compared schemes, and pages cannot set this header.
+          // Take its scheme because TLS may end at a proxy. Still compare Host below.
+          protocol = parseHttpUrl(source).protocol.slice(0, -1);
+        } else if (options.trustProxyProto) {
           const forwardedProtocol = singleHeader(req, 'x-forwarded-proto');
           if (forwardedProtocol !== undefined) {
             if (forwardedProtocol !== 'http' && forwardedProtocol !== 'https') {
