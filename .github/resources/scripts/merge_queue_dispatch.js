@@ -499,8 +499,17 @@ async function cancelObsoleteCandidates({github, context, core,
         if (error.status !== 409) throw error;
         // A parallel cleanup or natural completion can win after the ref check.
         const {data: latest} = await github.rest.actions.getWorkflowRun(runRequest);
-        if (!sameAttempt(latest) || !isCompletedRun(latest) || invalidRunMetadata(latest)) throw error;
-        core.info(`Obsolete queue workflow run ${run.id} already completed.`);
+        if (!sameAttempt(latest) || invalidRunMetadata(latest)) throw error;
+        if (isCompletedRun(latest)) {
+          core.info(`Obsolete queue workflow run ${run.id} already completed.`);
+        } else if (error.response?.data?.message === 'Cannot cancel a workflow run that has not been queued yet.' &&
+            active.has(latest.status) && latest.status !== 'in_progress' && latest.conclusion === null) {
+          // Actions can list a run before it accepts cancellation. The next
+          // sweep will recheck ownership and the ref before trying again.
+          core.info(`Deferring cancellation of obsolete queue workflow run ${run.id} until the next sweep.`);
+        } else {
+          throw error;
+        }
         continue;
       }
       core.info(`Cancelled obsolete queue workflow run ${run.id}.`);

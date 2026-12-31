@@ -20,8 +20,11 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"os"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -92,29 +95,16 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	}
 
 	glog.Infof("Upload pipeline called")
-	file, header, err := r.FormFile(FormFileKey)
-	if err != nil {
-		glog.Errorf("Failed to read pipeline from file: %v", err)
-		s.writePipelineReadError(w, err, "Failed to read pipeline from file")
-		return
-	}
-	defer file.Close()
-
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
-	if err != nil {
-		glog.Errorf("Failed to read a pipeline spec file: %v", err)
-		s.writePipelineReadError(w, err, "Failed to read a pipeline spec file")
-		return
-	}
-
 	pipelineNamespace := r.URL.Query().Get(NamespaceStringQuery)
 	if err := validation.ValidateFieldLength("Pipeline", "Namespace", pipelineNamespace); err != nil {
+		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pipelineNamespace = s.resourceManager.ReplaceNamespace(pipelineNamespace)
-	err = validation.ValidateNamespaceRequired(pipelineNamespace)
+	err := validation.ValidateNamespaceRequired(pipelineNamespace)
 	if err != nil {
+		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -125,13 +115,20 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	err = s.canUploadVersionedPipeline(r, resourceAttributes)
 	if err != nil {
 		glog.Errorf("Failed to create a pipeline due to authorization error: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace)))
+		discardRejectedUpload(w, r)
+		status, publicErr := pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(pipelineNamespace))
+		s.writeErrorToResponse(w, status, publicErr)
 		return
 	}
 
+	filename, pipelineFile, err := readPipelineUpload(r)
+	if err != nil {
+		s.writePipelineReadError(w, err, "Failed to read pipeline from file")
+		return
+	}
 	fileNameQueryString := r.URL.Query().Get(NameQueryStringKey)
 	displayNameQueryString := r.URL.Query().Get(DisplayNameQueryStringKey)
-	pipelineName := buildPipelineName(fileNameQueryString, displayNameQueryString, header.Filename)
+	pipelineName := buildPipelineName(fileNameQueryString, displayNameQueryString, filename)
 	displayName := displayNameQueryString
 	if displayName == "" {
 		displayName = pipelineName
@@ -227,30 +224,51 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	}
 
 	glog.Infof("Upload pipeline version called")
-	file, header, err := r.FormFile(FormFileKey)
-	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Error parsing pipeline spec filename: %v", err)
-		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
-		return
-	}
-	defer file.Close()
-
-	pipelineFile, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
-	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Error reading pipeline spec file: %v", err)
-		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
-		return
-	}
 	pipelineID := r.URL.Query().Get(PipelineKey)
 	if pipelineID == "" {
 		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
+		discardRejectedUpload(w, r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
 		return
 	}
 
+	parent, err := s.resourceManager.GetPipeline(pipelineID)
+	if err != nil {
+		discardRejectedUpload(w, r)
+		publicErr := parentLookupError("pipeline", err)
+		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
+		return
+	}
+
+	err = validation.ValidateNamespaceRequired(parent.Namespace)
+	if err != nil {
+		discardRejectedUpload(w, r)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	resourceAttributes := &authorizationv1.ResourceAttributes{
+		Namespace: parent.Namespace,
+		Name:      parent.Name,
+		Verb:      common.RbacResourceVerbCreate,
+	}
+	err = s.canUploadVersionedPipeline(r, resourceAttributes)
+	if err != nil {
+		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
+		discardRejectedUpload(w, r)
+		status, publicErr := pipelineUploadAuthorizationError(err, "", false)
+		s.writeErrorToResponse(w, status, publicErr)
+		return
+	}
+
+	filename, pipelineFile, err := readPipelineUpload(r)
+	if err != nil {
+		s.writePipelineReadError(w, err, "Failed to create a pipeline version")
+		return
+	}
 	versionNameQueryString := r.URL.Query().Get(NameQueryStringKey)
 	versionDisplayNameQueryString := r.URL.Query().Get(DisplayNameQueryStringKey)
-	pipelineVersionName := buildPipelineName(versionNameQueryString, versionDisplayNameQueryString, header.Filename)
+	pipelineVersionName := buildPipelineName(versionNameQueryString, versionDisplayNameQueryString, filename)
 
 	displayName := versionDisplayNameQueryString
 	if displayName == "" {
@@ -260,30 +278,6 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	// Validate PipelineVersion name length
 	if err := validation.ValidateFieldLength("PipelineVersion", "Name", pipelineVersionName); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
-	if err != nil {
-		publicErr := parentLookupError("pipeline", err)
-		s.writeErrorToResponse(w, runtime.HTTPStatusFromCode(publicErr.ExternalStatusCode()), publicErr)
-		return
-	}
-
-	err = validation.ValidateNamespaceRequired(namespace)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Namespace: namespace,
-		Verb:      common.RbacResourceVerbCreate,
-	}
-	err = s.canUploadVersionedPipeline(r, resourceAttributes)
-	if err != nil {
-		glog.Errorf("Failed to create a pipeline version. Authorization error: %v", err)
-		s.writeErrorToResponse(w, http.StatusBadRequest, pipelineUploadAuthorizationError(err, resourceAttributes.Namespace, s.resourceManager.IsEmptyNamespace(namespace)))
 		return
 	}
 
@@ -351,47 +345,87 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 	}
 }
 
+// Some HTTP/1 clients finish writing the request before reading the response.
+// Closing early can give them a broken pipe instead of the API error. Discard
+// fixed-length bodies without parsing or spooling the form. Never prompt a
+// client waiting for 100 Continue to start sending, or wait on an open stream.
+func discardRejectedUpload(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor != 1 || r.ContentLength <= 0 || r.Header.Get("Expect") != "" {
+		return
+	}
+	// FormFile rejects these requests from the headers alone.
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		return
+	}
+	// Draining is best effort. Never delay the denial indefinitely or let
+	// net/http attempt another drain when we cannot finish this one.
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		w.Header().Set("Connection", "close")
+		return
+	}
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		w.Header().Set("Connection", "close")
+		return
+	}
+	// A completed upload can reuse the connection.
+	if err := controller.SetReadDeadline(time.Time{}); err != nil {
+		w.Header().Set("Connection", "close")
+	}
+}
+
+func readPipelineUpload(r *http.Request) (string, []byte, error) {
+	file, header, err := r.FormFile(FormFileKey)
+	if r.MultipartForm != nil {
+		// The router passes a request copy. net/http cannot see or clean
+		// temporary files created when that copy parses the multipart form.
+		defer r.MultipartForm.RemoveAll()
+	}
+	if err != nil {
+		// FormFile can fail before loadFile gets a chance to log the cause.
+		logPipelineReadError(err)
+		return "", nil, err
+	}
+	defer file.Close()
+	data, err := ReadPipelineFileWithConfiguredLimits(header.Filename, file)
+	return header.Filename, data, err
+}
+
 func (s *PipelineUploadServer) canUploadVersionedPipeline(r *http.Request, resourceAttributes *authorizationv1.ResourceAttributes) error {
-	if !common.IsMultiUserMode() {
-		// Skip authorization if not multi-user mode.
-		return nil
-	}
-	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		// Shared-pipeline writes require authorization in the KFP system namespace.
-		resourceAttributes.Namespace = common.GetPodNamespace()
-	}
-
-	resourceAttributes.Group = common.RbacPipelinesGroup
-	resourceAttributes.Version = common.RbacPipelinesVersion
-	resourceAttributes.Resource = common.RbacResourceTypePipelines
-
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
 	ctx := metadata.NewIncomingContext(r.Context(), md)
 
-	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
+	err := authorizePipelineAccess(ctx, s.resourceManager, "", resourceAttributes)
 	if err != nil {
 		return util.Wrap(err, "Authorization Failure")
 	}
 	return nil
 }
 
-// Keep authentication and authorization infrastructure details in the server logs.
-// The upload endpoints retain their existing HTTP status while providing a safe
-// description of the permission or client configuration that needs attention.
-func pipelineUploadAuthorizationError(err error, namespace string, shared bool) error {
+// Only an explicit denial means the caller lacks permission. Keep details of
+// failed access reviews in the server logs.
+func pipelineUploadAuthorizationError(err error, namespace string, shared bool) (int, error) {
 	if util.IsUserErrorCodeMatch(err, codes.Unauthenticated) {
-		return errors.New("Pipeline upload authentication failed. Authenticate the client and retry; ask your administrator to verify the authentication configuration if the problem persists")
+		return http.StatusUnauthorized, errors.New("Pipeline upload authentication failed. Authenticate the client and retry; ask your administrator to verify the authentication configuration if the problem persists")
 	}
 	if !util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
-		return errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
+		status := http.StatusInternalServerError
+		if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		return status, errors.New("Pipeline upload authorization could not be completed. Retry later; ask your administrator to check the API server authorization logs if the problem persists")
+	}
+	if namespace == "" {
+		return http.StatusForbidden, errors.New("Pipeline version upload denied. Ask your administrator for permission to create pipelines.pipelines.kubeflow.org in the parent pipeline's namespace")
 	}
 	if shared {
-		return fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
+		return http.StatusForbidden, fmt.Errorf("shared pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a private pipeline, specify your user namespace when uploading a new pipeline; version uploads inherit their parent pipeline's namespace", namespace)
 	}
-	return fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
+	return http.StatusForbidden, fmt.Errorf("pipeline upload denied: permission to create pipelines.pipelines.kubeflow.org in namespace %q is required. For a new pipeline, check the upload namespace; version uploads inherit their parent pipeline's namespace. Ask your administrator for permission in the applicable namespace", namespace)
 }
 
 // writePipelineReadError exposes only known size-limit details, never arbitrary
@@ -414,7 +448,9 @@ func (s *PipelineUploadServer) writePipelineReadError(w http.ResponseWriter, err
 func (s *PipelineUploadServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {
 	glog.Errorf("Failed to upload pipelines. Error: %+v", err)
 	w.WriteHeader(code)
-	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
+	// Keep the legacy details field without sending the logged stack trace.
+	message := err.Error()
+	errorResponse := &apiError{ErrorMessage: message, ErrorDetails: message}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {
 		w.Write([]byte("Error uploading pipeline"))

@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -120,6 +121,7 @@ var (
 )
 
 type ClientManagerInterface interface {
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -160,12 +162,14 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	logLookups                chan struct{}
-	logTokenReviews           chan struct{}
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	logLookups      chan struct{}
+	logTokenReviews chan struct{}
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is the coordination state of the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -363,6 +367,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -406,7 +411,39 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	runtimeTables, err := r.runtimeStore.HasTables()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v", experimentId)
+	}
+	if runtimeTables {
+		// Checked on either engine, since they can share a database, and inside
+		// the deleting transaction, which locks the experiment's row.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses to delete an experiment with unfinished KFP
+// runtime runs. Recording their tasks needs the experiment; without it they
+// would fail and be retried forever.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
@@ -421,6 +458,14 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
+		}
+		if len(jobs) > 0 && common.UsesKFPRuntime() {
+			// Disabling recurring runs needs their ScheduledWorkflows, which
+			// this server cannot reach.
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("experiment %s has recurring runs", experimentId),
+				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
+				experimentId, jobs[0].UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace
@@ -767,6 +812,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -813,11 +863,14 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	var owner *scheduledworkflow.ScheduledWorkflow
 	var tick *recurringRunTick
+	var storedInline bool
 	if run.RecurringRunId != "" {
 		job, err := r.jobStore.GetJob(run.RecurringRunId)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to retrieve recurring run")
 		}
+		// A recurring ID alone must not opt a new inline payload into legacy validation.
+		storedInline = run.PipelineSpecManifest != "" && run.PipelineSpecManifest == job.PipelineSpecManifest
 		if run.EnableCaching == nil {
 			// ScheduledWorkflows without a workflow resource do not carry the
 			// override, so take it from the stored recurring run.
@@ -859,11 +912,14 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 	// Update the run.PipelineSpec if an existing pipeline version is used.
-	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec)
+	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec, storedInline)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")
@@ -1070,7 +1126,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 			// Preserve API routing across restarts instead of restoring an embedded workflow.
 			newScheduledWorkflow, err = template.NewGenericScheduledWorkflow(jobs[i])
 		} else {
-			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec)
+			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec, true)
 			if templateErr != nil {
 				return failedToReconcileSwfCrsError(templateErr)
 			}
@@ -1294,21 +1350,23 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
-	if run.Namespace == "" {
-		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
-		if err != nil {
-			return util.Wrapf(err, "Failed to delete a run %v due to namespace fetching error", runId)
-		}
-		run.Namespace = namespace
-	}
-	k8sNamespace := run.Namespace
-	if k8sNamespace == "" {
-		k8sNamespace = common.GetPodNamespace()
-	}
-	err = r.getWorkflowClient(k8sNamespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+
+	onKFPRuntime, err := r.runEngine(run, "delete")
 	if err != nil {
-		// API won't need to delete the workflow CR
-		// once persistent agent sync the state to DB and set TTL for it.
+		return err
+	}
+	if onKFPRuntime {
+		return r.deleteKFPRuntimeRun(run)
+	}
+
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
+	if err != nil {
+		return util.Wrapf(err, "Failed to delete run %s due to namespace resolution error", runId)
+	}
+	run.Namespace = namespace
+
+	err = r.getWorkflowClient(namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+	if err != nil {
 		glog.Warningf("Failed to delete run %v. Error: %v", run.K8SName, err.Error())
 	}
 	err = r.runStore.DeleteRun(runId)
@@ -1460,19 +1518,26 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 	if err := importedRunMutationError(run); err != nil {
 		return err
 	}
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to terminate run %s due to namespace resolution error", runId)
 	}
 
+	// Check first: the other engine's server would record a request nothing
+	// acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
 	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
+	if onKFPRuntime {
+		// The runtime worker sees the request and stops the workloads.
+		return nil
 	}
+
 	err = TerminateWorkflow(ctx, r.getWorkflowClient(namespace), run.K8SName)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to terminate run %s due to error terminating its workflow", runId)
@@ -1484,6 +1549,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
 	if err := importedRunMutationError(run); err != nil {
@@ -1492,9 +1560,9 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-	namespace, err := r.runNamespace(ctx, run)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to retry run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to retry run %s due to namespace resolution error", runId)
 	}
 
 	if run.RunDetails.WorkflowRuntimeManifest == "" {
@@ -1512,17 +1580,16 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
+	if err := util.DecompressExecution(ctx, execSpec); err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
 	newExecSpec, podsToDelete, err := execSpec.GenerateRetryExecution()
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s", runId)
-	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
 	}
 
 	// If a previous retry claim has aged out, reconcile against Kubernetes
@@ -2005,7 +2072,7 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
 		}
 	}
-	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
+	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2042,7 +2109,8 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.
-func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job) (*scheduledworkflow.ScheduledWorkflow, error) {
+// A namespace transfer can supply an inline spec saved by an earlier server.
+func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job, storedInline bool) (*scheduledworkflow.ScheduledWorkflow, error) {
 	// Create a new ScheduledWorkflow at the ScheduledWorkflow client.
 	k8sNamespace := job.Namespace
 	if k8sNamespace == "" {
@@ -2065,7 +2133,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		var err error
 		// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 		// Update the job.PipelineSpec if an existing pipeline version is used.
-		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec)
+		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec, storedInline)
 		if err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a recurring run with an invalid pipeline spec manifest")
 		}
@@ -2101,6 +2169,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		}
 
 		templateOptions := template.TemplateOptions{
+			StoredSpec:             true,
 			CacheDisabled:          r.options.CacheDisabled,
 			DefaultWorkspace:       r.options.DefaultWorkspace,
 			MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3691,7 +3760,7 @@ func (r *ResourceManager) ReportScheduledWorkflowResource(swf *util.ScheduledWor
 // 2. IR pipeline spec manifest provided by a user.
 // If an existing pipeline version is found, the referenced pipeline and pipeline version are updated.
 // Persist only the selected source manifest, not unused client-supplied alternatives.
-func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec) (template.Template, string, error) {
+func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec, storedInline bool) (template.Template, string, error) {
 	manifest := ""
 	pipelineVersion, err := r.fetchPipelineVersionFromPipelineSpec(*pipelineSpec)
 	if err != nil {
@@ -3717,12 +3786,8 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 	// Apply the run's enable_caching override after resolving the pipeline
 	// version. The rewritten manifest is stored with the run or recurring run
 	// and is what the driver reads; the pipeline version is not modified.
-	effectiveManifest, err := template.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
-	if err != nil {
-		return nil, "", err
-	}
-	manifest = string(effectiveManifest)
 	templateOptions := template.TemplateOptions{
+		StoredSpec:             storedInline || pipelineVersion != nil,
 		CacheDisabled:          r.options.CacheDisabled,
 		DefaultWorkspace:       r.options.DefaultWorkspace,
 		MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3732,6 +3797,11 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 		DefaultHostUsers:       r.options.DefaultHostUsers,
 		DefaultPVCStorageClass: r.options.DefaultPVCStorageClass,
 	}
+	effectiveManifest, err := templateOptions.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
+	if err != nil {
+		return nil, "", err
+	}
+	manifest = string(effectiveManifest)
 	tmpl, err := template.New([]byte(manifest), templateOptions)
 	if err != nil {
 		return nil, "", util.Wrap(err, "Failed to fetch a template with an invalid pipeline spec manifest")
@@ -3774,7 +3844,7 @@ func (r *ResourceManager) allowsCompilerPodSpecPatch(pipelineSpec model.Pipeline
 		// that lack one, since the referenced pipeline may have changed.
 		return false, nil
 	}
-	tmpl, err := template.New(manifest, template.TemplateOptions{})
+	tmpl, err := template.New(manifest, template.TemplateOptions{StoredSpec: true})
 	if err != nil {
 		return false, err
 	}
@@ -4228,6 +4298,12 @@ func (r *ResourceManager) IsAuthorized(ctx context.Context, resourceAttributes *
 	return r.isAuthorized(ctx, resourceAttributes, true)
 }
 
+// IsAuthorizedWithoutSharedRead requires a SubjectAccessReview for delegated
+// access checks in multi-user mode, even when API objects are shared.
+func (r *ResourceManager) IsAuthorizedWithoutSharedRead(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	return r.isAuthorized(ctx, resourceAttributes, false)
+}
+
 func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes, allowSharedRead bool) error {
 	if !common.IsMultiUserMode() {
 		// Skip authz if not multi-user mode.
@@ -4306,26 +4382,21 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		},
 		v1.CreateOptions{},
 	)
+	// A by-ID request can resolve a stored name and namespace. Keep the
+	// review attributes, denial reason and service errors out of both gRPC
+	// messages and details, including the error chain exposed by UserError.
 	if err != nil {
-		if netError, ok := err.(net.Error); ok && netError.Timeout() {
-			reportErr := util.NewUnavailableServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v) - try again later",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
-		} else {
-			reportErr := util.NewInternalServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v)",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
+		// Preserve the well-known timeout for run-log diagnostics without
+		// propagating a wrapped service error containing review attributes.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return util.NewUnavailableServerError(context.DeadlineExceeded, "Failed to create SubjectAccessReview. Try again later")
 		}
+		glog.Errorf("Failed to create SubjectAccessReview: %v", err)
+		var netError net.Error
+		if errors.As(err, &netError) && netError.Timeout() {
+			return util.NewUnavailableError("Failed to create SubjectAccessReview. Try again later")
+		}
+		return util.NewPublicStatusError(codes.Internal, "Failed to create SubjectAccessReview")
 	}
 	// KFP deliberately fails closed on incomplete authorization evaluation for
 	// every resource, even when Kubernetes also returns an allow/deny decision.
@@ -4334,15 +4405,12 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		return util.NewInternalServerError(errors.New("SubjectAccessReview evaluation failed"), "Authorization could not be evaluated; retry after restoring the authorization service")
 	}
 	if !result.Status.Allowed {
-		err := util.NewPermissionDeniedError(
+		glog.Infof("Authorization denied for user %q: %s", userIdentity, result.Status.Reason)
+		return util.NewPermissionDeniedError(
 			errors.New("Unauthorized access"),
-			"User '%s' is not authorized with reason: %s (request: %+v)",
-			userIdentity,
-			result.Status.Reason,
-			resourceAttributes,
+			"User '%s' is not authorized (verb: %s, group: %s, resource: %s)",
+			userIdentity, resourceAttributes.Verb, resourceAttributes.Group, resourceAttributes.Resource,
 		)
-		glog.Info(err.Error())
-		return err
 	}
 	glog.Infof("Authorized user '%s': %+v", userIdentity, resourceAttributes)
 	return nil
@@ -4376,6 +4444,49 @@ func (r *ResourceManager) namespaceFromExperiment(ctx context.Context, experimen
 		}
 	}
 	return experiment.Namespace, nil
+}
+
+// resolveRunExecutionNamespace determines the namespace of the actual Workflow.
+// It never falls back to the API server pod namespace.
+func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run *model.Run) (string, error) {
+	if !r.IsEmptyNamespace(run.Namespace) {
+		return run.Namespace, nil
+	}
+
+	namespace, experimentErr := r.namespaceFromExperiment(ctx, run.ExperimentId)
+	if experimentErr != nil && !util.IsNotFound(experimentErr) && !util.IsUserErrorCodeMatch(experimentErr, codes.NotFound) {
+		return "", util.Wrapf(experimentErr, "Failed to resolve execution namespace for run %s", run.UUID)
+	}
+	if !r.IsEmptyNamespace(namespace) {
+		return namespace, nil
+	}
+
+	identity, identityErr := r.storedWorkflowIdentityForRun(run)
+	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
+		if identity.name == "" {
+			return "", util.NewFailedPreconditionError(
+				errors.New("stored Workflow name is empty"),
+				"Cannot safely modify run %s because its stored Workflow name is empty",
+				run.UUID,
+			)
+		}
+		// The persisted Workflow manifest is authoritative for legacy runs.
+		// The database K8SName column may be empty or stale, so use the
+		// verified manifest identity for all Kubernetes mutations.
+		run.K8SName = identity.name
+		return identity.namespace, nil
+	}
+
+	cause := errors.New("execution namespace is missing from run, experiment, and stored Workflow metadata")
+	if identityErr != nil {
+		cause = errors.Wrap(identityErr, cause.Error())
+	}
+
+	return "", util.NewFailedPreconditionError(
+		cause,
+		"Cannot safely modify run %s because its execution namespace cannot be resolved",
+		run.UUID,
+	)
 }
 
 // Fetches namespace that a run belongs to.
@@ -4471,7 +4582,7 @@ func (r *ResourceManager) GetValidExperimentNamespacePair(ctx context.Context, e
 			return "", "", util.Wrapf(err, "Failed to fetch namespace for experiment %v", experimentID)
 		}
 		if namespace != "" && namespace != ns {
-			return "", "", util.NewInvalidInputError("Experiment %v belongs to namespace '%v' instead of '%v'", experimentID, ns, namespace)
+			return "", "", util.NewInvalidInputError("Experiment %v does not belong to namespace '%v'", experimentID, namespace)
 		}
 		namespace = ns
 	} else {
@@ -5015,12 +5126,16 @@ func (r *ResourceManager) authorizeExecutionServiceAccounts(ctx context.Context,
 	}
 	audit := mode == "audit"
 	mainServiceAccount := executionSpec.ServiceAccount()
-	if mainServiceAccount == "" {
+	implicitAccount := mainServiceAccount == ""
+	if implicitAccount {
 		mainServiceAccount = "default"
 	}
 	// Main and expanded identity policies remain independent, including when
 	// a dynamic patch prevents additional identity collection.
 	if err := r.authorizeServiceAccount(ctx, mainServiceAccount, namespace); err != nil {
+		if implicitAccount {
+			return util.Wrap(err, "Failed to authorize the implicit default service account")
+		}
 		return err
 	}
 	serviceAccounts, err := executionSpec.ServiceAccounts(allowCompilerPodSpecPatch)

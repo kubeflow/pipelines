@@ -15,6 +15,8 @@
 package util
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"testing"
@@ -405,6 +407,20 @@ func TestToError(t *testing.T) {
 		assert.NotNil(t, err)
 		assert.Equal(t, codes.NotFound, grpcStatus.Code(err))
 	})
+}
+
+// ContextError tests
+
+func TestContextError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	assert.NoError(t, ContextError(ctx))
+	cancel(errors.New("internal cancellation detail"))
+
+	err := Wrap(ContextError(ctx), "Failed to retry a run")
+	assert.ErrorIs(t, err, context.Canceled)
+	st := grpcStatus.Convert(ToGRPCError(err))
+	assert.Equal(t, codes.Canceled, st.Code())
+	assert.NotContains(t, st.Message(), "internal cancellation detail")
 }
 
 // ToGRPCError tests

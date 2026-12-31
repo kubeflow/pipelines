@@ -38,6 +38,9 @@ type ExperimentStoreInterface interface {
 	ArchiveExperiment(expID string, jobGenerations map[string]int64) error
 	UnarchiveExperiment(expId string) error
 	DeleteExperiment(uuid string) error
+	// DeleteExperimentUnless deletes the experiment unless refuse returns an
+	// error.
+	DeleteExperimentUnless(uuid string, refuse func(tx *sql.Tx) error) error
 	SetLastRunTimestamp(run *model.Run) error
 }
 
@@ -309,6 +312,16 @@ func (s *ExperimentStore) CreateExperiment(experiment *model.Experiment) (*model
 }
 
 func (s *ExperimentStore) DeleteExperiment(id string) error {
+	return s.DeleteExperimentUnless(id, nil)
+}
+
+// DeleteExperimentUnless deletes the experiment and its references, unless
+// refuse returns an error, which is returned unchanged.
+//
+// refuse runs after the row is deleted in the same transaction. The row stays
+// locked, so RunStore.CreateRuntimeRun waits, and what refuse sees cannot
+// change.
+func (s *ExperimentStore) DeleteExperimentUnless(id string, refuse func(tx *sql.Tx) error) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	experimentSQL, experimentArgs, err := qb.Delete(q("experiments")).Where(sq.Eq{q("UUID"): id}).ToSql()
@@ -327,12 +340,18 @@ func (s *ExperimentStore) DeleteExperiment(id string) error {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete experiment %s from table", id)
 	}
+	if refuse != nil {
+		if err := refuse(tx); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 	err = s.defaultExperimentStore.UnsetDefaultExperimentIdIfIdMatches(tx, id)
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to clear default experiment ID for experiment %v ", id)
 	}
-	err = s.resourceReferenceStore.DeleteResourceReferences(tx, id, model.RunResourceType)
+	err = s.resourceReferenceStore.DeleteResourceReferences(tx, id, model.ExperimentResourceType)
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete resource references from table for experiment %v ", id)

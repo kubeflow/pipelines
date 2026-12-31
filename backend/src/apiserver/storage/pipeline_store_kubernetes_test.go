@@ -676,6 +676,43 @@ func TestGetK8sPipelineVersion_NotFoundError(t *testing.T) {
 	assert.Equal(t, err.(*util.UserError).ExternalStatusCode(), codes.NotFound)
 }
 
+// An empty ID is the "no filter" value of the version listing, so a lookup by an
+// empty ID must report NotFound rather than act on whichever version is listed first.
+func TestGetK8sPipelineVersion_EmptyIDNotFound(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "Test")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+
+	store := NewPipelineStoreKubernetes(getClient())
+
+	pv, err := store.GetPipelineVersion("")
+	require.NotNil(t, err)
+	require.Nil(t, pv)
+	assert.Equal(t, codes.NotFound, err.(*util.UserError).ExternalStatusCode())
+
+	// Deleting a pipeline version that is not found is a no-op
+	err = store.DeletePipelineVersion("")
+	require.Nil(t, err, "Failed to delete PipelineVersion: %v", err)
+
+	// Check that the existing pipeline version was not deleted
+	_, err = store.GetPipelineVersion(DefaultFakePipelineIdTwo)
+	require.Nil(t, err, "Failed to get PipelineVersion: %v", err)
+}
+
+func TestGetK8sPipelineVersion_EmptyIDNotFound_NoVersions(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "Test")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+
+	k8sClient, _ := newVersionFixture(t)
+	store := NewPipelineStoreKubernetes(k8sClient, k8sClient)
+
+	pv, err := store.GetPipelineVersion("")
+	require.NotNil(t, err)
+	require.Nil(t, pv)
+	assert.Equal(t, codes.NotFound, err.(*util.UserError).ExternalStatusCode())
+}
+
 func TestListK8sPipelineVersions_Pagination(t *testing.T) {
 	podNamespace := viper.Get("POD_NAMESPACE")
 	viper.Set("POD_NAMESPACE", "Test")
@@ -1773,4 +1810,36 @@ func TestListK8sPipelineVersions_FilterParity(t *testing.T) {
 			assert.Empty(t, listWithFilter(t, pred, nil), "status=%q should not match", status)
 		}
 	})
+}
+
+func TestReadStoredKubernetesVersionAfterUpgrade(t *testing.T) {
+	podNamespace := viper.Get("POD_NAMESPACE")
+	viper.Set("POD_NAMESPACE", "Test")
+	defer viper.Set("POD_NAMESPACE", podNamespace)
+	cached, direct := getClient()
+	ctx := context.Background()
+	var version v2beta1.PipelineVersion
+	require.NoError(t, cached.Get(ctx, client.ObjectKey{Namespace: "Test", Name: "test-pipeline-version-3"}, &version))
+	version.Spec.PlatformSpec = &v2beta1.IRSpec{Value: map[string]interface{}{
+		"platforms": map[string]interface{}{"kubernetes": map[string]interface{}{"futureField": true}},
+	}}
+	require.NoError(t, cached.Update(ctx, &version))
+	// The admission path for new versions remains strict.
+	_, err := version.ToModel()
+	require.ErrorContains(t, err, "invalid platform spec")
+	store := NewPipelineStoreKubernetes(cached, direct)
+	saved, err := store.GetPipelineVersion(string(version.UID))
+	require.NoError(t, err)
+	require.NotContains(t, string(saved.PipelineSpec), "futureField")
+
+	// Namespace export must read the same version as the catalog API.
+	var exported []*model.PipelineVersion
+	err = store.WalkTransferCatalog(ctx, version.Namespace,
+		func(*model.Pipeline, string) error { return nil },
+		func(v *model.PipelineVersion) error {
+			exported = append(exported, v)
+			return nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, []*model.PipelineVersion{saved}, exported)
 }

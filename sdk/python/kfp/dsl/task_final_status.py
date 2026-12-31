@@ -43,12 +43,22 @@ class PipelineTaskFinalStatus:
     state: str
     """Final state of the task.
 
-    The value could be one of ``'SUCCEEDED'``, ``'FAILED'`` or ``'CANCELLED'``.
+    On the open source Kubeflow Pipelines backend, the value is one of
+    ``'SUCCEEDED'``, ``'FAILED'``, ``'SKIPPED'`` or ``'CACHED'``. Other
+    KFP-conformant backends may also return other terminal values defined by
+    ``PipelineTaskState`` (such as ``'CANCELLED'``).
     """
 
     pipeline_job_resource_name: str
-    """Pipeline job resource name, in the format of
-    ``projects/{project}/locations/{location}/pipelineJobs/{pipeline_job}``."""
+    """Resource name or identifier of the pipeline run that produced this
+    status.
+
+    The open-source KFP backend supplies the pipeline run name. Local
+    execution supplies a synthetic identifier of the form
+    ``local-pipeline-<task>``. Other backends may supply a resource name
+    such as
+    ``projects/{project}/locations/{location}/pipelineJobs/{pipeline_job}``.
+    """
 
     pipeline_task_name: str
     """Name of the task that produced this status."""
@@ -58,11 +68,11 @@ class PipelineTaskFinalStatus:
     <github.com/googleapis/googleapis/blob/master/google/rpc/code.proto>`_ in
     case of error.
 
-    If state is ``'SUCCEEDED'``, this is ``None``.
+    ``None`` if the backend supplies no error code.
     """
 
     error_message: Optional[str]
     """In case of error, the detailed error message.
 
-    If state is ``'SUCCEEDED'``, this is ``None``.
+    ``None`` if the backend supplies no error message.
     """

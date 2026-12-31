@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kfp-local"
+dynamic = ["version"]
+description = "Run Kubeflow Pipelines on one machine, without Kubernetes."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "The Kubeflow Authors" }]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+]
+# Installed through "kfp[local]", never by name. It is released with the SDK,
+# and both pin each other exactly; tests/packaging_test.py checks that.
+dependencies = ["click>=8.1,<9", "kfp==2.18.0"]
+
+[project.urls]
+Documentation = "https://www.kubeflow.org/docs/components/pipelines/"
+Source = "https://github.com/kubeflow/pipelines"
+
+[tool.hatch.version]
+path = "src/kfp_local/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kfp_local"]
+
+# Adds the server and UI, and sets the platform tag.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "hatch_build.py", "build.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["*_test.py"]
+markers = ["e2e: runs the real servers from the wheel in KFP_LOCAL_WHEEL"]
+addopts = "-m 'not e2e'"

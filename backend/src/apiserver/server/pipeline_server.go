@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -203,7 +204,11 @@ func queryNamesPipelineSpec(source *url.URL) bool {
 	case ".yaml", ".yml", ".json", ".zip", ".tgz", ".gz":
 		return false
 	}
-	for _, values := range source.Query() {
+	for key, values := range source.Query() {
+		// A bare query such as ?spec.yaml parses as a key with an empty value.
+		if (isYamlFile(key) || isJSONFile(key)) && slices.Contains(values, "") {
+			return true
+		}
 		for _, value := range values {
 			if isYamlFile(value) || isJSONFile(value) {
 				return true
@@ -624,9 +629,10 @@ func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *mode
 		return nil, util.NewInvalidInputError("name is required")
 	}
 
-	// Check authorization
+	// Check authorization. A version is authorized against its parent pipeline,
+	// so the namespace and the name come from the stored pipeline and not from
+	// the version name chosen by the caller.
 	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Name: pv.Name,
 		Verb: common.RbacResourceVerbCreate,
 	}
 	if err := s.canAccessPipeline(ctx, pv.PipelineId, resourceAttributes); err != nil {
@@ -688,6 +694,11 @@ func (s *PipelineServer) CreatePipelineVersion(ctx context.Context, request *api
 
 // Fetches a pipeline version for given pipeline id.
 func (s *BasePipelineServer) getPipelineVersion(ctx context.Context, pipelineVersionId string) (*model.PipelineVersion, error) {
+	// Fail fast. An empty version id must not reach authorization, which would
+	// resolve no parent pipeline and treat the request as a shared-pipeline read.
+	if pipelineVersionId == "" {
+		return nil, util.NewInvalidInputError("Failed to get a pipeline version. Pipeline version id cannot be empty")
+	}
 	// Check authorization
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
@@ -733,7 +744,7 @@ func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineI
 		Verb:      common.RbacResourceVerbList,
 	}
 	if err := s.canAccessPipelineVersion(ctx, "", resourceAttributes); err != nil {
-		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions due to authorization error. Check if you have read permission to namespace %v", namespace)
+		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions. Check if you have read permission for pipeline %s", pipelineID)
 	}
 
 	// Get pipeline versions
@@ -977,10 +988,9 @@ func authorizePipelineAccessAndGet(ctx context.Context, resourceManager *resourc
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if it exists and have a namespace assigned", pipelineID)
 		}
+		// A version's name may differ from the name of the pipeline being authorized.
 		resourceAttributes.Namespace = pipeline.Namespace
-		if resourceAttributes.Name == "" {
-			resourceAttributes.Name = pipeline.Name
-		}
+		resourceAttributes.Name = pipeline.Name
 	}
 	// Skip authorization for read-only operations on shared pipelines in multi-user mode.
 	// Write operations (create, update, delete) on shared pipelines must still be authorized
@@ -1004,7 +1014,7 @@ func authorizePipelineAccessAndGet(ctx context.Context, resourceManager *resourc
 	resourceAttributes.Resource = common.RbacResourceTypePipelines
 	err := resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to namespace %s", pipelineID, resourceAttributes.Namespace)
+		return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to the pipeline's namespace", pipelineID)
 	}
 	return pipeline, nil
 }

@@ -15,6 +15,7 @@
 package util
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -193,6 +194,18 @@ type ExecutionSpec interface {
 	// UpsertRuntimeEnvVars adds or replaces env vars on containers that
 	// implement the given runtime roles for this execution engine.
 	UpsertRuntimeEnvVars(envVars []corev1.EnvVar, roles ...ExecutionRuntimeRole) error
+}
+
+// DecompressExecution passes request cancellation to runtimes that support it
+// while preserving the existing ExecutionSpec contract.
+func DecompressExecution(ctx context.Context, spec ExecutionSpec) error {
+	if decoder, ok := spec.(interface{ DecompressWithContext(context.Context) error }); ok {
+		return decoder.DecompressWithContext(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return spec.Decompress()
 }
 
 // Convert YAML in bytes into ExecutionSpec instance

@@ -29,6 +29,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
@@ -263,6 +264,23 @@ func TestStartupMigrationLock_ConcurrentFreshInstall(t *testing.T) {
 				require.NoError(t, validError)
 				assert.True(t, valid, "expression index %s", spec.name)
 			}
+		}
+	})
+}
+
+// Servers and workers of the KFP runtime that start together must not create its
+// tables at the same time.
+func TestStartupMigrationLock_ConcurrentRuntimeTables(t *testing.T) {
+	forEachMigrationLockEngine(t, func(t *testing.T, database migrationLockDatabase) {
+		migrateOnce(t, database)
+		require.False(t, database.open(t).Migrator().HasTable(&model.RuntimeRun{}))
+
+		setConfig(t, map[string]interface{}{common.RuntimeEngine: common.RuntimeEngineKFP})
+		for index, replicaError := range runStartupMigrationsConcurrently(t, database, 3) {
+			assert.NoError(t, replicaError, "replica %d", index)
+		}
+		for _, runtimeModel := range model.RuntimeModels() {
+			assert.True(t, database.open(t).Migrator().HasTable(runtimeModel), "%T", runtimeModel)
 		}
 	})
 }

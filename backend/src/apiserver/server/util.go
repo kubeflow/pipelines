@@ -34,13 +34,9 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-func pipelineIOError(err error) error {
-	if errors.Is(err, context.Canceled) {
-		return util.NewPublicStatusError(codes.Canceled, "Pipeline file read canceled")
-	}
-
-	// Raw I/O errors may contain signed URLs or local paths. Log only the
-	// underlying error type and well-known causes.
+// Raw I/O errors may contain signed URLs or local paths. Log only the
+// underlying error type and well-known causes.
+func logPipelineReadError(err error) {
 	cause := err
 	var requestErr *url.Error
 	if errors.As(err, &requestErr) {
@@ -55,7 +51,13 @@ func pipelineIOError(err error) error {
 	default:
 		glog.Errorf("Pipeline file read failed (%T)", cause)
 	}
+}
 
+func pipelineIOError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return util.NewPublicStatusError(codes.Canceled, "Pipeline file read canceled")
+	}
+	logPipelineReadError(err)
 	var networkErr net.Error
 	if errors.As(err, &networkErr) && networkErr.Timeout() {
 		return util.NewPublicStatusError(codes.DeadlineExceeded, "Reading the pipeline file timed out. Retry later")
@@ -217,6 +219,8 @@ func ReadPipelineFileWithConfiguredLimits(fileName string, fileReader io.Reader)
 func readPipelineFileWithConfiguredLimits(fileName string, fileReader io.Reader, queryNamesSpec bool) ([]byte, error) {
 	limits, err := common.GetPipelineSizeLimits()
 	if err != nil {
+		// The validation error names the setting without including its value.
+		glog.Errorf("Invalid pipeline size limit configuration: %v", err)
 		return nil, util.NewInternalServerError(err, "Invalid pipeline size limit configuration")
 	}
 	return readPipelineFile(fileName, fileReader, limits.UploadBytes, limits.SpecBytes, queryNamesSpec)

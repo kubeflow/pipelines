@@ -41,6 +41,7 @@ func (c transferFakeSWF) ScheduledWorkflow(ns string) swfclient.ScheduledWorkflo
 }
 func transferTestManager(t *testing.T) (*ResourceManager, *swffake.Clientset) {
 	t.Helper()
+	proxy.InitializeConfigWithEmptyForTests()
 	f := NewFakeClientManagerOrFatalV2()
 	t.Cleanup(func() { f.Close() })
 	r := NewResourceManager(f, &ResourceManagerOptions{})
@@ -92,6 +93,18 @@ func transferTestArchive(t *testing.T) []byte {
 	require.NoError(t, err)
 	return archive
 }
+
+func transferTestCatalog(t *testing.T) ctrlclient.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, kubernetesmodel.AddToScheme(scheme))
+	return ctrlfake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+		obj.SetUID(types.UID(uuid.NewString()))
+		obj.SetCreationTimestamp(metav1.Now())
+		return c.Create(ctx, obj, opts...)
+	}}).Build()
+}
+
 func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
 	pod := viper.Get("POD_NAMESPACE")
 	viper.Set("POD_NAMESPACE", "team")
@@ -106,13 +119,7 @@ func TestTransferScheduleLifecycleAndCatalog(t *testing.T) {
 			r, cs := transferTestManager(t)
 			var catalog ctrlclient.Client
 			if kubernetes {
-				scheme := runtime.NewScheme()
-				require.NoError(t, kubernetesmodel.AddToScheme(scheme))
-				catalog = ctrlfake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
-					obj.SetUID(types.UID(uuid.NewString()))
-					obj.SetCreationTimestamp(metav1.Now())
-					return c.Create(ctx, obj, opts...)
-				}}).Build()
+				catalog = transferTestCatalog(t)
 				r.pipelineStore = storage.NewPipelineStoreKubernetes(catalog, catalog)
 			}
 			summary, err := r.ImportTransfer(ctx, "team", archive, transfer.ImportOptions{DryRun: true})
@@ -233,8 +240,94 @@ func TestTransferInlineOnlyScheduleRetainsExecutableWorkflow(t *testing.T) {
 	require.NoError(t, r.ChangeJobMode(context.Background(), job.UUID, true))
 }
 
+func TestTransferStoredSpecsAfterUpgrade(t *testing.T) {
+	defer viper.Set("MULTIUSER", viper.Get("MULTIUSER"))
+	viper.Set("MULTIUSER", false)
+	defer viper.Set("POD_NAMESPACE", viper.Get("POD_NAMESPACE"))
+	viper.Set("POD_NAMESPACE", "team")
+	archive := transferTestArchive(t)
+	legacyName := strings.Replace(v2SpecHelloWorld, "name: hello-world", "name: My Pipeline", 1)
+	legacyPlatform := v2SpecHelloWorld + "\n---\nplatforms: {kubernetes: {futureField: true}}"
+	for _, tc := range []struct {
+		name, manifest     string
+		inline, kubernetes bool
+	}{
+		{"inline legacy name", legacyName, true, false},
+		{"inline unknown platform field", legacyPlatform, true, false},
+		{"SQL version", legacyPlatform, false, false},
+		{"Kubernetes version", legacyPlatform, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var b history.NamespaceBundle
+			require.NoError(t, json.Unmarshal(archive, &b))
+			job := &b.Schedules[0]
+			if tc.inline {
+				// Deleted versions can leave a display name alongside the saved spec.
+				job.PipelineId, job.PipelineVersionId, job.PipelineName = "", "", "v1"
+				job.PipelineSpecManifest = model.LargeText(tc.manifest)
+			} else {
+				for i := range b.Versions {
+					if b.Versions[i].UUID == job.PipelineVersionId {
+						b.Versions[i].PipelineSpec = model.LargeText(tc.manifest)
+					}
+				}
+			}
+			data, err := json.Marshal(b)
+			require.NoError(t, err)
+			r, cs := transferTestManager(t)
+			if tc.kubernetes {
+				catalog := transferTestCatalog(t)
+				r.pipelineStore = storage.NewPipelineStoreKubernetes(catalog, catalog)
+			}
+			_, err = r.ImportTransfer(ctx, "team", data, transfer.ImportOptions{DryRun: true})
+			require.NoError(t, err)
+			applied, err := r.ImportTransfer(ctx, "team", data, transfer.ImportOptions{})
+			require.NoError(t, err)
+			repeat, err := r.ImportTransfer(ctx, "team", data, transfer.ImportOptions{})
+			require.NoError(t, err)
+			require.Zero(t, repeat.Imported)
+			require.Equal(t, applied.Imported, repeat.Skipped)
+			if tc.inline {
+				require.NoError(t, r.ReconcileSwfCrs(ctx))
+			}
+			db, err := r.transferDB()
+			require.NoError(t, err)
+			var jobs []model.Job
+			require.NoError(t, db.Find(&jobs).Error)
+			require.Len(t, jobs, 1)
+			swf, err := cs.ScheduledworkflowV1beta1().ScheduledWorkflows("team").Get(ctx, jobs[0].K8SName, metav1.GetOptions{})
+			require.NoError(t, err)
+			spec := swf.Spec
+			require.False(t, spec.Enabled)
+			if tc.inline {
+				require.NotNil(t, spec.Workflow)
+				require.NotNil(t, spec.Workflow.Spec)
+			} else {
+				require.Equal(t, "v1", spec.PipelineVersionName)
+			}
+			if tc.kubernetes {
+				// New versions in the same catalog still use strict validation.
+				_, err = r.pipelineStore.CreatePipelineVersion(&model.PipelineVersion{
+					PipelineId: spec.PipelineId, Name: "fresh", PipelineSpec: model.LargeText(tc.manifest),
+				})
+				require.ErrorContains(t, err, "invalid platform spec")
+			}
+		})
+	}
+}
+
+func TestSameTransferSpecAfterUpgrade(t *testing.T) {
+	saved := model.LargeText(v2SpecHelloWorld)
+	archived := model.LargeText(v2SpecHelloWorld + "\n---\nplatforms: {kubernetes: {futureField: true}}")
+	require.True(t, sameTransferSpec(saved, archived))
+	require.True(t, sameTransferSpec(archived, saved))
+	changed := model.LargeText(strings.Replace(v2SpecHelloWorld, "name: hello-world", "name: different", 1))
+	require.False(t, sameTransferSpec(archived, changed))
+	require.False(t, sameTransferSpec(saved, "invalid"))
+}
+
 func TestTransferInlineScheduleReconcilesAfterImport(t *testing.T) {
-	proxy.InitializeConfigWithEmptyForTests()
 	previousMode, previousNamespace := viper.Get("MULTIUSER"), viper.Get("POD_NAMESPACE")
 	viper.Set("MULTIUSER", false)
 	viper.Set("POD_NAMESPACE", "team")
@@ -272,7 +365,6 @@ func TestTransferInlineScheduleReconcilesAfterImport(t *testing.T) {
 }
 
 func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
-	proxy.InitializeConfigWithEmptyForTests()
 	old := viper.Get("MULTIUSER")
 	viper.Set("MULTIUSER", false)
 	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
@@ -313,7 +405,6 @@ func TestTransferResumesScheduleStagedWithoutPipelineNames(t *testing.T) {
 }
 
 func TestTransferLatestVersionScheduleRecordsPipelineNameOnly(t *testing.T) {
-	proxy.InitializeConfigWithEmptyForTests()
 	old := viper.Get("MULTIUSER")
 	viper.Set("MULTIUSER", false)
 	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
@@ -405,7 +496,6 @@ func TestTransferCatalogBudgetStopsKubernetesPagination(t *testing.T) {
 }
 
 func TestTransferScheduleUsesOnlyArchivedSpec(t *testing.T) {
-	proxy.InitializeConfigWithEmptyForTests()
 	old := viper.Get("MULTIUSER")
 	viper.Set("MULTIUSER", false)
 	t.Cleanup(func() { viper.Set("MULTIUSER", old) })

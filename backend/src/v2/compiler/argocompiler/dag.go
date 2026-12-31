@@ -24,6 +24,7 @@ import (
 
 	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
@@ -920,14 +921,9 @@ func dependsAnyFinalState(deps []string) string {
 	if len(deps) == 0 {
 		return ""
 	}
-	finalStates := []string{"Succeeded", "Failed", "Errored", "Skipped", "Omitted"}
 	clauses := make([]string, 0, len(deps))
 	for _, dep := range deps {
-		states := make([]string, 0, len(finalStates))
-		for _, state := range finalStates {
-			states = append(states, dep+"."+state)
-		}
-		clauses = append(clauses, "("+strings.Join(states, " || ")+")")
+		clauses = append(clauses, util.TaskFinalStateDependency(dep))
 	}
 	return strings.Join(clauses, " && ")
 }

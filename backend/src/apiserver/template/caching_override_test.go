@@ -15,6 +15,8 @@
 package template
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -37,7 +39,7 @@ func readTestFile(t *testing.T, path string) []byte {
 	return raw
 }
 
-// parseSpec parses a manifest the way the server parses uploads (yaml.v3). A
+// parseSpec reads JSON and YAML through the server's template parser. A
 // YAML 1.1 parser would read the input parameter named "n" as false.
 func parseSpec(t *testing.T, manifest []byte) *V2Spec {
 	t.Helper()
@@ -85,6 +87,29 @@ func TestApplyCachingOverride_MatchesSDK(t *testing.T) {
 		got, err := ApplyCachingOverride(readTestFile(t, cachingOverrideTestdata+"input.yaml"), &tc.enableCaching)
 		require.NoError(t, err)
 		require.Empty(t, cmp.Diff(loadSpecJSON(t, cachingOverrideTestdata+tc.want), parseSpec(t, got).spec, protocmp.Transform()), tc.want)
+	}
+}
+
+func TestApplyCachingOverride_InlineJSON(t *testing.T) {
+	before := parseSpec(t, readTestFile(t, "testdata/pipeline_with_volume.yaml"))
+	pipeline, err := protojson.Marshal(before.spec)
+	require.NoError(t, err)
+	platform, err := protojson.Marshal(before.platformSpec)
+	require.NoError(t, err)
+	manifest := bytes.Join([][]byte{pipeline, platform}, []byte("\n---\n"))
+	for _, enabled := range []bool{false, true} {
+		got, err := ApplyCachingOverride(manifest, &enabled)
+		require.NoError(t, err)
+		documents := bytes.Split(got, []byte("\n---\n"))
+		require.Len(t, documents, 2)
+		for _, doc := range documents {
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, doc))
+			require.Equal(t, compact.Bytes(), doc)
+		}
+		after := parseSpec(t, got)
+		require.True(t, proto.Equal(before.platformSpec, after.platformSpec))
+		require.True(t, proto.Equal(withCachingOverride(before.spec, enabled), after.spec))
 	}
 }
 

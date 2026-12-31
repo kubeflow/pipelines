@@ -1455,3 +1455,32 @@ func TestIntegerCriteriaRoundTrip(t *testing.T) {
 		require.True(t, next.Matches(first))
 	}
 }
+
+func TestMembershipPageTokenPreservesRequest(t *testing.T) {
+	row := &fakeListable{PrimaryKey: "uuid123", FakeName: "a", CreatedTimestamp: 1234}
+	criteria := func(names ...string) *Options {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_IN, Key: "name", Value: &api.Predicate_StringValues_{StringValues: &api.Predicate_StringValues{Values: names}}},
+		}})
+		require.NoError(t, err)
+		options, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		return options
+	}
+	first := criteria("a", "b", "a", "b")
+	encoded, err := first.NextPageToken(row)
+	require.NoError(t, err)
+	next, err := NewOptionsFromToken(encoded, 1)
+	require.NoError(t, err)
+	require.NoError(t, next.ValidateOrdering(row))
+	require.True(t, next.Matches(criteria("a", "b", "a", "b")))
+	require.False(t, next.Matches(criteria("a", "b")))
+	reissued, err := next.NextPageToken(row)
+	require.NoError(t, err)
+	require.Equal(t, encoded, reissued)
+	for _, page := range []*Options{first, next} {
+		_, args, err := page.AddFilterToSelect(sq.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Equal(t, []any{"a", "b"}, args)
+	}
+}

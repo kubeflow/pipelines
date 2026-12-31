@@ -182,7 +182,9 @@ def run_benign():
         max_latency_ms = max(
             max_latency_ms, int((time.monotonic() - started) * 1000)
         )
-        time.sleep(0.1)
+        # A fast response can fit between 100 ms samples. Once ready, leave
+        # less idle time between serial ListPipelines calls to observe overlap.
+        time.sleep(0.02 if ready else 0.1)
     print(
         f'RESULT baseline_failures={baseline_failures} post_ready_failures={post_ready_failures} successes={successes} max_latency_ms={max_latency_ms}',
         flush=True,
