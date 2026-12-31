@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* Clear failed-attempt task outputs before local retries so successful artifacts do not include partial files from earlier attempts.
+
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.

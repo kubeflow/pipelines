@@ -14,12 +14,20 @@
 """Shared local task execution policy for orchestrators."""
 
 import logging
+import shutil
 import time
 import warnings
 from typing import Any, Dict, List, Tuple
 
 from kfp.local import cache as cache_module
-from kfp.local import config, importer_handler, io, status, task_dispatcher
+from kfp.local import (
+    config,
+    executor_input_utils,
+    importer_handler,
+    io,
+    status,
+    task_dispatcher,
+)
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 from .orchestrator_utils import OrchestratorUtils
@@ -158,6 +166,18 @@ def execute_single_task(
                 unique_pipeline_id=unique_pipeline_id,
             )
         elif executor_spec.WhichOneof('spec') == 'container':
+            if attempt:
+                task_root = executor_input_utils.construct_local_task_root(
+                    pipeline_root,
+                    pipeline_resource_name,
+                    executor_input_utils.get_local_task_resource_name(
+                        component_name
+                    ),
+                )
+                try:
+                    shutil.rmtree(task_root)
+                except FileNotFoundError:
+                    pass
             outputs, task_status = (
                 task_dispatcher.run_single_task_implementation(
                     pipeline_resource_name=pipeline_resource_name,

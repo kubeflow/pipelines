@@ -31,7 +31,86 @@ from absl.testing import parameterized
 
 from kfp import dsl, local
 from kfp.dsl import Artifact, Model, Output
-from kfp.local import task_dispatcher, testing_utilities
+from kfp.local import (
+    executor_input_utils,
+    status,
+    task_dispatcher,
+    testing_utilities,
+)
+from kfp.local import io as local_io
+from kfp.local.orchestrator import task_executor
+from kfp.pipeline_spec import pipeline_spec_pb2
+
+
+class TestRetryOutputIsolation(unittest.TestCase):
+    def test_successful_retry_discards_failed_artifacts(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            input_file = Path(root, 'input.txt')
+            input_file.write_text('keep input')
+            task = pipeline_spec_pb2.PipelineTaskSpec()
+            task.component_ref.name = 'comp-task'
+            task.retry_policy.max_retry_count = 1
+            component = pipeline_spec_pb2.ComponentSpec(
+                executor_label='exec-task'
+            )
+            executor = pipeline_spec_pb2.PipelineDeploymentConfig.ExecutorSpec()
+            executor.container.image = 'python:3.11'
+            task_root = Path(
+                executor_input_utils.construct_local_task_root(
+                    root,
+                    'run',
+                    executor_input_utils.get_local_task_resource_name(
+                        'comp-task'
+                    ),
+                )
+            )
+            calls = []
+
+            def dispatch(**kwargs):
+                calls.append(kwargs)
+                model = task_root / 'model'
+                model.mkdir(parents=True, exist_ok=True)
+                if len(calls) == 1:
+                    (model / 'failed.bin').write_text('partial')
+                    return {}, status.Status.FAILURE
+                (model / 'model.json').write_text('valid')
+                return {
+                    'model': dsl.Model(uri=str(model))
+                }, status.Status.SUCCESS
+
+            with (
+                mock.patch.object(
+                    task_executor.cache_module,
+                    'get_local_cache',
+                    return_value=None,
+                ),
+                mock.patch.object(
+                    task_dispatcher,
+                    'run_single_task_implementation',
+                    side_effect=dispatch,
+                ),
+            ):
+                outputs, result = task_executor.execute_single_task(
+                    task_name='task',
+                    task_spec=task,
+                    pipeline_resource_name='run',
+                    components={'comp-task': component},
+                    executors={'exec-task': executor},
+                    io_store=local_io.IOStore(),
+                    pipeline_root=root,
+                    runner=local.SubprocessRunner(),
+                    unique_pipeline_id='run-id',
+                    fail_stack=[],
+                )
+            self.assertEqual(result, status.Status.SUCCESS)
+            self.assertEqual(
+                sorted(p.name for p in Path(outputs['model'].path).iterdir()),
+                ['model.json'],
+            )
+            self.assertEqual(input_file.read_text(), 'keep input')
+
 
 # LocalRunnerEnvironmentTestCase isolates installs from the pytest worker,
 # including tests that disable per-task virtual environments.
