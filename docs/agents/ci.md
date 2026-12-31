@@ -907,7 +907,11 @@ login and type), checked again on the fresh run, plus a valid controller reserva
 created no later than the run; independent manual runs do not qualify. A missing
 or replaced candidate ref is confirmed again alongside the current run attempt
 before cancellation. When a cancellation returns HTTP 409, cleanup rereads the run
-and accepts a completed run only if its identity and attempt still match.
+and verifies the same identity and attempt. A completed run needs no further
+action. If GitHub says the run has not been queued yet and the same attempt
+is still waiting with no conclusion, cleanup logs a deferral. The next sweep
+rechecks ownership and the ref before retrying. Other conflicts on active
+runs still fail cleanup.
 Queue membership alone, API errors, and malformed evidence
 never prove obsolescence. Current candidates and unrelated PR/manual runs are left running. Run `merge_queue_cleanup_test.py` with the controller regressions.
 
