@@ -161,6 +161,37 @@ class LocalCachePutGetTest(unittest.TestCase):
     def test_miss_returns_none(self):
         self.assertIsNone(self.cache.get('unknown'))
 
+    def test_list_keys(self):
+        self.assertEqual(self.cache.list_keys(), [])
+        self.cache.put('b', {'value': 2})
+        self.cache.put('a', {'value': 1})
+        with open(self.cache._entry_path('broken'), 'w') as f:
+            f.write('invalid json')
+        with open(os.path.join(self.tmpdir, 'unrelated.json'), 'w') as f:
+            f.write('{}')
+        self.assertEqual(self.cache.list_keys(), ['a', 'b', 'broken'])
+        self.assertEqual(self.cache.get('b'), {'value': 2})
+
+    def test_invalidate_record_keeps_artifact(self):
+        artifact_path = os.path.join(self.tmpdir, 'model.bin')
+        with open(artifact_path, 'w') as f:
+            f.write('model payload')
+        outputs = {'model': dsl.Model(uri=artifact_path)}
+        self.cache.put('a', outputs)
+        self.cache.put('b', outputs)
+        self.assertTrue(self.cache.delete('a'))
+        self.assertFalse(self.cache.delete('a'))
+        self.assertIsNone(self.cache.get('a'))
+        self.assertIsNotNone(self.cache.get('b'))
+        with open(artifact_path) as f:
+            self.assertEqual(f.read(), 'model payload')
+        self.assertEqual(self.cache.list_keys(), ['b'])
+
+    def test_invalidate_rejects_paths(self):
+        for key in ('', '../a', os.path.join(self.tmpdir, 'a')):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.cache.delete(key)
+
     def test_malformed_entry_is_a_miss(self) -> None:
         self.cache.put('k', {'out': dsl.Dataset(uri='gs://bucket/data')})
         entry_path = self.cache._entry_path('k')

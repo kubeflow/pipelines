@@ -2,6 +2,8 @@
 
 ## Features
 
+* Add LocalCache.list_keys and LocalCache.delete for inspecting and selectively invalidating cache records without deleting artifacts.
+
 * The backend's canonical API is now `/apis/v2`, with `V2…` models. The Python
   SDK keeps calling `/apis/v2beta1` so a routine SDK update does not require a
   server prefix upgrade. Python `V2beta1…` model imports remain aliases of the

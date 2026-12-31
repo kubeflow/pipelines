@@ -166,6 +166,43 @@ class LocalCache:
                     os.remove(tmp_path)
                 raise
 
+    def list_keys(self) -> List[str]:
+        """Lists current-format record keys, including stale or invalid
+        records.
+
+        Use ``get`` to inspect outputs. A stale or malformed record is listed
+        even when ``get`` treats it as a cache miss.
+        """
+        suffix = '.v2.json'
+        with self._lock, os.scandir(self.cache_root) as entries:
+            return sorted(
+                entry.name[: -len(suffix)]
+                for entry in entries
+                if entry.is_file(follow_symlinks=False)
+                and entry.name.endswith(suffix)
+            )
+
+    def delete(self, key: str) -> bool:
+        """Invalidates one cache record without deleting its output artifacts.
+
+        Args:
+            key: A record key returned by ``compute_key`` or ``list_keys``.
+
+        Returns:
+            True if a record was removed, False if it was already absent.
+
+        Raises:
+            ValueError: If key is empty or contains a path.
+        """
+        if not key or os.path.basename(key) != key:
+            raise ValueError('Pass a cache key, not a filesystem path.')
+        with self._lock:
+            try:
+                os.remove(self._entry_path(key))
+            except FileNotFoundError:
+                return False
+        return True
+
     # ----- (de)serialization of outputs -----
 
     @staticmethod
