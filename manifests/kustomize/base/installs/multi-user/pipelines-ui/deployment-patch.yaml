@@ -14,7 +14,7 @@ spec:
         env:
         - name: VIEWER_TENSORBOARD_POD_TEMPLATE_SPEC_PATH
           value: /etc/config/viewer-pod-template.json
-        # Istio preserves Host and supplies the external request protocol.
+        # Istio preserves Host and overwrites the protocol of the connection it receives.
         - name: UI_TRUST_PROXY_PROTO
           value: 'true'
         - name: DEPLOYMENT

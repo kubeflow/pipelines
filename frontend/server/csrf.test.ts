@@ -166,6 +166,37 @@ describe('CSRF origin boundary', () => {
       .expect(204);
   });
 
+  it.each<[string, CsrfOptions, string | undefined]>([
+    ['a proxy that sends no protocol', {}, undefined],
+    ['a gateway that reports its own HTTP hop', { trustProxyProto: true }, 'http'],
+  ])('uses the browser same-origin verdict behind %s', async (_name, options, forwarded) => {
+    const send = (site: string | undefined, header: string, value: string) => {
+      const req = request(app(options)).post('/').set('Host', 'pipelines.example');
+      if (forwarded) req.set('X-Forwarded-Proto', forwarded);
+      if (site) req.set('Sec-Fetch-Site', site);
+      return req.set(header, value);
+    };
+    await send('same-origin', 'Origin', origin).expect(204);
+    await send('same-origin', 'Referer', origin + '/pipeline').expect(204);
+    for (const foreign of ['https://foreign.example', origin + ':8443', 'null']) {
+      await send('same-origin', 'Origin', foreign).expect(403);
+    }
+    for (const site of [undefined, 'none', 'same-site', 'cross-site']) {
+      await send(site, 'Origin', origin).expect(403);
+    }
+  });
+
+  it('keeps a configured origin exact for same-origin browser requests', async () => {
+    for (const value of ['http://pipelines.example', 'https://rebound.example']) {
+      await request(app(canonical))
+        .post('/')
+        .set('Host', new URL(value).host)
+        .set('Origin', value)
+        .set('Sec-Fetch-Site', 'same-origin')
+        .expect(403);
+    }
+  });
+
   it.each(['https,http', 'https, https', 'invalid'])(
     'rejects malformed trusted protocol %s',
     async (value) => {
