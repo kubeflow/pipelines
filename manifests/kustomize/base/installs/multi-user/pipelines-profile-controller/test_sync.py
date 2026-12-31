@@ -352,7 +352,7 @@ def test_profile_recreation_retires_keys_after_observation(
 ) -> None:
     attachments = new_profile_attachments
     result = post_sync(sync_server, PARENT, attachments)
-    assert result['resyncAfterSeconds'] == 60
+    assert 'resyncAfterSeconds' not in result
     iam_client.get_paginator.assert_not_called()
     iam_client.delete_access_key.assert_not_called()
     secret = next(

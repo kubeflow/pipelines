@@ -1044,10 +1044,10 @@ def server_factory(
                 'deletionTimestamp'
             ):
                 return result
-            # Wait for the next Secret observation. Request a follow-up in case
-            # the attachment event is missed during provisioning.
+            # Wait for the next Secret observation. Do not request a follow-up:
+            # a Secret owned by something else is never observed, so each sync
+            # would issue another key.
             if not s3_secret:
-                result['resyncAfterSeconds'] = 60
                 return result
             try:
                 retire_superseded_keys(key_client, namespace, s3_secret)
