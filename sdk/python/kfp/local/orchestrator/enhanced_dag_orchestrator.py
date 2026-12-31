@@ -469,7 +469,16 @@ def _run_parallel_for_task(
         items_spec = param_iter.items
         if items_spec.HasField('input_parameter'):
             param_name = items_spec.input_parameter
-            if param_name.startswith('pipelinechannel--'):
+            if param_name in task_spec.inputs.parameters:
+                iterator_inputs = pipeline_spec_pb2.TaskInputsSpec(
+                    parameters={
+                        param_name: task_spec.inputs.parameters[param_name]
+                    }
+                )
+                items = OrchestratorUtils.make_task_arguments(
+                    iterator_inputs, io_store
+                )[param_name]
+            elif param_name.startswith('pipelinechannel--'):
                 actual_param = param_name.replace(
                     'pipelinechannel--', ''
                 ).replace('-loop-item', '')

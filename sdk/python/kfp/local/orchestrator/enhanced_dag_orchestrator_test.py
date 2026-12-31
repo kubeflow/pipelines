@@ -16,11 +16,64 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
+from kfp import local
 from kfp.compiler import pipeline_spec_builder
 from kfp.dsl import pipeline_channel
-from kfp.local import io
+from kfp.local import executor_output_utils, io, status
+from kfp.local.orchestrator import enhanced_dag_orchestrator
 from kfp.local.orchestrator.enhanced_dag_orchestrator import ConditionEvaluator
+from kfp.pipeline_spec import pipeline_spec_pb2
+
+
+class ParallelForInputBindingTest(unittest.TestCase):
+    def test_iterator_uses_compiled_output_binding(self):
+        for producer in ('producer', 'producer-Output-example'):
+            for output in ('Output', 'items', 'items-with-hyphens'):
+                with self.subTest(producer=producer, output=output):
+                    store = io.IOStore()
+                    store.put_task_output(producer, output, [1, 2])
+                    task = pipeline_spec_pb2.PipelineTaskSpec()
+                    param = f'pipelinechannel--{producer}-{output}'
+                    task.parameter_iterator.items.input_parameter = param
+                    task.parameter_iterator.item_input = 'loop-item'
+                    binding = task.inputs.parameters[
+                        param
+                    ].task_output_parameter
+                    binding.producer_task = producer
+                    binding.output_parameter_key = output
+                    executor = mock.Mock()
+                    executor.execute_parallel_tasks.return_value = (
+                        {},
+                        status.Status.SUCCESS,
+                    )
+                    failed = enhanced_dag_orchestrator._run_parallel_for_task(
+                        task_name='loop',
+                        task_spec=task,
+                        pipeline_resource_name='run',
+                        components={},
+                        executors={},
+                        io_store=store,
+                        pipeline_root='outputs',
+                        runner=local.SubprocessRunner(),
+                        unique_pipeline_id='run-id',
+                        fail_stack=[],
+                        parallel_executor=executor,
+                    )
+                    self.assertFalse(failed)
+                    tasks = executor.execute_parallel_tasks.call_args.kwargs[
+                        'tasks'
+                    ]
+                    values = [
+                        executor_output_utils.pb2_value_to_python(
+                            spec.inputs.parameters[
+                                'loop-item'
+                            ].runtime_value.constant
+                        )
+                        for _, spec in tasks
+                    ]
+                    self.assertEqual(values, [1, 2])
 
 
 class ConditionEvaluatorTest(unittest.TestCase):

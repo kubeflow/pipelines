@@ -130,6 +130,8 @@
 
 ## Bug fixes and other changes
 
+* Resolve local ParallelFor iterator inputs through their compiled producer/output bindings, including named component outputs.
+
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.
