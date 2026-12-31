@@ -15,7 +15,11 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,12 +28,14 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/pkg/errors"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -757,6 +763,9 @@ func TestToApiRecurringRun(t *testing.T) {
 			PipelineRoot: "job-1-root",
 		},
 		Status: apiv2.RecurringRun_ENABLED,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 	modelJob2 := &model.Job{
 		UUID:        "job1",
@@ -810,6 +819,9 @@ func TestToApiRecurringRun(t *testing.T) {
 			PipelineRoot: "job-1-root",
 		},
 		Status: apiv2.RecurringRun_DISABLED,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 	apiRecurringRun := toAPIRecurringRun(modelJob)
 	// Compare the string representation of ApiRuns, since these structs have internal fields
@@ -824,6 +836,115 @@ func TestToApiRecurringRun(t *testing.T) {
 	// exported fields into string format.
 	// See https://github.com/stretchr/testify/issues/758
 	assert.Equal(t, expectedRecurringRun2.String(), apiRecurringRun2.String())
+}
+
+func TestToApiRecurringRunReconciliation(t *testing.T) {
+	obsTrue := true
+	obsFalse := false
+	baseJob := func(enabled bool, desiredGen, observedGen int64, observedEnabled *bool) *model.Job {
+		return &model.Job{
+			UUID:               "job1",
+			DisplayName:        "name 1",
+			K8SName:            "name1",
+			Enabled:            enabled,
+			DesiredGeneration:  desiredGen,
+			ObservedGeneration: observedGen,
+			ObservedEnabled:    observedEnabled,
+			CreatedAtInSec:     2,
+			UpdatedAtInSec:     2,
+		}
+	}
+
+	tests := []struct {
+		name               string
+		job                *model.Job
+		wantStatus         apiv2.RecurringRun_Status
+		wantState          apiv2.RecurringRun_Reconciliation_State
+		wantObservedStatus apiv2.RecurringRun_Status
+		wantDesiredGen     int64
+		wantObservedGen    int64
+	}{
+		{
+			name:               "awaiting first controller observation distinguishes capable server from older server",
+			job:                baseJob(true, 1, 0, nil),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+			wantDesiredGen:     1,
+			wantObservedGen:    0,
+		},
+		{
+			name:               "rapid disable then enable keeps state PENDING on stale ENABLED observation",
+			job:                baseJob(true, 3, 1, &obsTrue),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     3,
+			wantObservedGen:    1,
+		},
+		{
+			name:               "reconciled ENABLED after generation catches up",
+			job:                baseJob(true, 3, 3, &obsTrue),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_RECONCILED,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     3,
+			wantObservedGen:    3,
+		},
+		{
+			name:               "reconciled DISABLED preserves Status and reports observed DISABLED",
+			job:                baseJob(false, 2, 2, &obsFalse),
+			wantStatus:         apiv2.RecurringRun_DISABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_RECONCILED,
+			wantObservedStatus: apiv2.RecurringRun_DISABLED,
+			wantDesiredGen:     2,
+			wantObservedGen:    2,
+		},
+		{
+			name:               "disabled job with higher observed generation for enabled mode remains PENDING",
+			job:                baseJob(false, 2, 3, &obsTrue),
+			wantStatus:         apiv2.RecurringRun_DISABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     2,
+			wantObservedGen:    3,
+		},
+		{
+			name: "outstanding synchronization receipt keeps state PENDING even when observed matches",
+			job: func() *model.Job {
+				j := baseJob(true, 1, 1, &obsTrue)
+				j.ReconciliationSyncPending = true
+				return j
+			}(),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     1,
+			wantObservedGen:    1,
+		},
+		{
+			name:               "deleted workflow fence clamps public generations to 0 while reporting RECONCILED DISABLED",
+			job:                baseJob(false, -1, -1, &obsFalse),
+			wantStatus:         apiv2.RecurringRun_DISABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_RECONCILED,
+			wantObservedStatus: apiv2.RecurringRun_DISABLED,
+			wantDesiredGen:     0,
+			wantObservedGen:    0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := toAPIRecurringRun(tc.job)
+			assert.Equal(t, tc.wantStatus, got.GetStatus())
+			if assert.NotNil(t, got.GetReconciliation()) {
+				assert.Equal(t, tc.wantState, got.GetReconciliation().GetState())
+				assert.Equal(t, tc.wantObservedStatus, got.GetReconciliation().GetObservedStatus())
+				assert.Equal(t, tc.wantDesiredGen, got.GetReconciliation().GetDesiredGeneration())
+				assert.Equal(t, tc.wantObservedGen, got.GetReconciliation().GetObservedGeneration())
+			}
+		})
+	}
 }
 
 func Test_toModelRuntimeState(t *testing.T) {
@@ -1340,6 +1461,78 @@ func TestToModelTask_LifecycleCategoryRequiresMessage(t *testing.T) {
 	assert.Equal(t, "", *cleared.LifecycleCategory)
 }
 
+func BenchmarkInlinePipelineSpecManifest(b *testing.B) {
+	data, err := os.ReadFile("test/pipeline_with_volume.yaml")
+	require.NoError(b, err)
+	spec, err := YamlStringToPipelineSpecStruct(string(data))
+	require.NoError(b, err)
+	run := &apiv2.Run{
+		DisplayName:    "inline",
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: spec},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		saved, err := toModelRun(run)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := template.New([]byte(saved.PipelineSpecManifest), template.TemplateOptions{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestInlinePipelineSpecConversionError(t *testing.T) {
+	spec := &structpb.Struct{Fields: map[string]*structpb.Value{"invalid": structpb.NewNumberValue(math.NaN())}}
+	_, err := toModelRun(&apiv2.Run{
+		DisplayName:    "inline",
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: spec},
+	})
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument))
+	_, err = toModelJob(&apiv2.RecurringRun{
+		DisplayName:    "scheduled",
+		Mode:           apiv2.RecurringRun_ENABLE,
+		MaxConcurrency: 1,
+		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: spec},
+	})
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument))
+}
+
+func TestInlinePipelineSpecManifest(t *testing.T) {
+	spec, err := YamlStringToPipelineSpecStruct(loadYaml(t, "test/pipeline_with_volume.yaml"))
+	require.NoError(t, err)
+	// A literal '*' is data in JSON. YAML would fold the next-line character
+	// to a space and reject the delete character, even in a quoted string.
+	info := spec.Fields["pipeline_spec"].GetStructValue().Fields["pipelineInfo"].GetStructValue()
+	info.Fields["description"] = structpb.NewStringValue("first\u0085second\n---\n*literal\u007f")
+	run, err := toModelRun(&apiv2.Run{
+		DisplayName:    "inline",
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: spec},
+	})
+	require.NoError(t, err)
+	job, err := toModelJob(&apiv2.RecurringRun{
+		DisplayName:    "scheduled",
+		Mode:           apiv2.RecurringRun_ENABLE,
+		MaxConcurrency: 1,
+		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: spec},
+	})
+	require.NoError(t, err)
+
+	manifest := string(run.PipelineSpecManifest)
+	require.Equal(t, manifest, string(job.PipelineSpecManifest))
+	docs := strings.Split(manifest, "\n---\n")
+	require.Len(t, docs, 2)
+	for _, doc := range docs {
+		var compact bytes.Buffer
+		require.NoError(t, json.Compact(&compact, []byte(doc)))
+		require.Equal(t, compact.String(), doc)
+	}
+	got, err := YamlStringToPipelineSpecStruct(manifest)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(spec, got))
+}
+
 func TestToModelRun(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1490,7 +1683,7 @@ func TestToModelRun(t *testing.T) {
 					RuntimeConfig: model.RuntimeConfig{
 						Parameters: "{\"param2\":\"world\"}",
 					},
-					PipelineSpecManifest: "Boolean: false\nNumber: 19.1\nString: pv2\nStruct:\n  InnerList:\n  - a\n  - b\n  InnerNull: null\n",
+					PipelineSpecManifest: `{"Boolean":false,"Number":19.1,"String":"pv2","Struct":{"InnerList":["a","b"],"InnerNull":null}}`,
 				},
 				RunDetails: model.RunDetails{
 					State: model.RuntimeStateRunning,

@@ -223,6 +223,28 @@ func GetDeploymentConfig(spec *pipelinespec.PipelineSpec) (*pipelinespec.Pipelin
 	return deploymentConfig, nil
 }
 
+// FillRootParameterDefaults sets unset pipeline inputs to their default, or
+// null if optional. Engines must call it first: tasks resolve pipeline inputs
+// from the job.
+func FillRootParameterDefaults(job *pipelinespec.PipelineJob, spec *pipelinespec.PipelineSpec) {
+	if job.RuntimeConfig == nil {
+		job.RuntimeConfig = &pipelinespec.PipelineJob_RuntimeConfig{}
+	}
+	if job.RuntimeConfig.ParameterValues == nil {
+		job.RuntimeConfig.ParameterValues = map[string]*structpb.Value{}
+	}
+	for name, param := range spec.GetRoot().GetInputDefinitions().GetParameters() {
+		if _, ok := job.RuntimeConfig.ParameterValues[name]; ok {
+			continue
+		}
+		if param.GetDefaultValue() != nil {
+			job.RuntimeConfig.ParameterValues[name] = param.GetDefaultValue()
+		} else if param.IsOptional {
+			job.RuntimeConfig.ParameterValues[name] = structpb.NewNullValue()
+		}
+	}
+}
+
 func GetPipelineSpec(job *pipelinespec.PipelineJob) (*pipelinespec.PipelineSpec, error) {
 	// The job stores the spec as a google.protobuf.Struct, and protobuf has no
 	// direct Struct-to-message conversion, so JSON is the bridge.

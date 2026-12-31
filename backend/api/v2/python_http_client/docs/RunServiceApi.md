@@ -374,7 +374,7 @@ parent_id = 'parent_id_example' # str | List all tasks with this parent task. (o
 page_size = 56 # int |  (optional)
 page_token = 'page_token_example' # str |  (optional)
 filter = 'filter_example' # str |  (optional)
-order_by = 'order_by_example' # str |  (optional)
+order_by = 'order_by_example' # str | Sort by a scalar task field. Sorting by JSON-valued fields (inputs, outputs, pods, state_history, status_metadata and type_attributes) is not supported. (optional)
 
     try:
         # Lists tasks with optional filtering.
@@ -393,7 +393,7 @@ Name | Type | Description  | Notes
  **page_size** | **int**|  | [optional] 
  **page_token** | **str**|  | [optional] 
  **filter** | **str**|  | [optional] 
- **order_by** | **str**|  | [optional] 
+ **order_by** | **str**| Sort by a scalar task field. Sorting by JSON-valued fields (inputs, outputs, pods, state_history, status_metadata and type_attributes) is not supported. | [optional] 
 
 ### Return type
 

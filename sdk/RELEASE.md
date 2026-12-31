@@ -50,6 +50,14 @@
   an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
   contain `None`.
 
+* `Client.run_pipeline` and `create_recurring_run` now apply `enable_caching`
+  to runs and recurring runs created from an uploaded pipeline (`pipeline_id` /
+  `version_id`), by sending it as `runtime_config.enable_caching`. This
+  requires a backend with run-level caching overrides (#15567); older backends
+  reject the field and the SDK raises a `RuntimeError` instead of running with
+  the compiled caching settings. `cache_key` still applies only to package
+  submissions.
+
 ## Breaking changes
 
 * Python components that use a pip index now validate `pip_trusted_hosts`
@@ -122,6 +130,28 @@
 
 ## Bug fixes and other changes
 
+* Fix `local.init(workspace_root=...)` deleting the user-provided workspace
+  directory once a local pipeline run finishes. Only an auto-created temporary
+  workspace is removed now.
+
+* Fix `kfp run create --watch` and `kfp run get --watch` stopping on a `PAUSED`
+  run and reporting it as finished. A paused run can be resumed, so watching
+  now continues until the run reaches a terminal state.
+
+* `dsl.If`, `dsl.Elif` and `dsl.Condition` raise a `TypeError` explaining how to write a comparison when given a non-condition value such as `task.output`, instead of failing later with an `AttributeError`. [\#16768](https://github.com/kubeflow/pipelines/pull/16768)
+
+* `PipelineTask.set_accelerator_limit` (and `set_gpu_limit`) raises `ValueError`
+  for `None`, lists, dicts, other unsupported types and strings with a trailing
+  newline. Previously `None` compiled and the accelerator setting was silently
+  omitted. To leave the limit unset, do not call the setter.
+
+* With local caching enabled, a malformed cache entry now causes the task to
+  run again and replace the entry on success. Previously, reading the entry
+  could stop the pipeline or return incomplete artifact outputs.
+  The SDK uses versioned cache files so that older versions cannot misread
+  dictionary outputs as artifacts. Tasks cached by an older SDK run once
+  to populate the new cache. Existing files remain available for rollback.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
@@ -189,6 +219,15 @@
   `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
+
+* Correct the `PipelineTaskFinalStatus` field documentation to clarify that
+  the open-source KFP backend sets `state` to one of `SUCCEEDED`, `FAILED`,
+  `SKIPPED`, or `CACHED` (other KFP-conformant backends may return additional
+  `PipelineTaskState` values such as `CANCELLED`), that
+  `pipeline_job_resource_name` is the pipeline run name on the open-source KFP
+  backend, a synthetic `local-pipeline-<task>` identifier during local
+  execution, or a resource name on other backends, and that `error_code` /
+  `error_message` are `None` when not supplied by the backend.
 
 # 2.18.0
 

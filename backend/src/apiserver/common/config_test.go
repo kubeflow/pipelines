@@ -1111,3 +1111,112 @@ func TestRunsGCIndexConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, prepareOnly)
 }
+
+// A configuration reload must not change the runtime of a running server.
+func TestRuntime_IsFixedOnceTheServerStarted(t *testing.T) {
+	setRuntime(t, "", "")
+
+	// Until the server fixes it, as in tests, the configuration decides.
+	assert.False(t, UsesKFPRuntime())
+	assert.Equal(t, RuntimeEngineArgo, GetRuntimeEngine(), "no engine is named, which means Argo Workflows")
+	viper.Set(RuntimeEngine, RuntimeEngineKFP)
+	viper.Set(RuntimeExecutor, "docker")
+	assert.True(t, UsesKFPRuntime())
+
+	// A server that started for Argo Workflows stays on it.
+	viper.Set(RuntimeEngine, RuntimeEngineArgo)
+	viper.Set(RuntimeExecutor, "")
+	FixRuntime()
+	viper.Set(RuntimeEngine, RuntimeEngineKFP)
+	viper.Set(RuntimeExecutor, "docker")
+	assert.False(t, UsesKFPRuntime(), "a reloaded configuration switched the engine of a running server")
+	assert.Equal(t, RuntimeEngineArgo, GetRuntimeEngine())
+	assert.Equal(t, "", GetRuntimeExecutor())
+	assert.Equal(t, RuntimeEngineKFP, ConfiguredRuntimeEngine(), "the change is still visible, to be reported")
+	assert.Equal(t, "docker", ConfiguredRuntimeExecutor(), "the change is still visible, to be reported")
+
+	// And one that started on the KFP runtime keeps it, and its executor.
+	FixRuntime()
+	viper.Set(RuntimeExecutor, "subprocess")
+	assert.Equal(t, "docker", GetRuntimeExecutor())
+	viper.Set(RuntimeEngine, "")
+	viper.Set(RuntimeExecutor, "")
+	assert.True(t, UsesKFPRuntime())
+	assert.Equal(t, "docker", GetRuntimeExecutor())
+}
+
+// An executor alone does not select the KFP runtime.
+func TestUsesKFPRuntime_FollowsTheEngineAndNotTheExecutor(t *testing.T) {
+	setRuntime(t, "", "docker")
+	assert.False(t, UsesKFPRuntime(), "an executor selected the engine")
+
+	setRuntime(t, RuntimeEngineArgo, "")
+	assert.False(t, UsesKFPRuntime())
+
+	setRuntime(t, RuntimeEngineKFP, "docker")
+	assert.True(t, UsesKFPRuntime())
+}
+
+// Unknown or contradictory selections are refused with advice.
+func TestValidateRuntime(t *testing.T) {
+	executors := []string{"docker", "subprocess"}
+	for _, test := range []struct {
+		name, engine, executor string
+		wantError              []string
+	}{
+		{name: "nothing set is Argo Workflows"},
+		{name: "Argo Workflows by name", engine: "argo"},
+		{name: "the KFP runtime with an executor", engine: "kfp", executor: "subprocess"},
+		{
+			name: "an engine nobody knows", engine: "tekton",
+			wantError: []string{`Runtime.Engine="tekton" is not a supported engine`, "argo, kfp"},
+		},
+		{
+			name: "the engine in other letters", engine: "KFP", executor: "docker",
+			wantError: []string{`Runtime.Engine="KFP" is not a supported engine`},
+		},
+		{
+			name: "the KFP runtime without an executor", engine: "kfp",
+			wantError: []string{"Runtime.Engine=kfp needs Runtime.Executor", "docker, subprocess"},
+		},
+		{
+			name: "an executor nobody knows", engine: "kfp", executor: "podman",
+			wantError: []string{`Runtime.Executor="podman" is not a supported executor`, "docker, subprocess"},
+		},
+		{
+			name: "an executor without the engine it belongs to", executor: "docker",
+			wantError: []string{`Runtime.Executor="docker" is set`, "Runtime.Engine=kfp"},
+		},
+		{
+			name: "an executor on Argo Workflows", engine: "argo", executor: "docker",
+			wantError: []string{`Runtime.Executor="docker" is set`, "Runtime.Engine=kfp"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setRuntime(t, test.engine, test.executor)
+			err := ValidateRuntime(executors)
+			if test.wantError == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, want := range test.wantError {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
+}
+
+// setRuntime configures the engine and executor for one test.
+func setRuntime(t *testing.T, engine, executor string) {
+	t.Helper()
+	previousEngine, previousExecutor := viper.Get(RuntimeEngine), viper.Get(RuntimeExecutor)
+	t.Cleanup(func() {
+		viper.Set(RuntimeEngine, previousEngine)
+		viper.Set(RuntimeExecutor, previousExecutor)
+		startedWithRuntime.Store(nil)
+	})
+	startedWithRuntime.Store(nil)
+	viper.Set(RuntimeEngine, engine)
+	viper.Set(RuntimeExecutor, executor)
+}

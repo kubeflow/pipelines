@@ -17,28 +17,43 @@ import { readFileSync } from 'node:fs';
 import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 
-it('rejects vulnerable selector parsers if a dependency reintroduces them', () => {
-  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  const parsers = Object.entries(lock.packages).filter(([path]) =>
-    path.endsWith('/postcss-selector-parser'),
-  );
-  // Tailwind 4 removes this dependency; any future copies must stay patched.
-  for (const [path, dependency] of parsers) {
-    expect(satisfies(dependency.version, '>=7.1.6'), `${path}@${dependency.version}`).toBe(true);
-  }
-});
-
+// Tailwind 4 dropped postcss-selector-parser and Storybook 11 dropped glob.
+// Check every copy if either comes back. Minimatch is still required.
 // GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 require patched major releases.
-it('keeps glob traversal and minimatch optimization on patched releases', () => {
-  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  for (const [name, minimum] of Object.entries({ glob: '>=14.0.2', minimatch: '>=11.0.1' })) {
-    const packages = Object.entries(lock.packages).filter(([path]) => path.endsWith(`/${name}`));
-    // Storybook 11 removed glob. Check every copy if another dependency brings it back.
-    if (name !== 'glob') expect(packages.length, name).toBeGreaterThan(0);
-    for (const [path, dependency] of packages) {
-      expect(satisfies(dependency.version, minimum), `${path}@${dependency.version}`).toBe(true);
+function frontendVersionIssues(packages) {
+  const issues = [];
+  for (const [name, minimum] of Object.entries({
+    'postcss-selector-parser': '>=7.1.6',
+    glob: '>=14.0.2',
+    minimatch: '>=11.0.1',
+  })) {
+    const copies = installedCopies(packages, name);
+    if (name === 'minimatch' && copies.length === 0) issues.push('missing minimatch');
+    for (const [path, { version }] of copies) {
+      if (!satisfies(version, minimum)) issues.push(`${path}@${version}`);
     }
   }
+  return issues;
+}
+
+it('keeps selector parsers, glob and minimatch on patched releases', () => {
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  expect(frontendVersionIssues(lock.packages)).toEqual([]);
+});
+
+it.each([
+  ['postcss-selector-parser', '7.1.5'],
+  ['glob', '14.0.1'],
+  ['minimatch', '11.0.0'],
+])('rejects an outdated %s alias alongside patched direct copies', (name, version) => {
+  const alias = `node_modules/legacy-${name}`;
+  const packages = {
+    'node_modules/postcss-selector-parser': { version: '7.1.6' },
+    'node_modules/glob': { version: '14.0.2' },
+    'node_modules/minimatch': { version: '11.0.1' },
+    [alias]: { name, version },
+  };
+  expect(frontendVersionIssues(packages)).toEqual([`${alias}@${version}`]);
 });
 
 // Keep the patched release ranges while allowing master's newer tool majors.

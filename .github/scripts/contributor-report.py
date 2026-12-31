@@ -171,10 +171,10 @@ def github_request(
     raise last_error
 
 
-def is_denied_comment_node(error: dict[str, Any]) -> bool:
+def is_unavailable_comment_node(error: dict[str, Any]) -> bool:
     path = error.get('path')
     return (
-        error.get('type') == 'FORBIDDEN'
+        error.get('type') in ('FORBIDDEN', 'INTERNAL')
         and isinstance(path, list)
         and len(path) == 4
         and path[:3] == ['user', 'issueComments', 'nodes']
@@ -193,7 +193,9 @@ def github_graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
         },
     )
     errors = result.get('errors', [])
-    if errors and not all(is_denied_comment_node(error) for error in errors):
+    if errors and not all(
+        is_unavailable_comment_node(error) for error in errors
+    ):
         raise RuntimeError(f'GitHub GraphQL failed: {json.dumps(errors)}')
     return result
 
@@ -243,12 +245,11 @@ def fetch_contributor_stats(username: str) -> ContributorStats:
                 )
 
         if result.get('errors'):
-            # The history spans repositories with independent access policies.
             # Missing nodes cannot support an exact count, even on later pages.
             issue_comment_count = None
             print(
-                'PR comment count unavailable: GitHub denied access to '
-                'comment history; retaining the other verified metrics.',
+                'GitHub returned incomplete PR comment history. '
+                'Retaining the other verified metrics.',
                 file=sys.stderr,
             )
             break
@@ -324,7 +325,7 @@ def build_user_rows(
             value=(
                 str(stats.pr_comments)
                 if stats.pr_comments is not None
-                else 'Unavailable (GitHub access restrictions)'
+                else 'Unavailable (incomplete GitHub history)'
             ),
         ),
     ]

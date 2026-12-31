@@ -52,6 +52,9 @@ notebooks = [
   "ipykernel>=6",
   "jupyter_client>=7,<9",
 ]
+# "kfp local ui". A separate package because it is large and platform-specific.
+# Pinned to the SDK's version; not part of "all".
+local = ["kfp-local==2.18.0"]
 
 [project.scripts]
 kfp = "kfp.cli.__main__:main"

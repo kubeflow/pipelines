@@ -20,8 +20,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -73,6 +76,7 @@ func TestTransferDownloadPreservesArchiveAndIdentity(t *testing.T) {
 	w := httptest.NewRecorder()
 	NewTransferServer(service).Export(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.True(t, w.Flushed, "flush buffered archive bytes before returning")
 	require.Equal(t, archive, w.Body.Bytes())
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
@@ -195,4 +199,217 @@ func TestTransferRejectsMethodsAndMediaTypes(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.Import(w, r)
 	require.Equal(t, 415, w.Code)
+}
+
+type transferRecorder struct {
+	*httptest.ResponseRecorder
+	readDeadline, writeDeadline bool
+	beforeWrite                 func()
+}
+
+func (w *transferRecorder) SetReadDeadline(time.Time) error {
+	w.readDeadline = true
+	return nil
+}
+
+func (w *transferRecorder) SetWriteDeadline(time.Time) error {
+	w.writeDeadline = true
+	return nil
+}
+
+func (w *transferRecorder) Write(p []byte) (int, error) {
+	if w.beforeWrite != nil {
+		w.beforeWrite()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+type transferReaderFunc func([]byte) (int, error)
+
+func (f transferReaderFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestTransferWaitsForExportOptionsBeforeTakingSlot(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		export: func(context.Context, string, transfer.ExportOptions) ([]byte, error) {
+			return []byte("{}"), nil
+		},
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	req := transferRequest("/export", "")
+	body := strings.NewReader("{}")
+	req.Body = io.NopCloser(transferReaderFunc(func(p []byte) (int, error) {
+		// A second request can use the slot while the first awaits its options.
+		if body.Len() != 0 {
+			w := httptest.NewRecorder()
+			s.Import(w, transferRequest("/import", "{}"))
+			require.Equal(t, http.StatusOK, w.Code)
+		}
+		return body.Read(p)
+	}))
+	w := &transferRecorder{ResponseRecorder: httptest.NewRecorder()}
+	s.Export(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.False(t, w.readDeadline, "do not override the HTTP server's deadlines")
+	require.False(t, w.writeDeadline)
+}
+
+func TestTransferImportReleasesSlotBeforeSummary(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	w := &transferRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w.beforeWrite = func() {
+		// The archive has been processed. A client still reading the summary
+		// should not delay the next transfer.
+		next := httptest.NewRecorder()
+		s.Import(next, transferRequest("/import", "{}"))
+		require.Equal(t, http.StatusOK, next.Code)
+	}
+	s.Import(w, transferRequest("/import", "{}"))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.False(t, w.readDeadline)
+	require.False(t, w.writeDeadline)
+}
+
+func TestTransferReleasesSlotAfterUploadTimeout(t *testing.T) {
+	s := NewTransferServer(fakeTransferService{
+		restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+			return transfer.Summary{}, nil
+		},
+	})
+	w := httptest.NewRecorder()
+	req := transferRequest("/import", "")
+	req.Body = io.NopCloser(transferReaderFunc(func([]byte) (int, error) {
+		return 0, context.DeadlineExceeded
+	}))
+	s.Import(w, req)
+	require.Equal(t, http.StatusRequestTimeout, w.Code)
+	w = httptest.NewRecorder()
+	s.Import(w, transferRequest("/import", "{}"))
+	require.Equal(t, http.StatusOK, w.Code)
+}
+
+type blockedTransferWriter struct {
+	*stalledResponseWriter
+	started chan struct{}
+}
+
+func (w *blockedTransferWriter) Write([]byte) (int, error) {
+	close(w.started)
+	select {
+	case <-w.expired:
+		return 0, context.DeadlineExceeded
+	case <-time.After(10 * time.Minute):
+		return 0, io.ErrClosedPipe
+	}
+}
+
+func TestTransferInterruptedExport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"canceled", true},
+		{"stalled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewTransferServer(fakeTransferService{
+					export: func(context.Context, string, transfer.ExportOptions) ([]byte, error) {
+						return []byte("{}"), nil
+					},
+					restore: func(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error) {
+						return transfer.Summary{}, nil
+					},
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				w := &blockedTransferWriter{&stalledResponseWriter{httptest.NewRecorder(), make(chan struct{})}, make(chan struct{})}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					s.Export(w, transferRequest("/export?namespace=a", "{}").WithContext(ctx))
+				}()
+				<-w.started
+				preview := func() int {
+					next := httptest.NewRecorder()
+					s.Import(next, transferRequest("/import?namespace=b", "{}"))
+					return next.Code
+				}
+				require.Equal(t, http.StatusTooManyRequests, preview())
+				if tc.cancel {
+					cancel()
+				} else {
+					time.Sleep(2 * time.Minute)
+				}
+				synctest.Wait()
+				status := preview()
+				<-done
+				require.Equal(t, http.StatusOK, status, "interrupted export should release the slot")
+			})
+		})
+	}
+}
+
+type stalledTransferFlusher struct {
+	*stalledResponseWriter
+}
+
+func (w *stalledTransferFlusher) FlushError() error {
+	select {
+	case <-w.expired:
+		return context.DeadlineExceeded
+	case <-time.After(10 * time.Minute):
+		return io.ErrClosedPipe
+	}
+}
+
+func TestTransferExportFinalFlush(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cancelAfter time.Duration
+		wantElapsed time.Duration
+	}{
+		{"canceled", time.Second, time.Second},
+		{"stalled", 0, 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelAfter > 0 {
+					defer time.AfterFunc(tc.cancelAfter, cancel).Stop()
+				}
+				w := &stalledTransferFlusher{&stalledResponseWriter{httptest.NewRecorder(), make(chan struct{})}}
+				start := time.Now()
+				err := writeTransferArchive(ctx, w, []byte("{}"))
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, tc.wantElapsed, time.Since(start))
+				require.Equal(t, "{}", w.Body.String())
+			})
+		})
+	}
+}
+
+func TestTransferProgressingExport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		archive := []byte(`{"name":"` + strings.Repeat("x", 128<<10) + `"}`)
+		s := NewTransferServer(fakeTransferService{
+			export: func(context.Context, string, transfer.ExportOptions) ([]byte, error) {
+				return archive, nil
+			},
+		})
+		w := &transferRecorder{ResponseRecorder: httptest.NewRecorder()}
+		w.beforeWrite = func() { time.Sleep(time.Minute) }
+		start := time.Now()
+		s.Export(w, transferRequest("/export", "{}"))
+		require.Greater(t, time.Since(start), 2*time.Minute)
+		require.False(t, w.writeDeadline)
+		require.Equal(t, archive, w.Body.Bytes())
+		require.Equal(t, strconv.Itoa(len(archive)), w.Header().Get("Content-Length"))
+	})
 }

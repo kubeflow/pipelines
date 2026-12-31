@@ -12,7 +12,9 @@ type (
 	GoogleRPCStatus                  = canonical.GoogleRPCStatus
 	ProtobufAny                      = canonical.ProtobufAny
 	ProtobufNullValue                = canonical.ProtobufNullValue
+	ReconciliationState              = canonical.ReconciliationState
 	RecurringRunMode                 = canonical.RecurringRunMode
+	RecurringRunReconciliation       = canonical.RecurringRunReconciliation
 	V2beta1CronSchedule              = canonical.V2CronSchedule
 	V2beta1DeletePropagationPolicy   = canonical.V2DeletePropagationPolicy
 	V2beta1ListRecurringRunsResponse = canonical.V2ListRecurringRunsResponse
@@ -26,6 +28,9 @@ type (
 
 const (
 	ProtobufNullValueNULLVALUE                                       = canonical.ProtobufNullValueNULLVALUE
+	ReconciliationStatePENDING                                       = canonical.ReconciliationStatePENDING
+	ReconciliationStateRECONCILED                                    = canonical.ReconciliationStateRECONCILED
+	ReconciliationStateSTATEUNSPECIFIED                              = canonical.ReconciliationStateSTATEUNSPECIFIED
 	RecurringRunModeDISABLE                                          = canonical.RecurringRunModeDISABLE
 	RecurringRunModeENABLE                                           = canonical.RecurringRunModeENABLE
 	RecurringRunModeMODEUNSPECIFIED                                  = canonical.RecurringRunModeMODEUNSPECIFIED
@@ -40,6 +45,7 @@ const (
 
 var (
 	NewProtobufNullValue              = canonical.NewProtobufNullValue
+	NewReconciliationState            = canonical.NewReconciliationState
 	NewRecurringRunMode               = canonical.NewRecurringRunMode
 	NewV2beta1DeletePropagationPolicy = canonical.NewV2DeletePropagationPolicy
 	NewV2beta1RecurringRunStatus      = canonical.NewV2RecurringRunStatus

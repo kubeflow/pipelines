@@ -20,6 +20,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import { UIConfigs, legacyApiVersion2Prefix } from './configs.js';
 import { createCsrfGuard } from './csrf.js';
+import { isLoopbackHost, loopbackHostOnly } from './helpers/loopback.js';
+import { needsClusterMessage, setKubernetesDisabled } from './helpers/kubernetes-mode.js';
 import { getAddress } from './utils.js';
 import { getBuildMetadata, getHealthzEndpoint, getHealthzHandler } from './handlers/healthz.js';
 import {
@@ -55,6 +57,13 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
   res.type('text/plain');
   next();
 };
+
+/** Answers routes that need a cluster on a server without one. */
+function needsCluster(what: string): express.Handler {
+  return (_req, res) => {
+    res.status(501).type('text/plain').send(needsClusterMessage(what));
+  };
+}
 
 function getRegisterHandler(app: Application, basePath: string) {
   return (
@@ -150,9 +159,13 @@ export class UIServer {
       throw new Error('UIServer already started.');
     }
     port = port ?? this.options.server.port;
-    this.httpServer = this.app.listen(port, () => {
-      console.log('Server listening at http://localhost:' + port);
-    });
+    const host = this.options.server.listenHost;
+    const onListening = () => {
+      console.log(`Server listening at http://${host ?? 'localhost'}:${port}`);
+    };
+    this.httpServer = host
+      ? this.app.listen(Number(port), host, onListening)
+      : this.app.listen(port, onListening);
     return this.httpServer;
   }
 
@@ -197,6 +210,10 @@ function createUIServer(options: UIConfigs) {
   const apiVersion2Prefix = options.server.apiVersion2Prefix;
   const apiServerAddress = getAddress(options.pipeline);
 
+  // A server without a cluster asks none for anything, whatever route is taken.
+  const withoutCluster = options.kubernetes?.disabled === true;
+  setKubernetesDisabled(withoutCluster);
+
   const app: Application = express();
   const registerHandler = getRegisterHandler(app, basePath);
 
@@ -206,6 +223,10 @@ function createUIServer(options: UIConfigs) {
     next();
   });
 
+  // A loopback server refuses requests addressed to another name.
+  if (isLoopbackHost(options.server.listenHost)) {
+    app.use(loopbackHostOnly);
+  }
   app.use(createCsrfGuard(options.server));
 
   // Normalize legacy API paths before health, deny-list, and proxy handlers.
@@ -333,21 +354,27 @@ function createUIServer(options: UIConfigs) {
   );
 
   /** Tensorboard viewer */
-  const {
-    get: tensorboardGetHandler,
-    create: tensorboardCreateHandler,
-    delete: tensorboardDeleteHandler,
-  } = getTensorboardHandlers(
-    options.viewer.tensorboard,
-    authorizeFn,
-    // Standalone artifact/experiment records have no tenant namespace.
-    // Authenticated requests must always name a namespace explicitly.
-    options.auth.enabled ? undefined : options.server.serverNamespace,
-  );
-  registerHandler(app.get, '/apps/tensorboard', tensorboardGetHandler);
-  registerHandler(app.delete, '/apps/tensorboard', tensorboardDeleteHandler);
-  registerHandler(app.post, '/apps/tensorboard', tensorboardCreateHandler);
-  registerTensorboardProxy(app, basePath, options.viewer.tensorboard, authorizeFn);
+  if (withoutCluster) {
+    // A viewer is a pod of a cluster, and the proxy leads to it.
+    registerHandler(app.all, '/apps/tensorboard', needsCluster('TensorBoard needs'));
+    registerHandler(app.all, '/apps/tensorboard/*', needsCluster('TensorBoard needs'));
+  } else {
+    const {
+      get: tensorboardGetHandler,
+      create: tensorboardCreateHandler,
+      delete: tensorboardDeleteHandler,
+    } = getTensorboardHandlers(
+      options.viewer.tensorboard,
+      authorizeFn,
+      // Standalone artifact/experiment records have no tenant namespace.
+      // Authenticated requests must always name a namespace explicitly.
+      options.auth.enabled ? undefined : options.server.serverNamespace,
+    );
+    registerHandler(app.get, '/apps/tensorboard', tensorboardGetHandler);
+    registerHandler(app.delete, '/apps/tensorboard', tensorboardDeleteHandler);
+    registerHandler(app.post, '/apps/tensorboard', tensorboardCreateHandler);
+    registerTensorboardProxy(app, basePath, options.viewer.tensorboard, authorizeFn);
+  }
 
   /** Both log paths authorize the run; direct archive reads also enforce storage ownership. */
   if (options.artifacts.streamLogsFromServerApi) {
@@ -388,7 +415,7 @@ function createUIServer(options: UIConfigs) {
         target: apiServerAddress,
       }),
     );
-  } else {
+  } else if (!withoutCluster) {
     registerHandler(
       app.get,
       '/k8s/pod/logs',
@@ -405,9 +432,14 @@ function createUIServer(options: UIConfigs) {
   }
 
   /** Pod info */
-  const { podInfoHandler, podEventsHandler } = getPodInfoHandlers(authorizeFn);
-  registerHandler(app.get, '/k8s/pod', podInfoHandler);
-  registerHandler(app.get, '/k8s/pod/events', podEventsHandler);
+  if (withoutCluster) {
+    // The remaining /k8s routes read from a cluster.
+    registerHandler(app.all, '/k8s/*', needsCluster('Information about pods needs'));
+  } else {
+    const { podInfoHandler, podEventsHandler } = getPodInfoHandlers(authorizeFn);
+    registerHandler(app.get, '/k8s/pod', podInfoHandler);
+    registerHandler(app.get, '/k8s/pod/events', podEventsHandler);
+  }
 
   /** Cluster metadata (GKE only) */
   registerHandler(app.get, '/system/cluster-name', getClusterNameHandler(options.gkeMetadata));

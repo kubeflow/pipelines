@@ -247,6 +247,8 @@ func (t Task) GetFieldValue(name string) interface{} {
 		return t.Namespace
 	case "RunUUID":
 		return t.RunUUID
+	case "pods":
+		return t.Pods
 	case "CreatedAtInSec":
 		return t.CreatedAtInSec
 	case "StartedInSec":

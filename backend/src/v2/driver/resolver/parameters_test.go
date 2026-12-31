@@ -650,6 +650,14 @@ func TestResolveParameters_DoesNotTreatOrdinaryLoopNamedInputAsIterator(t *testi
 	assert.Equal(t, "value", parameters[0].ParameterIO.GetValue().GetStringValue())
 }
 
+func TestResolveParameters_IterationOptionalNullUsesDefault(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewNullValue(), true, structpb.NewStringValue("default-val"))
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, "default-val", parameters[0].ParameterIO.GetValue().GetStringValue())
+}
 func TestResolveParameters_NestedLoopInputsUseCurrentIteratorOnly(t *testing.T) {
 	opts := common.Options{
 		ParentTask: &apiv2.PipelineTask{
@@ -1103,4 +1111,161 @@ func TestResolveParameters_DefaultReplacesWorkspacePath(t *testing.T) {
 			assert.Equal(t, test.defaultValue, defaultValue.AsInterface(), "the pipeline spec must not change")
 		})
 	}
+}
+
+func Test_getItems(t *testing.T) {
+	tests := []struct {
+		name           string
+		value          *structpb.Value
+		wantCount      int
+		wantErr        bool
+		wantErrContain string
+	}{
+		{
+			name: "list value returns items directly",
+			value: structpb.NewListValue(&structpb.ListValue{
+				Values: []*structpb.Value{
+					structpb.NewStringValue("a"),
+					structpb.NewStringValue("b"),
+				},
+			}),
+			wantCount: 2,
+		},
+		{
+			name:      "string value with valid JSON array",
+			value:     structpb.NewStringValue(`["x","y"]`),
+			wantCount: 2,
+		},
+		{
+			name:      "string value with empty JSON array",
+			value:     structpb.NewStringValue(`[]`),
+			wantCount: 0,
+		},
+		{
+			name:    "string value with invalid JSON",
+			value:   structpb.NewStringValue(`not-json`),
+			wantErr: true,
+		},
+		{
+			name:    "string value with empty string",
+			value:   structpb.NewStringValue(``),
+			wantErr: true,
+		},
+		{
+			name:           "string value with JSON null",
+			value:          structpb.NewStringValue(`null`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON number",
+			value:          structpb.NewStringValue(`42`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON object",
+			value:          structpb.NewStringValue(`{"a":1}`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON boolean",
+			value:          structpb.NewStringValue(`true`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+		{
+			name:           "string value with JSON string",
+			value:          structpb.NewStringValue(`"hello"`),
+			wantErr:        true,
+			wantErrContain: "cannot be iterated",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items, err := getItems(test.value)
+			if test.wantErr {
+				require.Error(t, err)
+				if test.wantErrContain != "" {
+					assert.ErrorContains(t, err, test.wantErrContain)
+				}
+			} else {
+				require.NoError(t, err)
+				assert.Len(t, items, test.wantCount)
+			}
+		})
+	}
+}
+
+func iterationInputResolveOptions(iteration1Value *structpb.Value, optional bool, defaultValue *structpb.Value) common.Options {
+	return common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			TaskId: "parent-task",
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{
+						ParameterKey: "loop-param",
+						Value:        structpb.NewStringValue("iter0-val"),
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(0),
+						},
+					},
+					{
+						ParameterKey: "loop-param",
+						Value:        iteration1Value,
+						Producer: &apiv2.IOProducer{
+							TaskName:  "producer",
+							Iteration: util.Int64Pointer(1),
+						},
+					},
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"input": common.InputParamComponent("loop-param"),
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"input": {
+						ParameterType: pipelinespec.ParameterType_STRING,
+						IsOptional:    optional,
+						DefaultValue:  defaultValue,
+					},
+				},
+			},
+		},
+		IterationIndex: 1,
+	}
+}
+
+func TestResolveParameters_IterationOptionalNullWithoutDefault(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewNullValue(), true, nil)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	assert.Empty(t, parameters)
+}
+
+func TestResolveParameters_IterationRequiredNullReturnsError(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewNullValue(), false, nil)
+
+	_, err := resolveParameters(opts)
+	require.ErrorIs(t, err, ErrResolvedParameterNull)
+}
+
+func TestResolveParameters_IterationSelectsNonNullValue(t *testing.T) {
+	opts := iterationInputResolveOptions(structpb.NewStringValue("iter1-val"), false, nil)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, "iter1-val", parameters[0].ParameterIO.GetValue().GetStringValue())
 }

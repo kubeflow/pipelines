@@ -34,6 +34,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -109,6 +110,9 @@ func TestListRecurringRuns_MultiUser(t *testing.T) {
 		},
 		Status:       apiv2.RecurringRun_ENABLED,
 		ExperimentId: experiment.UUID,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 
 	expectedRecurringRunsList := []*apiv2.RecurringRun{expectedRecurringRun}
@@ -127,6 +131,27 @@ func TestListRecurringRuns_MultiUser(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, 1, len(actualRecurringRunsList2.RecurringRuns))
 	assert.Equal(t, expectedRecurringRunsList, actualRecurringRunsList2.RecurringRuns)
+}
+
+func TestCreateRecurringRun_MultiuserAuthenticatesBeforeConversion(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+	clients, manager, _ := initWithExperiment(t)
+	defer clients.Close()
+	server := createJobServer(manager)
+
+	// The recurring run has no name, so converting it fails. A caller without an
+	// identity must be refused before the conversion is attempted.
+	request := &apiv2.CreateRecurringRunRequest{RecurringRun: &apiv2.RecurringRun{Namespace: "ns1"}}
+	_, err := server.CreateRecurringRun(context.Background(), request)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unauthenticated))
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+	_, err = server.CreateRecurringRun(ctx, request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Recurring run's name cannot be empty")
 }
 
 func TestCreateJob_PrivatePipelineVersionUnauthorized(t *testing.T) {
@@ -274,6 +299,9 @@ func TestCreateRecurringRun(t *testing.T) {
 			},
 		},
 		ExperimentId: "123e4567-e89b-12d3-a456-426655440000",
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 	recurringRun.RuntimeConfig.Parameters = map[string]*structpb.Value{
 		"param1": structpb.NewStringValue("world"),
@@ -336,6 +364,9 @@ func TestGetRecurringRun(t *testing.T) {
 			},
 		},
 		ExperimentId: "123e4567-e89b-12d3-a456-426655440000",
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 
 	recurringRun, err := server.GetRecurringRun(context.Background(), &apiv2.GetRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
@@ -401,6 +432,9 @@ func TestListRecurringRuns(t *testing.T) {
 		},
 		Status:       apiv2.RecurringRun_ENABLED,
 		ExperimentId: experiment.UUID,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 
 	expectedRecurringRunsList := []*apiv2.RecurringRun{expectedRecurringRun}
@@ -492,6 +526,58 @@ func TestDisableRecurringRun(t *testing.T) {
 
 	_, err = server.DisableRecurringRun(context.Background(), &apiv2.DisableRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
 	assert.Nil(t, err)
+}
+
+func TestRecurringRun_GetReflectsReconciliationAndMissingCR(t *testing.T) {
+	clients, manager, _ := initWithExperiment(t)
+	defer clients.Close()
+	server := createJobServer(manager)
+
+	pipelineSpecStruct := &structpb.Struct{}
+	yaml.Unmarshal([]byte(v2SpecHelloWorld), pipelineSpecStruct)
+
+	apiRecurringRun := &apiv2.RecurringRun{
+		DisplayName:    "recurring_run_reconcile",
+		Mode:           apiv2.RecurringRun_ENABLE,
+		MaxConcurrency: 1,
+		Trigger: &apiv2.Trigger{
+			Trigger: &apiv2.Trigger_CronSchedule{CronSchedule: &apiv2.CronSchedule{
+				StartTime: timestamppb.New(time.Unix(1, 0)),
+				Cron:      "1 * * * *",
+			}},
+		},
+		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: pipelineSpecStruct},
+		RuntimeConfig: &apiv2.RuntimeConfig{
+			PipelineRoot: "model-pipeline-root",
+			Parameters: map[string]*structpb.Value{
+				"param1": structpb.NewStringValue("world"),
+			},
+		},
+		ExperimentId: "123e4567-e89b-12d3-a456-426655440000",
+	}
+
+	created, err := server.CreateRecurringRun(context.Background(), &apiv2.CreateRecurringRunRequest{RecurringRun: apiRecurringRun})
+	require.NoError(t, err)
+	if assert.NotNil(t, created.GetReconciliation()) {
+		assert.Equal(t, apiv2.RecurringRun_Reconciliation_PENDING, created.GetReconciliation().GetState())
+		assert.Equal(t, apiv2.RecurringRun_STATUS_UNSPECIFIED, created.GetReconciliation().GetObservedStatus())
+	}
+
+	// Simulate deleting the CR and disabling the recurring run via API -> reconciled DISABLED immediately.
+	job, err := manager.GetJob(created.RecurringRunId)
+	assert.Nil(t, err)
+	err = clients.SwfClient().ScheduledWorkflow("ns1").Delete(context.Background(), job.K8SName, &metav1.DeleteOptions{})
+	assert.Nil(t, err)
+	_, err = server.DisableRecurringRun(context.Background(), &apiv2.DisableRecurringRunRequest{RecurringRunId: created.RecurringRunId})
+	assert.Nil(t, err)
+
+	fetched, err := server.GetRecurringRun(context.Background(), &apiv2.GetRecurringRunRequest{RecurringRunId: created.RecurringRunId})
+	assert.Nil(t, err)
+	assert.Equal(t, apiv2.RecurringRun_DISABLED, fetched.GetStatus())
+	if assert.NotNil(t, fetched.GetReconciliation()) {
+		assert.Equal(t, apiv2.RecurringRun_Reconciliation_RECONCILED, fetched.GetReconciliation().GetState())
+		assert.Equal(t, apiv2.RecurringRun_DISABLED, fetched.GetReconciliation().GetObservedStatus())
+	}
 }
 
 func TestDeleteRecurringRun(t *testing.T) {

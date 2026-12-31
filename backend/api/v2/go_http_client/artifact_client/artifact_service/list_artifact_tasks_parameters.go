@@ -86,6 +86,9 @@ type ListArtifactTasksParams struct {
 	RunIds []string
 
 	// SortBy.
+	//
+	// Sort by a scalar field. Sorting by the JSON-valued producer field
+	// is not supported.
 	SortBy *string
 
 	// TaskIds.

@@ -272,12 +272,20 @@ func (d pauseArtifactReadDialect) SelectForShare(query string) string {
 // on a row lock. It fails if the waiting call returns first.
 func waitForLockWait(t *testing.T, db *sql.DB, driver string, done <-chan struct{}, callErr *error) {
 	t.Helper()
+	pollInterval := 10 * time.Millisecond
 	query := "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
 	if driver == "mysql" {
 		// A foreign-key check that waits shows up here but not in innodb_trx.
 		query = "SELECT COUNT(*) FROM performance_schema.data_lock_waits"
+		var version string
+		require.NoError(t, db.QueryRow("SELECT VERSION()").Scan(&version))
+		if strings.Contains(version, "MariaDB") {
+			query = "SELECT COUNT(*) FROM information_schema.INNODB_LOCK_WAITS"
+			// Allow MariaDB to refresh its InnoDB lock snapshot between polls.
+			pollInterval = 200 * time.Millisecond
+		}
 	}
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(pollInterval) {
 		select {
 		case <-done:
 			require.FailNow(t, "the input-link insert returned before it waited on a lock", "error: %v", *callErr)

@@ -700,3 +700,29 @@ func fetchProviderFromData(cases TestcaseData, name string) string {
 	}
 	return ""
 }
+
+func TestFileRootNeedsNoProviderConfig(t *testing.T) {
+	root, err := objectstore.SetLocalRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
+	rootURI := "file://" + filepath.ToSlash(root) + "/v2/artifacts"
+	config := Config{data: map[string]string{
+		configKeyDefaultPipelineRoot: rootURI,
+		"providers":                  "minio:\n  default:\n    endpoint: default-endpoint\n",
+	}}
+
+	session, err := config.GetStoreSessionInfo(rootURI + "/pipeline/run-1")
+	require.NoError(t, err)
+	assert.Equal(t, objectstore.SessionInfo{Provider: "file"}, session)
+
+	hasOverride, err := config.HasExplicitBucketOverride(rootURI + "/pipeline/run-1")
+	require.NoError(t, err)
+	assert.False(t, hasOverride)
+
+	underRoot, err := config.IsPathUnderDefaultPipelineRoot(rootURI + "/pipeline/run-1")
+	require.NoError(t, err)
+	assert.True(t, underRoot)
+}

@@ -13,6 +13,12 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
+// CreateTransferPipelineVersion restores specs already accepted by the source
+// server. Ordinary version creation continues to validate new submissions.
+func (k *PipelineStoreKubernetes) CreateTransferPipelineVersion(v *model.PipelineVersion) (*model.PipelineVersion, error) {
+	return k.createPipelineVersion(v, true)
+}
+
 // SetTransferDefaultVersion restores the source default after staging all
 // versions. The caller only invokes it for a newly staged, owned pipeline.
 func (k *PipelineStoreKubernetes) SetTransferDefaultVersion(pipelineID, versionID string) error {
@@ -76,7 +82,7 @@ func (k *PipelineStoreKubernetes) WalkTransferCatalog(ctx context.Context, names
 			if !owned {
 				continue
 			}
-			row, err := v.ToModel()
+			row, err := v.ToStoredModel()
 			if err != nil {
 				return err
 			}

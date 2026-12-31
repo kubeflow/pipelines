@@ -175,7 +175,7 @@ func TestCreateExperiment_Unauthorized(t *testing.T) {
 	assert.Contains(
 		t,
 		err.Error(),
-		"ermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
+		"PermissionDenied: User 'user@google.com' is not authorized",
 	)
 }
 
@@ -304,7 +304,7 @@ func TestGetExperiment_Unauthorized(t *testing.T) {
 	assert.Contains(
 		t,
 		err.Error(),
-		"PermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
+		"PermissionDenied: User 'user@google.com' is not authorized",
 	)
 }
 
@@ -472,7 +472,7 @@ func TestListExperiments_Unauthorized(t *testing.T) {
 	assert.Contains(
 		t,
 		err.Error(),
-		"PermissionDenied: User 'user@google.com' is not authorized with reason: this is not allowed",
+		"PermissionDenied: User 'user@google.com' is not authorized",
 	)
 }
 

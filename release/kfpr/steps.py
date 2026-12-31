@@ -1209,6 +1209,28 @@ def _update_uv_package_versions(root: Path, sdk_version: str) -> None:
     )
 
 
+def _update_kfp_local_versions(root: Path, sdk_version: str) -> None:
+    """Move kfp-local and the exact pins between it and the SDK to a version.
+
+    Checkouts from before kfp-local have none of these files.
+    """
+    _replace(
+        root / 'local/src/kfp_local/__init__.py',
+        r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{sdk_version}'",
+    )
+    _replace(
+        root / 'local/pyproject.toml',
+        r'"kfp==[^"]+"',
+        f'"kfp=={sdk_version}"',
+    )
+    _replace(
+        root / 'sdk/python/pyproject.toml',
+        r'"kfp-local==[^"]+"',
+        f'"kfp-local=={sdk_version}"',
+    )
+
+
 def _refresh_uv_release_packages(
     context: ReleaseContext, verify_pins: Callable[[], None] | None = None
 ) -> None:
@@ -1295,12 +1317,13 @@ _SDK_VERSION_PATTERN = r"__version__\s*=\s*['\"]([^'\"]+)['\"]"
 
 
 def _set_sdk_version(root: Path, version: str) -> None:
-    """Set the SDK package version and list it in the SDK docs version menu."""
+    """Set the version of the SDK and kfp-local, and update the docs menu."""
     _replace(
         root / 'sdk/python/kfp/version.py',
         _SDK_VERSION_PATTERN,
         f"__version__ = '{version}'",
     )
+    _update_kfp_local_versions(root, version)
     _update_sdk_docs_versions(root / 'docs/sdk/versions.json', version)
 
 
@@ -1794,6 +1817,8 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
 
 
 def _is_pypi_version_published(package: str, version: str) -> bool:
+    if package == 'kfp-local':
+        return not _missing_kfp_local_wheels(version)
     request = urllib.request.Request(
         f'https://pypi.org/pypi/{package}/{version}/json'
     )
@@ -1804,6 +1829,62 @@ def _is_pypi_version_published(package: str, version: str) -> bool:
             return False
         raise
     return response.status == 200
+
+
+# Platforms kfp-local is published for, by the prefix and suffix of the wheel's
+# platform tag. Must match publish-packages.yml.
+KFP_LOCAL_PLATFORMS = {
+    'Linux x86_64': ('manylinux', 'x86_64'),
+    'Linux aarch64': ('manylinux', 'aarch64'),
+    'macOS x86_64': ('macosx', 'x86_64'),
+    'macOS arm64': ('macosx', 'arm64'),
+}
+
+
+def _missing_kfp_local_wheels(version: str) -> list[str]:
+    """Name the platforms whose kfp-local wheel is not on PyPI.
+
+    Wheels are uploaded separately, so a version can be incomplete.
+    """
+    request = urllib.request.Request(
+        f'https://pypi.org/pypi/kfp-local/{version}/json'
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return list(KFP_LOCAL_PLATFORMS)
+        raise
+    tags = [
+        file['filename'].removesuffix('.whl').rsplit('-', 1)[-1]
+        for file in json.load(response)['urls']
+        if file['filename'].endswith('.whl')
+    ]
+    return [
+        platform
+        for platform, (system, machine) in KFP_LOCAL_PLATFORMS.items()
+        if not any(
+            tag.startswith(system) and tag.endswith('_' + machine)
+            for tag in tags
+        )
+    ]
+
+
+def _sdk_release_has_kfp_local(context: ReleaseContext) -> bool:
+    """Report whether the published SDK tag includes kfp-local."""
+    return (
+        'local'
+        in context.runner.capture(
+            [
+                'gh',
+                'api',
+                f'repos/{REPO}/contents?ref={context.metadata.sdk_tag}',
+                '--jq',
+                '.[].name',
+            ],
+            cwd=context.root,
+        ).splitlines()
+    )
 
 
 def _wait_for_pypi_packages(
@@ -1845,6 +1926,18 @@ def step_publish_sdks(context: ReleaseContext) -> None:
         if _sdk_release_is_consolidated(context)
         else ['kfp-pipeline-spec', 'kfp-server-api', 'kfp', 'kfp-kubernetes']
     )
+    if _sdk_release_has_kfp_local(context):
+        # Before the SDK, whose "local" extra needs this exact version.
+        packages.insert(packages.index('kfp'), 'kfp-local')
+        absent = _missing_kfp_local_wheels(context.metadata.tag)
+        if absent and len(absent) < len(KFP_LOCAL_PLATFORMS):
+            # Dispatching again would fail: PyPI refuses existing files.
+            raise RuntimeError(
+                f'kfp-local {context.metadata.tag} is on PyPI without its '
+                f'wheels for: {", ".join(absent)}. Rerun the failed jobs of '
+                'its publish-packages.yml run, which upload what that run '
+                'built, then resume publish-sdks.'
+            )
     missing = [
         package
         for package in packages

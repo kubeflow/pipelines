@@ -19,6 +19,7 @@ import tempfile
 import textwrap
 import unittest
 from logging import WARNING
+from typing import Any, Optional
 from unittest.mock import MagicMock, Mock, patch
 
 import kubernetes as k8s
@@ -1317,6 +1318,137 @@ class TestClientHealthzMaxAttempts(parameterized.TestCase):
         get_healthz.assert_not_called()
 
 
+@patch.object(
+    client.Client, '_load_context_setting_or_default', _no_cached_namespace
+)
+@patch(
+    'kfp.server_api.HealthzServiceApi.healthz_service_get_healthz',
+    return_value=kfp.server_api.V2GetHealthzResponse(multi_user=False),
+)
+class TestClientOfTheLocalInstallation(parameterized.TestCase):
+    """Tests ``Client(host='local')``."""
+
+    API = 'http://127.0.0.1:3002'
+    UI = 'http://127.0.0.1:3000'
+
+    def setUp(self):
+        super().setUp()
+        # A shell that pointed at something else before.
+        environment = patch.dict(os.environ, {}, clear=False)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop('KF_PIPELINES_ENDPOINT', None)
+        os.environ.pop('KF_PIPELINES_UI_ENDPOINT', None)
+
+    def _running(self, ui=UI):
+        return patch(
+            'kfp.client.local_installation.endpoints',
+            return_value=(self.API, ui),
+        )
+
+    def test_connects_to_the_running_installation(self, _):
+        with self._running() as endpoints:
+            local = client.Client(host='local')
+        endpoints.assert_called_once_with()
+        self.assertEqual(local._existing_config.host, self.API)
+        self.assertEqual(local._get_url_prefix(), self.UI)
+
+    def test_asks_no_cluster(self, _):
+        with (
+            self._running(),
+            patch.object(k8s.config, 'load_incluster_config') as in_cluster,
+            patch.object(k8s.config, 'load_kube_config') as kube_config,
+        ):
+            client.Client(host='local')
+        in_cluster.assert_not_called()
+        kube_config.assert_not_called()
+
+    def test_links_to_the_api_of_an_installation_without_a_ui(self, _):
+        with self._running(ui=None):
+            local = client.Client(host='local')
+        self.assertEqual(local._get_url_prefix(), self.API)
+
+    def test_does_not_link_to_the_ui_the_shell_pointed_at_before(self, _):
+        # It may belong to another installation.
+        os.environ['KF_PIPELINES_UI_ENDPOINT'] = 'https://kfp.example.com'
+        with self._running():
+            local = client.Client(host='local')
+        self.assertEqual(local._get_url_prefix(), self.UI)
+
+    def test_does_not_authenticate_as_for_the_deployment_the_shell_pointed_at(
+        self, _
+    ):
+        # Client IDs of another deployment must not trigger a Google sign-in.
+        os.environ['KF_PIPELINES_IAP_OAUTH2_CLIENT_ID'] = 'remote-client'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_ID'] = 'remote-app'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET'] = 'remote-secret'
+        with (
+            self._running(),
+            patch.object(auth, 'get_auth_token') as get_auth_token,
+        ):
+            local = client.Client(host='local')
+        get_auth_token.assert_not_called()
+        self.assertEqual(local._existing_config.host, self.API)
+        self.assertNotIn('authorization', local._existing_config.api_key)
+
+    def test_a_host_the_caller_names_still_authenticates_from_the_environment(
+        self, _
+    ):
+        os.environ['KF_PIPELINES_IAP_OAUTH2_CLIENT_ID'] = 'remote-client'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_ID'] = 'remote-app'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET'] = 'remote-secret'
+        with (
+            self._running(),
+            patch.object(
+                auth, 'get_auth_token', return_value=('token', False)
+            ) as get_auth_token,
+        ):
+            client.Client(host='https://kfp.example.com')
+        get_auth_token.assert_called_once_with(
+            'remote-client', 'remote-app', 'remote-secret'
+        )
+
+    def test_links_to_the_ui_host_the_caller_names(self, _):
+        with self._running():
+            local = client.Client(host='local', ui_host='http://ui.test')
+        self.assertEqual(local._get_url_prefix(), 'http://ui.test')
+
+    def test_is_also_named_by_the_environment(self, _):
+        # As "kfp --endpoint local run list" and KF_PIPELINES_ENDPOINT=local.
+        os.environ['KF_PIPELINES_ENDPOINT'] = 'local'
+        with self._running():
+            local = client.Client()
+        self.assertEqual(local._existing_config.host, self.API)
+
+    def test_a_host_the_caller_names_is_not_looked_up(self, _):
+        with self._running() as endpoints:
+            named = client.Client(host='http://127.0.0.1:4002')
+        endpoints.assert_not_called()
+        self.assertEqual(named._existing_config.host, 'http://127.0.0.1:4002')
+
+    def test_a_server_that_is_really_called_local_is_named_by_its_url(self, _):
+        with self._running() as endpoints:
+            named = client.Client(host='https://local')
+        endpoints.assert_not_called()
+        self.assertEqual(named._existing_config.host, 'https://local')
+
+    def test_reports_why_there_is_nothing_to_connect_to(self, get_healthz):
+        from kfp.client import local_installation
+
+        with patch(
+            'kfp.client.local_installation.endpoints',
+            side_effect=local_installation.LocalInstallationError(
+                'No local installation is running.'
+            ),
+        ):
+            with self.assertRaisesRegex(
+                local_installation.LocalInstallationError,
+                'No local installation is running',
+            ):
+                client.Client(host='local')
+        get_healthz.assert_not_called()
+
+
 class TestInverseProxyCredentials(parameterized.TestCase):
     def setUp(self):
         super().setUp()
@@ -1817,6 +1949,158 @@ class TestCreateJobConfigPipelineVersionReference(parameterized.TestCase):
                 cache_key=None,
                 pipeline_root=None,
             )
+
+
+class TestEnableCachingByReference(parameterized.TestCase):
+    """The server applies enable_caching for pipeline_id/version_id."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.client = client.Client(namespace='ns1')
+
+    @staticmethod
+    def _wire_runtime_config(
+        body: kfp.server_api.V2Run | kfp.server_api.V2RecurringRun,
+    ) -> dict:
+        return kfp.server_api.ApiClient().sanitize_for_serialization(
+            body.runtime_config
+        )
+
+    def _run_pipeline(self, **kwargs: Any) -> kfp.server_api.V2Run:
+        with patch.object(
+            self.client._run_api, 'run_service_create_run'
+        ) as mock_create:
+            self.client.run_pipeline(
+                job_name='run1', pipeline_id='p1', version_id='v1', **kwargs
+            )
+        return mock_create.call_args.kwargs['run']
+
+    def _create_recurring_run(
+        self, **kwargs: Any
+    ) -> kfp.server_api.V2RecurringRun:
+        with patch.object(
+            self.client._recurring_run_api,
+            'recurring_run_service_create_recurring_run',
+        ) as mock_create:
+            self.client.create_recurring_run(
+                job_name='recurring1',
+                pipeline_id='p1',
+                interval_second=3600,
+                **kwargs,
+            )
+        return mock_create.call_args.kwargs['recurring_run']
+
+    @parameterized.parameters(
+        (None, {'parameters': {}}),
+        (False, {'parameters': {}, 'enable_caching': False}),
+        (True, {'parameters': {}, 'enable_caching': True}),
+    )
+    def test_run_pipeline_sends_override(
+        self, enable_caching: Optional[bool], expected: dict
+    ) -> None:
+        run = self._run_pipeline(enable_caching=enable_caching)
+
+        self.assertEqual(self._wire_runtime_config(run), expected)
+
+    @parameterized.parameters(
+        (None, {'parameters': {}}),
+        (False, {'parameters': {}, 'enable_caching': False}),
+        (True, {'parameters': {}, 'enable_caching': True}),
+    )
+    def test_create_recurring_run_sends_override(
+        self, enable_caching: Optional[bool], expected: dict
+    ) -> None:
+        recurring_run = self._create_recurring_run(
+            enable_caching=enable_caching
+        )
+
+        self.assertEqual(self._wire_runtime_config(recurring_run), expected)
+
+    def test_package_submission_does_not_send_override(self) -> None:
+        # Inline specs are rewritten client-side, which keeps package
+        # submissions working against servers without the field.
+        @component
+        def echo(msg: str) -> str:
+            return msg
+
+        @pipeline(name='package-caching')
+        def package_pipeline() -> None:
+            echo(msg='hi')
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            package_path = os.path.join(tempdir, 'pipeline.yaml')
+            Compiler().compile(
+                pipeline_func=package_pipeline, package_path=package_path
+            )
+            with patch.object(
+                self.client._run_api, 'run_service_create_run'
+            ) as mock_create:
+                self.client.run_pipeline(
+                    job_name='run1',
+                    pipeline_package_path=package_path,
+                    enable_caching=False,
+                )
+
+        run = mock_create.call_args.kwargs['run']
+        self.assertNotIn('enable_caching', self._wire_runtime_config(run))
+        task = run.pipeline_spec['root']['dag']['tasks']['echo']
+        self.assertFalse(task['cachingOptions'].get('enableCache', False))
+
+    @staticmethod
+    def _unknown_field_error() -> kfp.server_api.ApiException:
+        error = kfp.server_api.ApiException(status=400, reason='Bad Request')
+        error.body = (
+            '{"code":3,"message":"proto: (line 1:120): unknown field '
+            '\\"enable_caching\\""}'
+        )
+        return error
+
+    def test_run_pipeline_old_server_raises_actionable_error(self) -> None:
+        with patch.object(
+            self.client._run_api,
+            'run_service_create_run',
+            side_effect=self._unknown_field_error(),
+        ) as mock_create:
+            with self.assertRaisesRegex(
+                RuntimeError, 'does not support enable_caching'
+            ):
+                self.client.run_pipeline(
+                    job_name='run1', pipeline_id='p1', enable_caching=False
+                )
+
+        # The override is never silently dropped by retrying without it.
+        mock_create.assert_called_once()
+
+    def test_create_recurring_run_old_server_raises_actionable_error(
+        self,
+    ) -> None:
+        with patch.object(
+            self.client._recurring_run_api,
+            'recurring_run_service_create_recurring_run',
+            side_effect=self._unknown_field_error(),
+        ) as mock_create:
+            with self.assertRaisesRegex(
+                RuntimeError, 'does not support enable_caching'
+            ):
+                self.client.create_recurring_run(
+                    job_name='recurring1',
+                    pipeline_id='p1',
+                    interval_second=3600,
+                    enable_caching=True,
+                )
+
+        mock_create.assert_called_once()
+
+    def test_unrelated_bad_request_is_not_rewritten(self) -> None:
+        error = kfp.server_api.ApiException(status=400, reason='Bad Request')
+        error.body = '{"code":3,"message":"invalid pipeline version"}'
+        with patch.object(
+            self.client._run_api, 'run_service_create_run', side_effect=error
+        ):
+            with self.assertRaises(kfp.server_api.ApiException):
+                self.client.run_pipeline(
+                    job_name='run1', pipeline_id='p1', enable_caching=False
+                )
 
 
 if __name__ == '__main__':

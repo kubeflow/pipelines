@@ -31,6 +31,11 @@ You will need the following installed in your environment:
 > MAC users have reported positive experiences using [Docker + Colima] when using Kind environments. Consider
 > using a similar setup if you are on a MAC and encountering issues with Docker VM.
 
+### Choose a development setup
+
+- To edit both the Go API server and the UI, follow [Run the frontend and backend locally](docs/local-full-stack.md).
+- To edit the UI against a backend running in Kind, continue below.
+
 ### Deploy KFP
 
 Clone and then deploy KFP:
@@ -42,8 +47,7 @@ make -C backend kind-cluster-agnostic
 ```
 
 The above command will deploy KFP in standalone mode.
-It uses sensible defaults (MySQL database) for quick setup. If you need to customize the backend configuration (e.g., use PostgreSQL instead of MySQL), please refer to the [backend README](../backend/README.md) for advanced deployment options using `dev-kind-cluster`.
-
+It uses MySQL by default.
 
 You can access the KFP UI by port-forwarding the KFP UI Kubernetes Service:
 
