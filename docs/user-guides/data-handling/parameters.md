@@ -130,13 +130,17 @@ Older backends reject the run when it is created.
 A list that contains a `dsl.OneOf` channel is rejected. Other lists that contain
 pipeline channels keep their earlier behavior: the list is compiled as a
 constant containing placeholder strings, and the compiler emits a warning.
-Their items reach the component as untyped strings, and they run on older
+Channel values in such a list reach the component as untyped placeholder
+strings, while ordinary values keep their authored type, and they run on older
 backends. This applies to lists with channels inside f-strings or dictionaries,
 list-valued channels, `dsl.Collected` members, channels incompatible with `T`,
 channels whose type the SDK can't check against `T` (such as items of a
-`dsl.ParallelFor` over an untyped list, or fields of a loop item), lists that
-contain `None`, and `List[T]` inputs whose `T` has no parameter type, such as
-`Any` or `Optional[str]`.
+`dsl.ParallelFor` over an untyped list, or a field of a loop item whose type
+isn't declared), lists that contain `None`, and `List[T]` inputs whose `T` has
+no parameter type, such as `Any` or `Optional[str]`. A loop item field with a
+declared type can be checked against `T` and compiles as a static list member
+when compatible, as does a scalar loop item field passed to an untyped `list`
+input.
 
 ### Output parameters
 

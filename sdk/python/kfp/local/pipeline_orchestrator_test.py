@@ -16,7 +16,7 @@
 import io as stdlib_io
 import os
 import unittest
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional
 from unittest import mock
 
 from kfp import dsl, local
@@ -1092,15 +1092,67 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
                 )
             )
             def static_list(name: str = 'other') -> str:
+                # A different suffix than the component default, so the
+                # result shows the static list was expanded, not the default.
                 return first_path(
-                    paths=[dsl.WORKSPACE_PATH_PLACEHOLDER + '/model', name]
+                    paths=[
+                        dsl.WORKSPACE_PATH_PLACEHOLDER + '/static-model',
+                        name,
+                    ]
                 ).output
 
-            for pipeline in [omitted_default, static_list]:
-                with self.subTest(pipeline=pipeline.name):
-                    self.assertEqual(
-                        pipeline().output, os.path.join(workspace_root, 'model')
-                    )
+            self.assertEqual(
+                omitted_default().output,
+                os.path.join(workspace_root, 'model'),
+            )
+            self.assertEqual(
+                static_list().output,
+                os.path.join(workspace_root, 'static-model'),
+            )
+
+    def test_overridden_workspace_default_without_workspace_root(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            workspace_root='',
+        )
+
+        @dsl.component
+        def first_path(
+            paths: List[str] = [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'],
+        ) -> str:
+            return paths[0]
+
+        @dsl.component
+        def first_scalar(
+            path: str = dsl.WORKSPACE_PATH_PLACEHOLDER + '/model',
+        ) -> str:
+            return path
+
+        # A used list default with a workspace placeholder also requires a
+        # configured workspace.
+        with self.assertRaisesRegex(RuntimeError, r'Workspace not configured'):
+            first_path()
+
+        workspace_config = dsl.PipelineConfig(
+            workspace=dsl.WorkspaceConfig(size='1Gi')
+        )
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def overridden() -> str:
+            return first_path(paths=['/data/override']).output
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def omitted_scalar() -> str:
+            return first_scalar().output
+
+        # The caller overrides the workspace default, so the run needs no
+        # workspace even though none is configured.
+        self.assertEqual(overridden().output, '/data/override')
+
+        # Actually using the default still requires a workspace.
+        with self.assertRaisesRegex(RuntimeError, r'Workspace not configured'):
+            omitted_scalar()
 
     def test_lists_expand_only_authored_workspace_paths(self):
         import tempfile
@@ -1174,6 +1226,27 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             ]
             self.assertEqual(forwarded(values=values).output, values)
             looped(batches=[[dsl.WORKSPACE_PATH_PLACEHOLDER + '/file']])
+
+    def test_optional_artifact_passed_to_unused_nested_pipeline(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def noop(text: str = 'hi'):
+            print(text)
+
+        @dsl.pipeline
+        def inner(d: Optional[Input[Dataset]] = None):
+            noop(text='inner ran')
+
+        @dsl.pipeline
+        def outer(d: Optional[Input[Dataset]] = None):
+            inner(d=d)
+
+        # No artifact is provided, and the nested pipeline does not use it.
+        outer()
 
     def test_docker_runner_workspace_functionality(self):
         import tempfile
