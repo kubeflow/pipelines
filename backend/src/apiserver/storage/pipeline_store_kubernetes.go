@@ -77,7 +77,19 @@ func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterConte
 
 	listOptions := []ctrlclient.ListOption{ctrlclient.UnsafeDisableDeepCopy}
 
-	if filterContext.ReferenceKey != nil && filterContext.Type == model.NamespaceResourceType {
+	scoped := filterContext != nil && filterContext.ReferenceKey != nil && filterContext.Type == model.NamespaceResourceType
+	if common.IsMultiUserMode() {
+		if !scoped || filterContext.ID == model.NoNamespace {
+			return nil, 0, "", util.NewInvalidInputError("Specify a namespace to list Kubernetes pipelines in multi-user mode")
+		}
+		// The API checks whether namespace is required. An omitted optional
+		// namespace requests shared pipelines, which this store cannot hold.
+		// Calling InNamespace("") would list every tenant instead.
+		if filterContext.ID == "" {
+			return []*model.Pipeline{}, 0, "", nil
+		}
+	}
+	if scoped {
 		listOptions = append(listOptions, ctrlclient.InNamespace(filterContext.ID))
 	}
 
@@ -304,7 +316,7 @@ func (k *PipelineStoreKubernetes) CreatePipelineAndPipelineVersion(pipeline *mod
 		return nil, nil, err
 	}
 
-	pipelineVersion, err = k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion)
+	pipelineVersion, err = k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion, false)
 	if err != nil {
 		message := fmt.Sprintf("%s The pipeline %q (ID %s) was created. Upload the corrected version to this pipeline.",
 			pipelineVersionCreateSizeMessage, pipeline.Name, pipeline.UUID)
@@ -412,12 +424,16 @@ func (k *PipelineStoreKubernetes) UpdatePipelineVersionStatus(pipelineVersionId 
 }
 
 func (k *PipelineStoreKubernetes) CreatePipelineVersion(pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error) {
+	return k.createPipelineVersion(pipelineVersion, false)
+}
+
+func (k *PipelineStoreKubernetes) createPipelineVersion(pipelineVersion *model.PipelineVersion, stored bool) (*model.PipelineVersion, error) {
 	pipeline, err := k.GetPipeline(pipelineVersion.PipelineId)
 	if err != nil {
 		return nil, err
 	}
 
-	return k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion)
+	return k.createPipelineVersionWithPipeline(context.TODO(), pipeline, pipelineVersion, stored)
 }
 
 // GetDefaultPipelineVersion returns spec.defaultVersionName when set, otherwise the newest version.
@@ -458,7 +474,7 @@ func (k *PipelineStoreKubernetes) GetDefaultPipelineVersion(pipelineID string) (
 		return nil, util.NewResourceNotFoundError("PipelineVersion", "Default")
 	}
 
-	return latestK8sPipelineVersion.ToModel()
+	return latestK8sPipelineVersion.ToStoredModel()
 }
 
 // ownedPipelineVersions lists the pipeline's versions in its own namespace and keeps those its
@@ -555,7 +571,7 @@ func resolveDefaultPipelineVersion(
 			defaultVersionName,
 		)
 	case 1:
-		return matches[0].ToModel()
+		return matches[0].ToStoredModel()
 	default:
 		return nil, util.NewFailedPreconditionError(
 			errDefaultVersionUnresolved,
@@ -582,7 +598,7 @@ func (k *PipelineStoreKubernetes) GetPipelineVersion(pipelineVersionId string) (
 		return nil, err
 	}
 
-	return pipelineVersion.ToModel()
+	return pipelineVersion.ToStoredModel()
 }
 
 // GetPipelineVersionByName returns a pipeline version by name under the given pipeline.
@@ -611,7 +627,7 @@ func (k *PipelineStoreKubernetes) getPipelineVersionByNameInNamespace(namespace,
 		}, &pipelineVersion)
 		if err == nil {
 			if pipelineVersion.IsOwnedByPipeline(pipelineID) {
-				return pipelineVersion.ToModel()
+				return pipelineVersion.ToStoredModel()
 			}
 			// Composite name exists but belongs to a different pipeline (hyphen
 			// collision). Fall through to bare-name lookup.
@@ -636,7 +652,7 @@ func (k *PipelineStoreKubernetes) getPipelineVersionByNameInNamespace(namespace,
 		return nil, util.NewResourceNotFoundError("PipelineVersion", versionName)
 	}
 
-	return pipelineVersion.ToModel()
+	return pipelineVersion.ToStoredModel()
 }
 
 func (k *PipelineStoreKubernetes) GetPipelineVersionWithStatus(pipelineVersionId string, status model.PipelineVersionStatus) (*model.PipelineVersion, error) {
@@ -687,7 +703,7 @@ func (k *PipelineStoreKubernetes) ListPipelineVersions(pipelineID string, opts *
 				continue
 			}
 		}
-		pipelineVersion, err := k8sPipelineVersion.ToModel()
+		pipelineVersion, err := k8sPipelineVersion.ToStoredModel()
 		if err != nil {
 			return nil, 0, "", err
 		}
@@ -870,6 +886,12 @@ func (k *PipelineStoreKubernetes) getK8sPipelineVersions(
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipelineVersion(ctx context.Context, pipelineVersionId string) (*v2beta1.PipelineVersion, error) {
+	// getK8sPipelineVersions treats an empty pipeline version ID as "no filter" and
+	// returns every pipeline version, so an empty ID must never select one of them.
+	if pipelineVersionId == "" {
+		return nil, util.NewResourceNotFoundError("PipelineVersion", pipelineVersionId)
+	}
+
 	pipelineVersions, err := k.getK8sPipelineVersions(ctx, "", pipelineVersionId)
 	if err != nil {
 		return nil, err
@@ -878,8 +900,12 @@ func (k *PipelineStoreKubernetes) getK8sPipelineVersion(ctx context.Context, pip
 	return &pipelineVersions.Items[0], nil
 }
 
-func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.Context, pipeline *model.Pipeline, pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error) {
-	k8sPipelineVersion, err := v2beta1.FromPipelineVersionModel(*pipeline, *pipelineVersion)
+func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.Context, pipeline *model.Pipeline, pipelineVersion *model.PipelineVersion, stored bool) (*model.PipelineVersion, error) {
+	fromModel := v2beta1.FromPipelineVersionModel
+	if stored {
+		fromModel = v2beta1.FromStoredPipelineVersionModel
+	}
+	k8sPipelineVersion, err := fromModel(*pipeline, *pipelineVersion)
 	if err != nil {
 		var userError *util.UserError
 		if errors.As(err, &userError) {
@@ -917,6 +943,9 @@ func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.
 		return nil, util.NewInternalServerError(err, "Failed to create the pipeline version")
 	}
 
+	if stored {
+		return k8sPipelineVersion.ToStoredModel()
+	}
 	return k8sPipelineVersion.ToModel()
 }
 

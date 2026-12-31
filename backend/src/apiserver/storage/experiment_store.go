@@ -351,7 +351,7 @@ func (s *ExperimentStore) DeleteExperimentUnless(id string, refuse func(tx *sql.
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to clear default experiment ID for experiment %v ", id)
 	}
-	err = s.resourceReferenceStore.DeleteResourceReferences(tx, id, model.RunResourceType)
+	err = s.resourceReferenceStore.DeleteResourceReferences(tx, id, model.ExperimentResourceType)
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete resource references from table for experiment %v ", id)

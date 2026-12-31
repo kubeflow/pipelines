@@ -18,6 +18,12 @@ Changelog
   Before upgrading, replace strings such as `"0x1538"` or `"5432.0"` with
   `5432` to avoid startup failure.
 
+- **New pipeline submissions** The API server rejects unknown Kubernetes
+  platform fields and invalid `pipelineInfo.name` values such as `My Pipeline`.
+  Use a name such as `my-pipeline` and remove unsupported fields before
+  submitting a new spec. Existing pipeline versions and recurring runs remain
+  readable, including during namespace export and import.
+
 - **SDK component builds:** When using `pip_index_urls`, supply each
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
   IPv6 with a port. The CLI rejects malformed entries before writing build files.

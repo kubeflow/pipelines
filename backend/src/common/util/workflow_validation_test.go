@@ -16,6 +16,7 @@ package util
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	argoerrors "github.com/argoproj/argo-workflows/v4/errors"
@@ -287,4 +288,50 @@ func TestWorkflowValidationBatches(t *testing.T) {
 		require.ErrorAs(t, NewWorkflow(wf).Validate(false, false), &argoError)
 		require.Equal(t, argoerrors.CodeBadRequest, argoError.Code())
 	})
+}
+
+func TestWorkflowValidationExitGateBatches(t *testing.T) {
+	w := validationLeafWorkflow()
+	w.Spec.Entrypoint = "main"
+	dag := &workflowapi.DAGTemplate{}
+	w.Spec.Templates = append(w.Spec.Templates, workflowapi.Template{Name: "main", DAG: dag})
+	for i := range validationBatchSize {
+		task := workflowapi.DAGTask{Name: fmt.Sprintf("stage-%d", i), Template: "echo"}
+		if i > 0 {
+			task.Depends = dag.Tasks[i-1].Name + ".Succeeded"
+		}
+		dag.Tasks = append(dag.Tasks, task)
+	}
+	const first = "(stage-0.Succeeded || stage-0.Failed || stage-0.Errored || stage-0.Skipped || stage-0.Omitted)"
+	last := dag.Tasks[len(dag.Tasks)-1].Name
+	clause := fmt.Sprintf("(%[1]s.Succeeded || %[1]s.Failed || %[1]s.Errored || %[1]s.Skipped || %[1]s.Omitted)", last)
+	gate := workflowapi.DAGTask{
+		Name: "cleanup", Template: "echo", Depends: first + " && " + clause,
+		Hooks: workflowapi.LifecycleHooks{workflowapi.ExitLifecycleEvent: {Template: "echo"}},
+	}
+	dag.Tasks = append(dag.Tasks, gate)
+	before := w.DeepCopy()
+	candidate, err := w.validationCopy()
+	require.NoError(t, err)
+	require.Equal(t, 3, len(candidate.Spec.Templates), "an exit gate should not force full DAG validation")
+	batch := candidate.Spec.Templates[2].DAG.Tasks
+	require.Len(t, batch, 1)
+	require.Empty(t, batch[0].Depends)
+	require.Equal(t, gate.Hooks, batch[0].Hooks)
+	require.NoError(t, w.Validate(false, false))
+	require.Equal(t, before, w.Workflow)
+
+	// A changed result or a different predecessor in any alternative needs
+	// Argo's full expression and ancestry checks.
+	for _, custom := range []string{
+		strings.Replace(gate.Depends, "stage-0.Failed", "stage-1.Failed", 1),
+		strings.Replace(gate.Depends, ".Omitted", ".Unknown", 1),
+		first + " && " + last + ".Succeeded",
+	} {
+		dag.Tasks[len(dag.Tasks)-1].Depends = custom
+		require.Nil(t, validationBatches(dag.Tasks))
+	}
+	dag.Tasks[len(dag.Tasks)-1] = gate
+	dag.Tasks[len(dag.Tasks)-1].When = "{{tasks.stage-0.status}} == Succeeded"
+	require.Nil(t, validationBatches(dag.Tasks), "keep data references in their original scope")
 }

@@ -591,3 +591,62 @@ func TestCompileRuntimeReferenceValidation(t *testing.T) {
 		})
 	}
 }
+
+func compiledExitGateDAG(tb testing.TB, n int) *wfapi.Workflow {
+	tb.Helper()
+	job := validationJob(tb, n, true)
+	root := job.PipelineSpec.Fields["root"].GetStructValue()
+	tasks := root.Fields["dag"].GetStructValue().Fields["tasks"].GetStructValue()
+	cleanup, err := structpb.NewValue(map[string]any{
+		"componentRef":   map[string]any{"name": "comp-resize"},
+		"triggerPolicy":  map[string]any{"strategy": "ALL_UPSTREAM_TASKS_COMPLETED"},
+		"dependentTasks": []any{"resize-0000", fmt.Sprintf("resize-%04d", n-1)},
+	})
+	require.NoError(tb, err)
+	tasks.Fields["cleanup"] = cleanup
+	wf, err := Compile(job, nil, nil)
+	require.NoError(tb, err)
+	return wf
+}
+
+func TestValidateCompiledExitGate(t *testing.T) {
+	base := compiledExitGateDAG(t, 40)
+	for _, tc := range []struct {
+		name   string
+		change func(*wfapi.DAGTask)
+		valid  bool
+	}{
+		{"valid", func(*wfapi.DAGTask) {}, true},
+		{"cycle", func(g *wfapi.DAGTask) { g.Depends = dependsAnyFinalState([]string{"resize-0000", g.Name}) }, false},
+		{"unknown predecessor", func(g *wfapi.DAGTask) { g.Depends = dependsAnyFinalState([]string{"missing", "resize-0039"}) }, false},
+		{"unknown result", func(g *wfapi.DAGTask) { g.Depends = strings.Replace(g.Depends, ".Failed", ".Unknown", 1) }, false},
+		{"custom expression", func(g *wfapi.DAGTask) { g.Depends = "resize-0000.Failed || resize-0039.Succeeded" }, true},
+		{"missing template", func(g *wfapi.DAGTask) { g.Template = "missing" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := base.DeepCopy()
+			tasks := wf.GetTemplateByName("root").DAG.Tasks
+			gate := &tasks[len(tasks)-2]
+			require.Equal(t, "cleanup-upstream-gate", gate.Name)
+			tc.change(gate)
+			before := wf.DeepCopy()
+			full := validate.Workflow(util.ArgoContext(), nil, nil, wf.DeepCopy(), nil, validate.Opts{})
+			require.Equal(t, tc.valid, full == nil, "full Argo validation: %v", full)
+			err := util.NewWorkflow(wf).Validate(false, false)
+			require.Equal(t, tc.valid, err == nil, "API validation: %v", err)
+			require.Equal(t, before, wf)
+		})
+	}
+}
+
+func BenchmarkWorkflowValidationExitGate(b *testing.B) {
+	for _, n := range []int{50, 200, 500} {
+		b.Run(fmt.Sprintf("cleanup-%d", n), func(b *testing.B) {
+			w := util.NewWorkflow(compiledExitGateDAG(b, n))
+			b.ReportAllocs()
+			for b.Loop() {
+				require.NoError(b, w.Validate(false, false))
+			}
+		})
+	}
+}
