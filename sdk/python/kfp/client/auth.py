@@ -54,6 +54,17 @@ def _unsafe_cache(reason: str) -> PermissionError:
     )
 
 
+def _lstat_if_reachable(path: str) -> Optional[os.stat_result]:
+    """Return None if this user cannot have a cache at the path.
+
+    A container may run without a usable home directory.
+    """
+    try:
+        return os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return None
+
+
 @contextmanager
 def _secure_credentials_directory(
     create: bool,
@@ -64,16 +75,14 @@ def _secure_credentials_directory(
     else:
         # Absence alone permits service-account fallback. An entry found
         # here still goes through all handle checks before any cache I/O.
-        try:
-            parent = os.lstat(directory)
-            if (
-                not stat.S_ISDIR(parent.st_mode)
-                or getattr(parent, 'st_file_attributes', 0)
-                & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            ):
-                raise _unsafe_cache('directory is a link or not a directory')
-            os.lstat(LOCAL_KFP_CREDENTIAL)
-        except FileNotFoundError:
+        parent = _lstat_if_reachable(directory)
+        if parent is not None and (
+            not stat.S_ISDIR(parent.st_mode)
+            or getattr(parent, 'st_file_attributes', 0)
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise _unsafe_cache('directory is a link or not a directory')
+        if parent is None or _lstat_if_reachable(LOCAL_KFP_CREDENTIAL) is None:
             yield None
             return
 
@@ -93,9 +102,16 @@ def _secure_credentials_directory(
             if info.st_uid != os.geteuid():
                 raise _unsafe_cache('directory is not owned by this user')
             # The directory also stores context and registry settings. Preserve
-            # existing traversal permissions but reject untrusted writers.
-            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-                raise _unsafe_cache('directory is writable by other users')
+            # existing traversal permissions but remove untrusted writers. Older
+            # SDKs created this directory with group write under umask 002.
+            untrusted = stat.S_IWGRP | stat.S_IWOTH
+            if info.st_mode & untrusted:
+                try:
+                    os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~untrusted)
+                except OSError as exc:
+                    raise _unsafe_cache(
+                        'directory is writable by other users'
+                    ) from exc
             yield fd
         finally:
             os.close(fd)

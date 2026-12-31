@@ -44,7 +44,8 @@ for end-of-life Python interpreters.
 
 The SDK stores user credentials for Identity-Aware Proxy in
 `~/.config/kfp/credentials.json`. Use a directory you own. On POSIX, keep the
-file at mode `0600` and remove group and other write access from the directory.
+file at mode `0600`. The SDK removes group and other write access from the
+directory when it uses the cache.
 On Windows, use a private directory under your own account. Saving replaces
 the file with an owner-only copy and does not preserve custom sharing grants.
 

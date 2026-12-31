@@ -18,6 +18,7 @@ import stat
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Type
 from unittest.mock import ANY, MagicMock, patch
 
 import google.auth.compute_engine.credentials
@@ -149,14 +150,53 @@ class TestAuth(parameterized.TestCase):
                 self.assertEqual(auth._read_local_credentials(), {'new': True})
             self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
 
-    def test_group_writable_cache_directory_is_rejected(self) -> None:
+    @parameterized.parameters((0o775, 0o755), (0o777, 0o755), (0o770, 0o750))
+    def test_other_writers_are_removed_from_cache_directory(
+        self, before: int, after: int
+    ) -> None:
+        if os.name != 'posix':
+            self.skipTest('POSIX permissions are required')
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / 'credentials.json'
+            cache.write_text('{"saved": true}')
+            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+                cache.parent.chmod(before)
+                self.assertEqual(
+                    auth._read_local_credentials(), {'saved': True}
+                )
+                self.assertEqual(
+                    stat.S_IMODE(cache.parent.stat().st_mode), after
+                )
+                cache.parent.chmod(before)
+                auth._write_local_credentials({'new': True})
+                self.assertEqual(auth._read_local_credentials(), {'new': True})
+                self.assertEqual(
+                    stat.S_IMODE(cache.parent.stat().st_mode), after
+                )
+
+    @parameterized.parameters(NotADirectoryError, PermissionError)
+    def test_unusable_home_allows_service_account(
+        self, error: Type[OSError]
+    ) -> None:
+        with (
+            patch.object(os, 'lstat', side_effect=error),
+            patch.object(auth, 'get_auth_token_from_sa', return_value='id'),
+        ):
+            self.assertEqual(
+                auth.get_auth_token('audience', None, None), ('id', False)
+            )
+
+    def test_cache_directory_that_stays_writable_is_rejected(self) -> None:
         if os.name != 'posix':
             self.skipTest('POSIX permissions are required')
         with tempfile.TemporaryDirectory() as home:
             cache = Path(home) / 'credentials.json'
             cache.write_text('{}')
             cache.parent.chmod(0o770)
-            with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
+            with (
+                patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)),
+                patch.object(os, 'fchmod', side_effect=OSError),
+            ):
                 with self.assertRaisesRegex(PermissionError, 'writable'):
                     auth._read_local_credentials()
                 with self.assertRaisesRegex(PermissionError, 'writable'):
@@ -281,8 +321,10 @@ class TestAuth(parameterized.TestCase):
             cache.parent.chmod(0o770)
             with patch.object(auth, 'LOCAL_KFP_CREDENTIAL', str(cache)):
                 self.assertEqual(auth._read_local_credentials(), {})
-                with self.assertRaises(PermissionError):
-                    auth._write_local_credentials({})
+                # Reading an absent cache leaves the directory alone.
+                self.assertEqual(
+                    stat.S_IMODE(cache.parent.stat().st_mode), 0o770
+                )
 
     def test_missing_cache_allows_service_account(self) -> None:
         if os.name != 'posix':
