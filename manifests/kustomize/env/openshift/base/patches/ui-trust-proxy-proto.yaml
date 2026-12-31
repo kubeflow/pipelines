@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-pipeline-ui
+spec:
+  template:
+    spec:
+      containers:
+        - name: ml-pipeline-ui
+          env:
+            # The Route preserves Host and overwrites X-Forwarded-Proto.
+            - name: UI_TRUST_PROXY_PROTO
+              value: 'true'

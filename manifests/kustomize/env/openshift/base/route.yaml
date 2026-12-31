@@ -5,6 +5,10 @@ metadata:
   namespace: kubeflow
   labels:
     app: ml-pipeline-ui
+  annotations:
+    # Overwrite client-supplied forwarded headers. The UI trusts
+    # X-Forwarded-Proto to learn that TLS ended at the router.
+    haproxy.router.openshift.io/set-forwarded-headers: replace
 spec:
   to:
     kind: Service

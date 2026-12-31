@@ -22,7 +22,8 @@ const proxyPaths = [
 
 const proxy = proxyPaths.reduce<Record<string, { target: string; changeOrigin: boolean }>>(
   (acc, prefix) => {
-    acc[prefix] = { target: proxyTarget, changeOrigin: true };
+    // The server compares Host with the browser Origin, including the Vite port.
+    acc[prefix] = { target: proxyTarget, changeOrigin: false };
     return acc;
   },
   {},

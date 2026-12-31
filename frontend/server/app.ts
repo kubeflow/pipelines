@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import { createCsrfGuard } from './csrf.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express, { Application, static as StaticHandler } from 'express';
@@ -222,6 +223,8 @@ function createUIServer(options: UIConfigs) {
     console.info(req.method + ' ' + req.originalUrl);
     next();
   });
+
+  app.use(createCsrfGuard(options.server));
 
   /** Healthz */
   registerHandler(
