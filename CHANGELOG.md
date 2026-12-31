@@ -59,6 +59,14 @@ Changelog
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
 
+- **Recurring-run cron fields:** A cron field that contains only commas is now
+  invalid. Most such schedules never ran, but one with an empty day-of-month
+  or day-of-week field could run on the other day field. For example,
+  `0 0 12 1 * ,` ran at noon on the first of each month. After upgrading, it
+  stops and the ScheduledWorkflow controller logs "Found invalid schedule".
+  Before upgrading, recreate these recurring runs with `*` in the empty field
+  to keep the same times, such as `0 0 12 1 * *`.
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance
