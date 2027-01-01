@@ -10638,6 +10638,19 @@ class TestContainerParameterOverrides(parameterized.TestCase):
         assert isinstance(process, graph_component.GraphComponent)
         self.pipeline = process
 
+    def test_component_default_error_names_component_input(self) -> None:
+        @dsl.container_component
+        def consume(items: list = [{'red'}]):
+            return dsl.ContainerSpec(image='alpine', command=['echo', items])
+
+        with self.assertRaisesRegex(
+            ValueError, "Component input 'items': Value must be"
+        ):
+
+            @dsl.pipeline
+            def process():
+                consume()
+
     def test_signature_default_checked_unless_overridden(self) -> None:
         @dsl.pipeline
         def with_default(items: list = {}):  # type: ignore[assignment]

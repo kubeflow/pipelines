@@ -629,6 +629,8 @@ def build_component_spec_for_task(
 
 def _build_component_spec_from_component_spec_structure(
     component_spec_struct: structures.ComponentSpec,
+    *,
+    is_pipeline: bool = False,
 ) -> pipeline_spec_pb2.ComponentSpec:
     """Builds ComponentSpec proto from ComponentSpec structure."""
     component_spec = pipeline_spec_pb2.ComponentSpec()
@@ -672,6 +674,7 @@ def _build_component_spec_from_component_spec_structure(
                     component_spec=component_spec,
                     input_name=input_name,
                     default_value=input_spec.default,
+                    is_pipeline=is_pipeline,
                 )
             if input_spec.description:
                 component_spec.input_definitions.parameters[
@@ -1170,6 +1173,8 @@ def _fill_in_component_input_default_value(
     component_spec: pipeline_spec_pb2.ComponentSpec,
     input_name: str,
     default_value: Optional[type_utils.PARAMETER_TYPES],
+    *,
+    is_pipeline: bool = False,
 ) -> None:
     """Fills in the default of component input parameter.
 
@@ -1177,6 +1182,7 @@ def _fill_in_component_input_default_value(
         component_spec: The ComponentSpec to update in place.
         input_name: The name of the input parameter.
         default_value: The default value of the input parameter.
+        is_pipeline: Whether the input belongs to the pipeline root.
     """
     if default_value is None:
         return
@@ -1204,9 +1210,8 @@ def _fill_in_component_input_default_value(
         try:
             value = to_protobuf_value(default_value)
         except ValueError as error:
-            raise ValueError(
-                f'Pipeline parameter {input_name!r}: {error}'
-            ) from error
+            kind = 'Pipeline parameter' if is_pipeline else 'Component input'
+            raise ValueError(f'{kind} {input_name!r}: {error}') from error
         component_spec.input_definitions.parameters[
             input_name
         ].default_value.CopyFrom(value)
@@ -1862,7 +1867,7 @@ def modify_pipeline_spec_with_override(
                         f'values {allowed!r}.'
                     )
             _fill_in_component_input_default_value(
-                pipeline_spec.root, input_name, input_value
+                pipeline_spec.root, input_name, input_value, is_pipeline=True
             )
         elif input_name in pipeline_spec.root.input_definitions.artifacts:
             raise NotImplementedError(
@@ -2756,7 +2761,9 @@ def create_pipeline_spec(
     pipeline_spec.schema_version = '2.1.0'
 
     pipeline_spec.root.CopyFrom(
-        _build_component_spec_from_component_spec_structure(component_spec)
+        _build_component_spec_from_component_spec_structure(
+            component_spec, is_pipeline=True
+        )
     )
 
     # TODO: add validation of returned outputs -- it's possible to return
