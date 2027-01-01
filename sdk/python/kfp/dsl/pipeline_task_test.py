@@ -534,7 +534,8 @@ class PipelineTaskTest(parameterized.TestCase):
             pass
 
         with self.assertRaisesRegex(
-                ValueError, 'set_env_variable only supports static values'):
+            ValueError, 'set_env_variable only supports static values'
+        ):
 
             @dsl.pipeline
             def my_pipeline(stage: str = 'dev'):
@@ -543,7 +544,8 @@ class PipelineTaskTest(parameterized.TestCase):
                 with dsl.Else():
                     second = emit()
                 show().set_env_variable(
-                    'TARGET', dsl.OneOf(first.output, second.output))
+                    'TARGET', dsl.OneOf(first.output, second.output)
+                )
 
     def test_set_env_variable_keeps_static_values(self):
 
