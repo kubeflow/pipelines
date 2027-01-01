@@ -109,7 +109,7 @@ You can use the `kfp dsl compile` command to compile pipelines or components def
   kfp dsl compile --py path/to/pipeline.py --output path/to/output.yaml --function my_component
   ```
 
-* To specify pipeline parameters, use the `--pipeline-parameters` argument and provide the parameters as JSON.
+* To specify pipeline parameters, use the `--pipeline-parameters` argument and provide the parameters as a JSON object.
 
   ```shell
   kfp dsl compile [PATH_TO_INPUT_PYTHON] --output [PATH_TO_OUTPUT_YAML] --pipeline-parameters [PIPELINE_PARAMETERS_JSON]
