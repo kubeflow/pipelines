@@ -113,7 +113,7 @@ func (r *ResourceManager) recurringRunReportPipelineSpec(job *model.Job, executi
 	}
 	// CreateRun stores the manifest with the recurring run's enable_caching
 	// override applied, so a recovered run must store the same manifest.
-	manifest, err := template.ApplyCachingOverride([]byte(version.PipelineSpec), source.EnableCaching)
+	manifest, err := (template.TemplateOptions{StoredSpec: true}).ApplyCachingOverride([]byte(version.PipelineSpec), source.EnableCaching)
 	if err != nil {
 		return source, util.Wrapf(err, "Failed to restore the selected pipeline source for recurring run %s", runID)
 	}

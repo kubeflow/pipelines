@@ -15,6 +15,7 @@
 package util
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/go-openapi/runtime"
@@ -159,6 +160,16 @@ func NewUnavailableServerError(err error, messageFormat string, a ...interface{}
 // NewPublicStatusError preserves a caller-safe gRPC status at the API boundary.
 func NewPublicStatusError(code codes.Code, message string) *UserError {
 	return newUserError(errors.New(message), message, code)
+}
+
+// ContextError returns nil for an active context. Otherwise it maps ctx.Err()
+// to a gRPC status while keeping the original error available to errors.Is.
+func ContextError(ctx context.Context) error {
+	err := ctx.Err()
+	if err == nil {
+		return nil
+	}
+	return newUserError(err, err.Error(), status1.FromContextError(err).Code())
 }
 
 // NewUnavailableError returns a caller-safe, actionable retry message.

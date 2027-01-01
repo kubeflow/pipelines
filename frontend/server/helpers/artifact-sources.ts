@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-export const ARTIFACT_SOURCES = ['minio', 's3', 'gcs', 'http', 'https', 'volume'] as const;
+export const ARTIFACT_SOURCES = ['minio', 's3', 'gcs', 'http', 'https', 'volume', 'file'] as const;
 export type ArtifactSource = (typeof ARTIFACT_SOURCES)[number];
 
 export const LAUNCHER_ARTIFACT_SOURCES = [
@@ -51,3 +51,6 @@ export function buildArtifactUri(source: string, bucket: string, key: string): s
   const scheme = source === 'gcs' ? 'gs' : source;
   return `${scheme}://${bucket}/${key}`;
 }
+
+/** Placeholder bucket for file:// artifacts, whose key is the path without its leading slash. */
+export const FILE_ARTIFACT_BUCKET = 'local';

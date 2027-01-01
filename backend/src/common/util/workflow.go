@@ -30,7 +30,6 @@ import (
 	"github.com/argoproj/argo-workflows/v4/pkg/client/informers/externalversions/workflow/v1alpha1"
 	argologging "github.com/argoproj/argo-workflows/v4/util/logging"
 	"github.com/argoproj/argo-workflows/v4/workflow/common"
-	"github.com/argoproj/argo-workflows/v4/workflow/packer"
 	"github.com/argoproj/argo-workflows/v4/workflow/validate"
 	"github.com/golang/glog"
 	exec "github.com/kubeflow/pipelines/backend/src/common"
@@ -1088,10 +1087,6 @@ func (w *Workflow) Validate(lint, ignoreEntrypoint bool) error {
 		IgnoreEntrypoint:           ignoreEntrypoint,
 		WorkflowTemplateValidation: false, // not used by kubeflow
 	})
-}
-
-func (w *Workflow) Decompress() error {
-	return packer.DecompressWorkflow(ArgoContext(), w.Workflow)
 }
 
 func ArgoContext() context.Context {

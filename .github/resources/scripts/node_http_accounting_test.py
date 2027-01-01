@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,72 @@ HELPER = Path(__file__).with_name('node_http_accounting.cjs')
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
 class TransportAccountingTest(unittest.TestCase):
+    def test_only_exhausted_primary_artifact_gets_report_a_reset(self):
+        script = r"""
+const dc = require('node:diagnostics_channel');
+const request = {origin:'https://api.github.com', path:process.argv[1], method:'GET'};
+const headers = Object.entries({'x-ratelimit-remaining': process.argv[2],
+ 'x-ratelimit-resource':'core', 'x-ratelimit-reset':'1900000928',
+ 'retry-after':process.argv[4]}).flat().map(s => Buffer.from(s));
+Date.now = () => 1900000000000;
+dc.channel('undici:request:create').publish({request});
+dc.channel('undici:request:headers').publish({request, response:{statusCode:Number(process.argv[3]), headers}});
+process.exit(1);
+"""
+        artifact = '/repos/org/project/actions/artifacts/1/zip'
+        for path, remaining, code, delay, attempt, expected in [
+            (
+                artifact,
+                '0',
+                '403',
+                '3',
+                'primary',
+                'artifact-retry-at=1900000928',
+            ),
+            (
+                artifact,
+                '0',
+                '429',
+                '950',
+                'primary',
+                'artifact-retry-at=1900000950',
+            ),
+            (artifact, '0', '403', '3', 'retry', ''),
+            (artifact, '1', '403', '3', 'primary', ''),
+            (artifact, '0', '404', '3', 'primary', ''),
+            ('/repos/org/project/pulls/1', '0', '403', '3', 'primary', ''),
+        ]:
+            with (
+                self.subTest(path=path, code=code, attempt=attempt),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                output = Path(temp) / 'out'
+                output.touch()
+                result = subprocess.run(
+                    [
+                        'node',
+                        '--require',
+                        str(HELPER),
+                        '-e',
+                        script,
+                        path,
+                        remaining,
+                        code,
+                        delay,
+                    ],
+                    env={
+                        **os.environ,
+                        'GITHUB_API_URL': 'https://api.github.com',
+                        'CI_HTTP_ACCOUNTING_SCOPE': f'artifact_{attempt}',
+                        'GITHUB_OUTPUT': str(output),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(output.read_text().strip(), expected)
+
     def exercise(self, enabled=True):
         script = r"""
 const http = require('node:http');

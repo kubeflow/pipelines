@@ -121,6 +121,11 @@ archives also have limits of 1,000 completed runs, 20,000 history rows, and
 10,000 catalog/schedule objects. Narrow time ranges for history limits; the
 complete catalog must fit in one archive.
 
+The API server interrupts a stalled export if a 32 KiB write takes two minutes.
+Each completed write restarts the timer. The download can take longer than two
+minutes overall. If a download stops early, discard the partial file and retry
+the export. Canceling a download also releases the transfer slot once the write stops.
+
 Validation does not create Kubernetes resources or write MLMD. A real import can
 stage catalog objects, **disabled** schedule objects and (on 2.18) metadata before
 its SQL commit. These systems cannot commit atomically. If interrupted, staged

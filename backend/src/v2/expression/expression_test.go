@@ -81,6 +81,63 @@ func TestSelect(t *testing.T) {
 		input:      structpb.NewStructValue(struct2),
 		expression: "struct_value.nested.b",
 		output:     structpb.NewStringValue("B"),
+	}, {
+		name:       "select_map_result",
+		input:      structpb.NewStringValue("[1, 2, 3]"),
+		expression: "parseJson(string_value).map(x, x * 2.0)",
+		output:     mustValue(t, []interface{}{2.0, 4.0, 6.0}),
+	}, {
+		name:       "select_filter_result",
+		input:      structpb.NewStringValue("[1, 2, 3]"),
+		expression: "parseJson(string_value).filter(x, x > 1.0)",
+		output:     mustValue(t, []interface{}{2.0, 3.0}),
+	}, {
+		name:       "select_list_literal",
+		input:      structpb.NewStringValue(""),
+		expression: "[1, 'a', true]",
+		output:     mustValue(t, []interface{}{1.0, "a", true}),
+	}, {
+		name:       "select_map_literal_with_nested_list",
+		input:      structpb.NewStringValue("[1, 2]"),
+		expression: "{'items': parseJson(string_value).map(x, {'v': x})}",
+		output: mustValue(t, map[string]interface{}{
+			"items": []interface{}{
+				map[string]interface{}{"v": 1.0},
+				map[string]interface{}{"v": 2.0},
+			},
+		}),
+	}, {
+		name:       "select_map_with_non_string_keys",
+		input:      structpb.NewStringValue(""),
+		expression: "{1: 'a'}",
+		err:        "failed to convert result to protobuf.Value",
+	}, {
+		// Shared sublists are copied on conversion, so each level doubles the result.
+		name:       "select_chained_map_with_shared_sublists",
+		input:      structpb.NewStringValue(""),
+		expression: "[0].map(a, [a, a]).map(a, [a, a])",
+		output:     mustValue(t, []interface{}{[]interface{}{[]interface{}{0.0, 0.0}, []interface{}{0.0, 0.0}}}),
+	}, {
+		name:       "select_concatenated_list_keeps_number_encoding",
+		input:      structpb.NewStringValue("[1]"),
+		expression: "parseJson(string_value) + [9007199254740993]",
+		output:     mustValue(t, []interface{}{1.0, 9007199254740992.0}),
+	}, {
+		name:       "select_large_int_scalar_is_a_number",
+		input:      structpb.NewStringValue(""),
+		expression: "9007199254740993",
+		output:     structpb.NewNumberValue(9007199254740992),
+	}, {
+		// CEL's JSON conversion keeps integers above 2^53 exact, as strings.
+		name:       "select_large_int_in_cel_list_is_a_string",
+		input:      structpb.NewStringValue(""),
+		expression: "[1, 9007199254740993]",
+		output:     mustValue(t, []interface{}{1.0, "9007199254740993"}),
+	}, {
+		name:       "select_bytes_in_cel_list_are_base64",
+		input:      structpb.NewStringValue(""),
+		expression: "[b'ab']",
+		output:     mustValue(t, []interface{}{"YWI="}),
 	}}
 	for _, test := range tt {
 		name := test.name
@@ -173,7 +230,7 @@ func TestCondition(t *testing.T) {
 	for _, test := range tt {
 		name := test.name
 		if name == "" {
-			name = fmt.Sprintf("expr.Condition(condition=%q, {%+v})", test.input, test.condition)
+			name = fmt.Sprintf("expr.Condition(condition=%q, {%+v})", test.condition, test.input)
 		}
 		t.Run(name, func(t *testing.T) {
 			expr, err := expression.New()
@@ -198,4 +255,13 @@ func TestCondition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustValue(t *testing.T, v interface{}) *structpb.Value {
+	t.Helper()
+	value, err := structpb.NewValue(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
 }

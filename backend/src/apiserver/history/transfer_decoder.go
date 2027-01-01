@@ -5,6 +5,7 @@ package history
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,11 +28,59 @@ type namespaceDecoder struct {
 // DecodeNamespace reads a namespace archive one row at a time. Shared limits
 // apply before allocating rows, including rows in subsequent history entries.
 func DecodeNamespace(archive []byte) (*NamespaceBundle, error) {
-	if len(archive) > transfer.MaxArchiveBytes {
-		return nil, util.NewInvalidInputError("Archive exceeds 256 MiB. Narrow the completion time window")
+	return DecodeNamespaceFrom(context.Background(), bytes.NewReader(archive))
+}
+
+type archiveReader struct {
+	ctx    context.Context
+	source io.LimitedReader
+	err    error
+}
+
+func (r *archiveReader) Read(p []byte) (int, error) {
+	if r.err == nil {
+		r.err = r.ctx.Err()
 	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.source.Read(p)
+	r.err = err
+	return n, err
+}
+
+// DecodeNamespaceFrom decodes the upload incrementally and requires a clean EOF
+// before the caller can stage any resources.
+func DecodeNamespaceFrom(ctx context.Context, src io.Reader) (*NamespaceBundle, error) {
+	return decodeNamespace(ctx, src, transfer.MaxArchiveBytes)
+}
+
+func decodeNamespace(ctx context.Context, src io.Reader, maxBytes int64) (*NamespaceBundle, error) {
+	const tooLarge = "Archive exceeds 256 MiB. Narrow the completion time window"
+	// Preserve immediate rejection for callers that already have the bytes.
+	if buf, ok := src.(*bytes.Reader); ok && int64(buf.Len()) > maxBytes {
+		return nil, util.NewInvalidInputError(tooLarge)
+	}
+	input := &archiveReader{ctx: ctx, source: io.LimitedReader{R: src, N: maxBytes + 1}}
+	b, err := decodeNamespaceJSON(input)
+	// A Reader can return the last bytes and a transport error together.
+	// Check the original error even when the JSON decoder accepted the bytes.
+	switch {
+	case input.source.N == 0:
+		return nil, util.NewInvalidInputError(tooLarge)
+	case input.err != nil && input.err != io.EOF:
+		return nil, &transfer.ArchiveReadError{Err: input.err}
+	case ctx.Err() != nil:
+		return nil, &transfer.ArchiveReadError{Err: ctx.Err()}
+	case input.source.N == maxBytes+1:
+		return nil, util.NewInvalidInputError("Select a nonempty transfer archive")
+	}
+	return b, err
+}
+
+func decodeNamespaceJSON(archive io.Reader) (*NamespaceBundle, error) {
 	d := &namespaceDecoder{
-		Decoder: json.NewDecoder(bytes.NewReader(archive)),
+		Decoder: json.NewDecoder(archive),
 		objects: transferRowLimit{MaxTransferObjects, "catalog and schedule objects"},
 		runs:    transferRowLimit{MaxTransferRuns, "completed runs"},
 		rows:    transferRowLimit{MaxTransferRows, "history rows"},
@@ -60,9 +109,9 @@ func DecodeNamespace(archive []byte) (*NamespaceBundle, error) {
 		case "schedules":
 			return decodeTransferRows(d, &d.objects, &b.Schedules)
 		case "pipelinetags":
-			return d.Decode(&b.PipelineTags)
+			return decodeTransferRows(d, nil, &b.PipelineTags)
 		case "versiontags":
-			return d.Decode(&b.VersionTags)
+			return decodeTransferRows(d, nil, &b.VersionTags)
 		case "entries":
 			d.rows.remaining = MaxTransferRows
 			return decodeTransferRows(d, &d.runs, &b.Entries)
@@ -109,9 +158,11 @@ func decodeTransferObject(d *json.Decoder, field func(string) error) error {
 }
 
 func decodeTransferRows[T any](d *namespaceDecoder, limit *transferRowLimit, out *[]T) error {
-	// A repeated JSON array field replaces the previous slice. Count only
-	// rows in the resulting bundle, as ValidateNamespace does.
-	limit.remaining += len(*out)
+	// Tags have no separate row limit. For counted collections a repeated
+	// field replaces the previous slice, so only charge the resulting rows.
+	if limit != nil {
+		limit.remaining += len(*out)
+	}
 	token, err := d.Token()
 	if err != nil {
 		return err
@@ -126,10 +177,12 @@ func decodeTransferRows[T any](d *namespaceDecoder, limit *transferRowLimit, out
 	var empty T
 	rows := []T{}
 	for d.More() {
-		if limit.remaining == 0 {
-			return util.NewInvalidInputError("Archive exceeds the limit for %s. Reduce the archive size", limit.name)
+		if limit != nil {
+			if limit.remaining == 0 {
+				return util.NewInvalidInputError("Archive exceeds the limit for %s. Reduce the archive size", limit.name)
+			}
+			limit.remaining--
 		}
-		limit.remaining--
 		rows = append(rows, empty)
 		if err := d.decodeRow(&rows[len(rows)-1]); err != nil {
 			return err

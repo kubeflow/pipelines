@@ -24,6 +24,7 @@ HEAD = 'a' * 40
 OTHER = 'b' * 40
 BRANCH = 'gh-readonly-queue/main/pr-7-abcdef'
 PATH = '.github/workflows/frontend.yml'
+NOT_QUEUED = 'Cannot cancel a workflow run that has not been queued yet.'
 
 
 def run(**changes):
@@ -45,7 +46,7 @@ def cleanup(**options):
 const gate = require(process.argv[1]);
 const root = require('node:path').resolve(require('node:path').dirname(process.argv[1]), '../../..');
 const f = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const calls = [], cancelled = [];
+const calls = [], cancelled = [], messages = [];
 let refIndex = 0;
 let conflictedRun;
 const github = {rest: {
@@ -60,7 +61,9 @@ const github = {rest: {
       calls.push(['cancel',o]);
       if (f.cancelError === o.run_id) {
         conflictedRun = o.run_id;
-        throw Object.assign(new Error('cancellation rejected'), {status:f.cancelStatus});
+        throw Object.assign(new Error('cancellation rejected'), {
+          status:f.cancelStatus, response:{data:{message:f.cancelMessage}},
+        });
       }
       cancelled.push(o.run_id);
     }},
@@ -86,10 +89,10 @@ const github = {rest: {
  try {
    if (gate.cancelObsoleteCandidates) await gate.cancelObsoleteCandidates({github,
      context:{repo:{owner:'owner',repo:'repo'},eventName:f.event,
-       payload:{workflow_run:f.trigger}},core:{info:()=>{}},
+       payload:{workflow_run:f.trigger}},core:{info:message=>messages.push(message)},
      root:f.omitRoot ? undefined : root, branches:['main','release-2.18'], workflowPaths:f.localInventory ? undefined : new Set(['.github/workflows/frontend.yml'])});
  } catch(e) {error=e.message;}
- console.log(JSON.stringify({cancelled,calls,error}));
+ console.log(JSON.stringify({cancelled,calls,error,messages}));
 })();
 """
     result = subprocess.run(
@@ -221,6 +224,55 @@ class CleanupTest(unittest.TestCase):
                     ],
                     ['run', 'cancel', 'run'],
                 )
+                self.assertEqual(result['cancelled'], [])
+
+    def test_not_queued_conflict_defers_only_the_waiting_attempt(self):
+        first = dict(run(), status='queued')
+        second = dict(run(), id=first['id'] + 1)
+        for status in ('queued', 'requested', 'waiting', 'pending'):
+            with self.subTest(status=status):
+                result = cleanup(
+                    runs=[first, second],
+                    cancelError=first['id'],
+                    cancelStatus=409,
+                    cancelMessage=NOT_QUEUED,
+                    afterConflict=dict(first, status=status),
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['cancelled'], [second['id']])
+                self.assertEqual(
+                    [
+                        kind
+                        for kind, args in result['calls']
+                        if args.get('run_id') == first['id']
+                    ],
+                    ['run', 'cancel', 'run'],
+                )
+                self.assertIn(
+                    f'Deferring cancellation of obsolete queue workflow run {first["id"]}',
+                    result['messages'][0],
+                )
+
+    def test_not_queued_conflict_requires_matching_valid_waiting_run(self):
+        candidate = dict(run(), status='queued')
+        for message, changes in [
+            ('Other conflict', {}),
+            (NOT_QUEUED, {'status': 'in_progress'}),
+            (NOT_QUEUED, {'status': 'unknown'}),
+            (NOT_QUEUED, {'conclusion': 'failure'}),
+            (NOT_QUEUED, {'run_attempt': 2}),
+            (NOT_QUEUED, {'head_sha': OTHER}),
+            (NOT_QUEUED, {'created_at': None}),
+        ]:
+            with self.subTest(message=message, changes=changes):
+                result = cleanup(
+                    runs=[candidate],
+                    cancelError=candidate['id'],
+                    cancelStatus=409,
+                    cancelMessage=message,
+                    afterConflict={**candidate, **changes},
+                )
+                self.assertIn('cancellation rejected', result['error'])
                 self.assertEqual(result['cancelled'], [])
 
     def test_cancel_conflict_rejects_active_malformed_or_different_attempt(

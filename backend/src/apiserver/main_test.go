@@ -1036,6 +1036,27 @@ func TestInitConfigRejectsInvalidWorkflowIdentityMode(t *testing.T) {
 	assert.Contains(t, err.Error(), common.WorkflowIdentityMode)
 }
 
+func TestBuildHTTPRouter_UploadsRequirePOST(t *testing.T) {
+	unexpected := func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s %s reached the upload handler or gateway", r.Method, r.URL.Path)
+	}
+	deps := newNoOpHTTPRouterDeps()
+	deps.UploadPipeline, deps.UploadPipelineVersion = unexpected, unexpected
+	router := buildHTTPRouter(deps, http.HandlerFunc(unexpected), "database")
+	for _, prefix := range []string{canonicalAPIPath, legacyAPIPath} {
+		for _, path := range []string{"/pipelines/upload", "/pipelines/upload_version"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions} {
+				t.Run(method+" "+prefix+path, func(t *testing.T) {
+					recorder := httptest.NewRecorder()
+					router.ServeHTTP(recorder, httptest.NewRequest(method, prefix+path, nil))
+					require.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
+					require.Equal(t, http.MethodPost, recorder.Header().Get("Allow"))
+				})
+			}
+		}
+	}
+}
+
 func TestBuildHTTPRouter_RunLogRequiresGET(t *testing.T) {
 	deps := newNoOpHTTPRouterDeps()
 	deps.ReadRunLog = func(http.ResponseWriter, *http.Request) { t.Error("POST reached run log streaming handler") }

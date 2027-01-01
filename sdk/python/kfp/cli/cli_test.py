@@ -29,6 +29,8 @@ from absl.testing import parameterized
 from click import testing
 
 from kfp.cli import cli, compile_, output, pipeline
+from kfp.cli import run as run_cli
+from kfp.client import local_installation
 from kfp.dsl import pipeline_context
 
 
@@ -289,6 +291,32 @@ class TestCliVersion(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         matches = re.match(r'^kfp \d+\.\d+\.\d+.*', result.output)
         self.assertTrue(matches)
+
+
+class TestCliOfTheLocalInstallation(unittest.TestCase):
+    """Tests ``kfp --endpoint local``."""
+
+    def setUp(self):
+        runner = testing.CliRunner()
+        self.invoke = functools.partial(runner.invoke, cli=cli.cli, obj={})
+
+    def test_says_why_there_is_nothing_to_connect_to(self):
+        with mock.patch(
+            'kfp.client.local_installation.endpoints',
+            side_effect=local_installation.LocalInstallationError(
+                'No local installation is running. Start one with '
+                '"kfp local ui" or "kfp local server".'
+            ),
+        ):
+            result = self.invoke(args=['--endpoint', 'local', 'run', 'list'])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn('No local installation is running', result.output)
+        self.assertIn('kfp local ui', result.output)
+        # A reason to act on, not a failure of the command.
+        self.assertNotIn('Traceback', result.output)
+        self.assertNotIsInstance(
+            result.exception, local_installation.LocalInstallationError
+        )
 
 
 class TestPipelineVersionCommands(unittest.TestCase):
@@ -786,6 +814,44 @@ def iris_pipeline():
             with open(output_file.name, 'r') as f:
                 doc = yaml.safe_load(f)
             self.assertIn('pipelineInfo', doc)
+
+
+class TestDisplayRunWatch(parameterized.TestCase):
+    def setUp(self):
+        self.client = mock.Mock()
+        patcher = mock.patch('kfp.cli.run.output.print_output')
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        sleep_patcher = mock.patch('kfp.cli.run.time.sleep')
+        self.addCleanup(sleep_patcher.stop)
+        sleep_patcher.start()
+
+    def test_watch_keeps_polling_while_paused(self):
+        # A paused run can be resumed, so watching must not stop on PAUSED.
+        self.client.get_run.side_effect = [
+            mock.Mock(state='RUNNING'),
+            mock.Mock(state='PAUSED'),
+            mock.Mock(state='SUCCEEDED'),
+        ]
+
+        run_cli.display_run(
+            self.client, 'run-id', watch=True, output_format='table'
+        )
+
+        self.assertEqual(self.client.get_run.call_count, 3)
+
+    @parameterized.parameters('SUCCEEDED', 'SKIPPED', 'FAILED', 'CANCELED')
+    def test_watch_stops_on_terminal_state(self, state):
+        self.client.get_run.side_effect = [
+            mock.Mock(state='RUNNING'),
+            mock.Mock(state=state),
+        ]
+
+        run_cli.display_run(
+            self.client, 'run-id', watch=True, output_format='table'
+        )
+
+        self.assertEqual(self.client.get_run.call_count, 2)
 
 
 if __name__ == '__main__':

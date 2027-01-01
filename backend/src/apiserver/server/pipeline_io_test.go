@@ -173,9 +173,29 @@ func TestPipelineUploadLocalReadFailure(t *testing.T) {
 			response := httptest.NewRecorder()
 			tc.handler(response, req)
 			require.Equal(t, http.StatusInternalServerError, response.Code)
+			require.Contains(t, response.Body.String(), "failed to read the uploaded pipeline. Retry later")
+			require.NotContains(t, response.Body.String(), syscall.ENOENT.Error())
 			require.NotContains(t, response.Body.String(), os.TempDir())
+
+			// A configured read can also fail after opening the multipart file.
+			t.Setenv(common.MaxPipelineUploadBytesEnv, "private-invalid-limit")
+			invalid := uploadPipeline(tc.path, bytes.NewReader(body.Bytes()), writer, tc.handler)
+			require.Equal(t, http.StatusInternalServerError, invalid.Code)
+			require.JSONEq(t, response.Body.String(), invalid.Body.String())
 		})
 	}
+}
+
+func TestPipelineUploadReadDiagnostics(t *testing.T) {
+	// Capture glog in a subprocess so the server's stderr stays untouched.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPipelineUploadLocalReadFailure$", "-logtostderr")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	for _, cause := range []string{common.MaxPipelineUploadBytesEnv, syscall.ENOENT.Error()} {
+		require.Equal(t, 2, strings.Count(string(output), cause), "each upload route should log %q once", cause)
+	}
+	require.NotContains(t, string(output), "private-invalid-limit")
+	require.NotContains(t, string(output), "multipart-")
 }
 
 func TestPipelineIODiagnostics(t *testing.T) {

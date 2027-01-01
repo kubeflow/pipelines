@@ -29,6 +29,8 @@ export interface HealthzStats {
   frontendCommitHash: string;
   frontendTagName: string;
   pipelineStore: string;
+  /** Supported features by name. Absent on older API servers. */
+  capabilities?: Record<string, { supported: boolean; reason?: string }>;
 }
 
 /**
@@ -91,6 +93,7 @@ export function getHealthzHandler(options: {
       healthzStats.apiServerMultiUser = serverStatus.multi_user;
       healthzStats.multi_user = serverStatus.multi_user;
       healthzStats.pipelineStore = serverStatus.pipeline_store;
+      healthzStats.capabilities = serverStatus.capabilities;
       healthzStats.apiServerReady = true;
     } catch (e) {
       healthzStats.apiServerReady = false;

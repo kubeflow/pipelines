@@ -62,6 +62,14 @@ export interface BuildInfo {
   frontendCommitHash?: string;
   frontendTagName?: string;
   pipelineStore?: string;
+  /** Supported features by name. Absent on older API servers. */
+  capabilities?: { [name: string]: Capability };
+}
+
+export interface Capability {
+  supported: boolean;
+  /** Why the feature is unavailable; shown to the user. */
+  reason?: string;
 }
 
 // Hack types from https://github.com/microsoft/TypeScript/issues/1897#issuecomment-557057387
@@ -151,6 +159,36 @@ export class Apis {
       throw new LogSourceUnavailableError(text);
     }
     throw new Error(text);
+  }
+
+  /**
+   * Follows the log of a running task, passing its text to onText as it arrives. Resolves when the
+   * task's current attempt ends.
+   */
+  public static async followTaskLog(
+    runId: string,
+    taskId: string,
+    onText: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const response = await crossBrowserFetch(
+      `${v2Prefix}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(taskId)}/log?follow=true`,
+      { cache: 'no-store', redirect: 'error', signal },
+    );
+    if (!response.ok || !response.body) {
+      const text = await readResponseText(response);
+      if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
+        throw new LogSourceUnavailableError(text);
+      }
+      throw new Error(text);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      onText(decoder.decode(value, { stream: true }));
+    }
   }
 
   /**
@@ -360,6 +398,10 @@ export class Apis {
    * @param param.key key (i.e. path) of the artifact in the bucket
    */
   public static buildArtifactLinkText({ source, bucket, key }: StoragePath) {
+    if (source === StorageService.FILE) {
+      // A file URI has no bucket: the key is the absolute path.
+      return `file:///${key}`;
+    }
     // TODO see https://github.com/kubeflow/pipelines/pull/3725
     let platform: string = source;
     if (source === StorageService.GCS) {
