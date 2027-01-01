@@ -138,6 +138,10 @@
 
 ## Bug fixes and other changes
 
+* `PipelineTask.set_env_variable` now raises a `ValueError` for pipeline
+  parameters, loop items and task outputs, including inside f-strings, instead
+  of writing a raw channel placeholder into the compiled spec.
+
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.
