@@ -1102,7 +1102,7 @@ func TestBuildSelectJobsQuery_PgxPlaceholder(t *testing.T) {
 	opts, err := list.NewOptions(&model.Job{}, 10, "name", nil)
 	assert.Nil(t, err)
 
-	sqlStr, args, err := jobStore.buildSelectJobsQuery(false, opts, filterContext)
+	sqlStr, args, err := jobStore.buildSelectJobsQuery(false, opts, filterContext, nil)
 	assert.Nil(t, err)
 
 	// Exact SQL match catches all three invariants simultaneously:
@@ -1189,4 +1189,53 @@ func TestCreateJobPluginsInput(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, pluginsInput.Valid, "PluginsInput column should be NULL, not empty string")
 	})
+}
+
+func TestListJobs_WithTagFilter(t *testing.T) {
+	db, _, jobStore := initializeDBAndStore()
+	defer db.Close()
+
+	job := &model.Job{
+		UUID:        "4",
+		DisplayName: "pp 4",
+		K8SName:     "pp4",
+		Namespace:   "n1",
+		Enabled:     true,
+		Tags:        map[string]string{"env": "prod"},
+		Trigger: model.Trigger{
+			PeriodicSchedule: model.PeriodicSchedule{
+				PeriodicScheduleStartTimeInSec: util.Int64Pointer(1),
+				PeriodicScheduleEndTimeInSec:   util.Int64Pointer(2),
+				IntervalSecond:                 util.Int64Pointer(3),
+			},
+		},
+		PipelineSpec: model.PipelineSpec{
+			PipelineId:   DefaultFakePipelineIdTwo,
+			PipelineName: "p1",
+		},
+		Conditions:     "ready",
+		CreatedAtInSec: 4,
+		UpdatedAtInSec: 4,
+		ExperimentId:   defaultFakeExpId,
+	}
+	_, err := jobStore.CreateJob(job.ToV2())
+	assert.Nil(t, err)
+
+	gotJob, err := jobStore.GetJob("4")
+	assert.Nil(t, err)
+	assert.Equal(t, map[string]string{"env": "prod"}, gotJob.Tags)
+
+	opts, err := list.NewOptions(&model.Job{}, 10, "name", nil)
+	assert.Nil(t, err)
+	jobs, totalSize, _, err := jobStore.ListJobs(&model.FilterContext{}, opts, map[string]string{"env": "prod"})
+	assert.Nil(t, err)
+	assert.Equal(t, 1, totalSize)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, "4", jobs[0].UUID)
+	assert.Equal(t, map[string]string{"env": "prod"}, jobs[0].Tags)
+
+	jobs, totalSize, _, err = jobStore.ListJobs(&model.FilterContext{}, opts, map[string]string{"env": "staging"})
+	assert.Nil(t, err)
+	assert.Equal(t, 0, totalSize)
+	assert.Equal(t, 0, len(jobs))
 }

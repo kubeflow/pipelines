@@ -296,8 +296,18 @@ type RecurringRun struct {
 	// Each triggered run will inherit these values in its plugins_input field.
 	PluginsInput   map[string]*structpb.Struct  `protobuf:"bytes,19,rep,name=plugins_input,json=pluginsInput,proto3" json:"plugins_input,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Reconciliation *RecurringRun_Reconciliation `protobuf:"bytes,20,opt,name=reconciliation,proto3" json:"reconciliation,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional. User-defined tags as key-value pairs associated with the
+	// recurring run. Runs triggered by this recurring run copy its tags.
+	// Constraints:
+	//   - Maximum 20 tags per recurring run.
+	//   - Both key and value are limited to 63 characters.
+	//   - Keys cannot be empty and must not contain the '.' character.
+	// Tags can be filtered on when listing recurring runs using the filter
+	// parameter with keys prefixed by "tags."
+	// (e.g., filter predicate key "tags.team" with string_value "ml-ops").
+	Tags          map[string]string `protobuf:"bytes,21,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RecurringRun) Reset() {
@@ -480,6 +490,13 @@ func (x *RecurringRun) GetPluginsInput() map[string]*structpb.Struct {
 func (x *RecurringRun) GetReconciliation() *RecurringRun_Reconciliation {
 	if x != nil {
 		return x.Reconciliation
+	}
+	return nil
+}
+
+func (x *RecurringRun) GetTags() map[string]string {
+	if x != nil {
+		return x.Tags
 	}
 	return nil
 }
@@ -1210,7 +1227,7 @@ var File_backend_api_v2_recurring_run_proto protoreflect.FileDescriptor
 
 const file_backend_api_v2_recurring_run_proto_rawDesc = "" +
 	"\n" +
-	"\"backend/api/v2/recurring_run.proto\x12!kubeflow.pipelines.backend.api.v2\x1a#backend/api/v2/runtime_config.proto\x1a\x18backend/api/v2/run.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\x9b\x0e\n" +
+	"\"backend/api/v2/recurring_run.proto\x12!kubeflow.pipelines.backend.api.v2\x1a#backend/api/v2/runtime_config.proto\x1a\x18backend/api/v2/run.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xa3\x0f\n" +
 	"\fRecurringRun\x12(\n" +
 	"\x10recurring_run_id\x18\x01 \x01(\tR\x0erecurringRunId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
@@ -1235,7 +1252,8 @@ const file_backend_api_v2_recurring_run_proto_rawDesc = "" +
 	"\tnamespace\x18\x10 \x01(\tR\tnamespace\x12#\n" +
 	"\rexperiment_id\x18\x11 \x01(\tR\fexperimentId\x12f\n" +
 	"\rplugins_input\x18\x13 \x03(\v2A.kubeflow.pipelines.backend.api.v2.RecurringRun.PluginsInputEntryR\fpluginsInput\x12f\n" +
-	"\x0ereconciliation\x18\x14 \x01(\v2>.kubeflow.pipelines.backend.api.v2.RecurringRun.ReconciliationR\x0ereconciliation\x1aX\n" +
+	"\x0ereconciliation\x18\x14 \x01(\v2>.kubeflow.pipelines.backend.api.v2.RecurringRun.ReconciliationR\x0ereconciliation\x12M\n" +
+	"\x04tags\x18\x15 \x03(\v29.kubeflow.pipelines.backend.api.v2.RecurringRun.TagsEntryR\x04tags\x1aX\n" +
 	"\x11PluginsInputEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
 	"\x05value\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x05value:\x028\x01\x1a\xea\x02\n" +
@@ -1248,7 +1266,10 @@ const file_backend_api_v2_recurring_run_proto_rawDesc = "" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aPENDING\x10\x01\x12\x0e\n" +
 	"\n" +
-	"RECONCILED\x10\x02\"5\n" +
+	"RECONCILED\x10\x02\x1a7\n" +
+	"\tTagsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"5\n" +
 	"\x04Mode\x12\x14\n" +
 	"\x10MODE_UNSPECIFIED\x10\x00\x12\n" +
 	"\n" +
@@ -1327,7 +1348,7 @@ func file_backend_api_v2_recurring_run_proto_rawDescGZIP() []byte {
 }
 
 var file_backend_api_v2_recurring_run_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_backend_api_v2_recurring_run_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_backend_api_v2_recurring_run_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_backend_api_v2_recurring_run_proto_goTypes = []any{
 	(DeletePropagationPolicy)(0),           // 0: kubeflow.pipelines.backend.api.v2.DeletePropagationPolicy
 	(RecurringRun_Mode)(0),                 // 1: kubeflow.pipelines.backend.api.v2.RecurringRun.Mode
@@ -1346,54 +1367,56 @@ var file_backend_api_v2_recurring_run_proto_goTypes = []any{
 	(*Trigger)(nil),                        // 14: kubeflow.pipelines.backend.api.v2.Trigger
 	nil,                                    // 15: kubeflow.pipelines.backend.api.v2.RecurringRun.PluginsInputEntry
 	(*RecurringRun_Reconciliation)(nil),    // 16: kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation
-	(*structpb.Struct)(nil),                // 17: google.protobuf.Struct
-	(*PipelineVersionReference)(nil),       // 18: kubeflow.pipelines.backend.api.v2.PipelineVersionReference
-	(*RuntimeConfig)(nil),                  // 19: kubeflow.pipelines.backend.api.v2.RuntimeConfig
-	(*timestamppb.Timestamp)(nil),          // 20: google.protobuf.Timestamp
-	(*status.Status)(nil),                  // 21: google.rpc.Status
-	(*emptypb.Empty)(nil),                  // 22: google.protobuf.Empty
+	nil,                                    // 17: kubeflow.pipelines.backend.api.v2.RecurringRun.TagsEntry
+	(*structpb.Struct)(nil),                // 18: google.protobuf.Struct
+	(*PipelineVersionReference)(nil),       // 19: kubeflow.pipelines.backend.api.v2.PipelineVersionReference
+	(*RuntimeConfig)(nil),                  // 20: kubeflow.pipelines.backend.api.v2.RuntimeConfig
+	(*timestamppb.Timestamp)(nil),          // 21: google.protobuf.Timestamp
+	(*status.Status)(nil),                  // 22: google.rpc.Status
+	(*emptypb.Empty)(nil),                  // 23: google.protobuf.Empty
 }
 var file_backend_api_v2_recurring_run_proto_depIdxs = []int32{
-	17, // 0: kubeflow.pipelines.backend.api.v2.RecurringRun.pipeline_spec:type_name -> google.protobuf.Struct
-	18, // 1: kubeflow.pipelines.backend.api.v2.RecurringRun.pipeline_version_reference:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersionReference
-	19, // 2: kubeflow.pipelines.backend.api.v2.RecurringRun.runtime_config:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeConfig
+	18, // 0: kubeflow.pipelines.backend.api.v2.RecurringRun.pipeline_spec:type_name -> google.protobuf.Struct
+	19, // 1: kubeflow.pipelines.backend.api.v2.RecurringRun.pipeline_version_reference:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersionReference
+	20, // 2: kubeflow.pipelines.backend.api.v2.RecurringRun.runtime_config:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeConfig
 	14, // 3: kubeflow.pipelines.backend.api.v2.RecurringRun.trigger:type_name -> kubeflow.pipelines.backend.api.v2.Trigger
 	1,  // 4: kubeflow.pipelines.backend.api.v2.RecurringRun.mode:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Mode
-	20, // 5: kubeflow.pipelines.backend.api.v2.RecurringRun.created_at:type_name -> google.protobuf.Timestamp
-	20, // 6: kubeflow.pipelines.backend.api.v2.RecurringRun.updated_at:type_name -> google.protobuf.Timestamp
+	21, // 5: kubeflow.pipelines.backend.api.v2.RecurringRun.created_at:type_name -> google.protobuf.Timestamp
+	21, // 6: kubeflow.pipelines.backend.api.v2.RecurringRun.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 7: kubeflow.pipelines.backend.api.v2.RecurringRun.status:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Status
-	21, // 8: kubeflow.pipelines.backend.api.v2.RecurringRun.error:type_name -> google.rpc.Status
+	22, // 8: kubeflow.pipelines.backend.api.v2.RecurringRun.error:type_name -> google.rpc.Status
 	15, // 9: kubeflow.pipelines.backend.api.v2.RecurringRun.plugins_input:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.PluginsInputEntry
 	16, // 10: kubeflow.pipelines.backend.api.v2.RecurringRun.reconciliation:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation
-	4,  // 11: kubeflow.pipelines.backend.api.v2.CreateRecurringRunRequest.recurring_run:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun
-	4,  // 12: kubeflow.pipelines.backend.api.v2.ListRecurringRunsResponse.recurringRuns:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun
-	0,  // 13: kubeflow.pipelines.backend.api.v2.DeleteRecurringRunRequest.propagation_policy:type_name -> kubeflow.pipelines.backend.api.v2.DeletePropagationPolicy
-	20, // 14: kubeflow.pipelines.backend.api.v2.CronSchedule.start_time:type_name -> google.protobuf.Timestamp
-	20, // 15: kubeflow.pipelines.backend.api.v2.CronSchedule.end_time:type_name -> google.protobuf.Timestamp
-	20, // 16: kubeflow.pipelines.backend.api.v2.PeriodicSchedule.start_time:type_name -> google.protobuf.Timestamp
-	20, // 17: kubeflow.pipelines.backend.api.v2.PeriodicSchedule.end_time:type_name -> google.protobuf.Timestamp
-	12, // 18: kubeflow.pipelines.backend.api.v2.Trigger.cron_schedule:type_name -> kubeflow.pipelines.backend.api.v2.CronSchedule
-	13, // 19: kubeflow.pipelines.backend.api.v2.Trigger.periodic_schedule:type_name -> kubeflow.pipelines.backend.api.v2.PeriodicSchedule
-	17, // 20: kubeflow.pipelines.backend.api.v2.RecurringRun.PluginsInputEntry.value:type_name -> google.protobuf.Struct
-	3,  // 21: kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.state:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.State
-	2,  // 22: kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.observed_status:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Status
-	5,  // 23: kubeflow.pipelines.backend.api.v2.RecurringRunService.CreateRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.CreateRecurringRunRequest
-	6,  // 24: kubeflow.pipelines.backend.api.v2.RecurringRunService.GetRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.GetRecurringRunRequest
-	7,  // 25: kubeflow.pipelines.backend.api.v2.RecurringRunService.ListRecurringRuns:input_type -> kubeflow.pipelines.backend.api.v2.ListRecurringRunsRequest
-	9,  // 26: kubeflow.pipelines.backend.api.v2.RecurringRunService.EnableRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.EnableRecurringRunRequest
-	10, // 27: kubeflow.pipelines.backend.api.v2.RecurringRunService.DisableRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.DisableRecurringRunRequest
-	11, // 28: kubeflow.pipelines.backend.api.v2.RecurringRunService.DeleteRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.DeleteRecurringRunRequest
-	4,  // 29: kubeflow.pipelines.backend.api.v2.RecurringRunService.CreateRecurringRun:output_type -> kubeflow.pipelines.backend.api.v2.RecurringRun
-	4,  // 30: kubeflow.pipelines.backend.api.v2.RecurringRunService.GetRecurringRun:output_type -> kubeflow.pipelines.backend.api.v2.RecurringRun
-	8,  // 31: kubeflow.pipelines.backend.api.v2.RecurringRunService.ListRecurringRuns:output_type -> kubeflow.pipelines.backend.api.v2.ListRecurringRunsResponse
-	22, // 32: kubeflow.pipelines.backend.api.v2.RecurringRunService.EnableRecurringRun:output_type -> google.protobuf.Empty
-	22, // 33: kubeflow.pipelines.backend.api.v2.RecurringRunService.DisableRecurringRun:output_type -> google.protobuf.Empty
-	22, // 34: kubeflow.pipelines.backend.api.v2.RecurringRunService.DeleteRecurringRun:output_type -> google.protobuf.Empty
-	29, // [29:35] is the sub-list for method output_type
-	23, // [23:29] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	17, // 11: kubeflow.pipelines.backend.api.v2.RecurringRun.tags:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.TagsEntry
+	4,  // 12: kubeflow.pipelines.backend.api.v2.CreateRecurringRunRequest.recurring_run:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun
+	4,  // 13: kubeflow.pipelines.backend.api.v2.ListRecurringRunsResponse.recurringRuns:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun
+	0,  // 14: kubeflow.pipelines.backend.api.v2.DeleteRecurringRunRequest.propagation_policy:type_name -> kubeflow.pipelines.backend.api.v2.DeletePropagationPolicy
+	21, // 15: kubeflow.pipelines.backend.api.v2.CronSchedule.start_time:type_name -> google.protobuf.Timestamp
+	21, // 16: kubeflow.pipelines.backend.api.v2.CronSchedule.end_time:type_name -> google.protobuf.Timestamp
+	21, // 17: kubeflow.pipelines.backend.api.v2.PeriodicSchedule.start_time:type_name -> google.protobuf.Timestamp
+	21, // 18: kubeflow.pipelines.backend.api.v2.PeriodicSchedule.end_time:type_name -> google.protobuf.Timestamp
+	12, // 19: kubeflow.pipelines.backend.api.v2.Trigger.cron_schedule:type_name -> kubeflow.pipelines.backend.api.v2.CronSchedule
+	13, // 20: kubeflow.pipelines.backend.api.v2.Trigger.periodic_schedule:type_name -> kubeflow.pipelines.backend.api.v2.PeriodicSchedule
+	18, // 21: kubeflow.pipelines.backend.api.v2.RecurringRun.PluginsInputEntry.value:type_name -> google.protobuf.Struct
+	3,  // 22: kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.state:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.State
+	2,  // 23: kubeflow.pipelines.backend.api.v2.RecurringRun.Reconciliation.observed_status:type_name -> kubeflow.pipelines.backend.api.v2.RecurringRun.Status
+	5,  // 24: kubeflow.pipelines.backend.api.v2.RecurringRunService.CreateRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.CreateRecurringRunRequest
+	6,  // 25: kubeflow.pipelines.backend.api.v2.RecurringRunService.GetRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.GetRecurringRunRequest
+	7,  // 26: kubeflow.pipelines.backend.api.v2.RecurringRunService.ListRecurringRuns:input_type -> kubeflow.pipelines.backend.api.v2.ListRecurringRunsRequest
+	9,  // 27: kubeflow.pipelines.backend.api.v2.RecurringRunService.EnableRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.EnableRecurringRunRequest
+	10, // 28: kubeflow.pipelines.backend.api.v2.RecurringRunService.DisableRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.DisableRecurringRunRequest
+	11, // 29: kubeflow.pipelines.backend.api.v2.RecurringRunService.DeleteRecurringRun:input_type -> kubeflow.pipelines.backend.api.v2.DeleteRecurringRunRequest
+	4,  // 30: kubeflow.pipelines.backend.api.v2.RecurringRunService.CreateRecurringRun:output_type -> kubeflow.pipelines.backend.api.v2.RecurringRun
+	4,  // 31: kubeflow.pipelines.backend.api.v2.RecurringRunService.GetRecurringRun:output_type -> kubeflow.pipelines.backend.api.v2.RecurringRun
+	8,  // 32: kubeflow.pipelines.backend.api.v2.RecurringRunService.ListRecurringRuns:output_type -> kubeflow.pipelines.backend.api.v2.ListRecurringRunsResponse
+	23, // 33: kubeflow.pipelines.backend.api.v2.RecurringRunService.EnableRecurringRun:output_type -> google.protobuf.Empty
+	23, // 34: kubeflow.pipelines.backend.api.v2.RecurringRunService.DisableRecurringRun:output_type -> google.protobuf.Empty
+	23, // 35: kubeflow.pipelines.backend.api.v2.RecurringRunService.DeleteRecurringRun:output_type -> google.protobuf.Empty
+	30, // [30:36] is the sub-list for method output_type
+	24, // [24:30] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_backend_api_v2_recurring_run_proto_init() }
@@ -1418,7 +1441,7 @@ func file_backend_api_v2_recurring_run_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_backend_api_v2_recurring_run_proto_rawDesc), len(file_backend_api_v2_recurring_run_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

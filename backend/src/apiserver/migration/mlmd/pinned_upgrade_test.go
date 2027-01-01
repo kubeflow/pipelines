@@ -1263,6 +1263,26 @@ func ensureMigratedRunReadSchema(t *testing.T, db *sql.DB) {
 	// This nullable column is required to read runs with the current API.
 	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
 	require.NoError(t, err)
+	// Run and job tag tables are likewise created by startup AutoMigrate in
+	// production; the read API queries them when loading runs and jobs.
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS run_tags (
+		RunId varchar(191) NOT NULL,
+		TagKey varchar(63) NOT NULL,
+		TagValue varchar(63) NOT NULL,
+		PRIMARY KEY (RunId, TagKey),
+		INDEX idx_run_tags_key_value_id (TagKey, TagValue, RunId),
+		CONSTRAINT run_tags_RunId_run_details_UUID_foreign FOREIGN KEY (RunId) REFERENCES run_details(UUID) ON DELETE CASCADE ON UPDATE CASCADE
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS job_tags (
+		JobId varchar(191) NOT NULL,
+		TagKey varchar(63) NOT NULL,
+		TagValue varchar(63) NOT NULL,
+		PRIMARY KEY (JobId, TagKey),
+		INDEX idx_job_tags_key_value_id (TagKey, TagValue, JobId),
+		CONSTRAINT job_tags_JobId_jobs_UUID_foreign FOREIGN KEY (JobId) REFERENCES jobs(UUID) ON DELETE CASCADE ON UPDATE CASCADE
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	require.NoError(t, err)
 }
 
 func migrationReadManager(t *testing.T, db *sql.DB) *resource.ResourceManager {

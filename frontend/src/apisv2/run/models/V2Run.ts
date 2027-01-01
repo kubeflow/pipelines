@@ -237,6 +237,19 @@ export interface V2Run {
    * @memberof V2Run
    */
   namespace?: string;
+  /**
+   * Optional. User-defined tags as key-value pairs associated with the run.
+   * Constraints:
+   *   - Maximum 20 tags per run.
+   *   - Both key and value are limited to 63 characters.
+   *   - Keys cannot be empty and must not contain the '.' character.
+   * Tags can be filtered on when listing runs using the filter parameter
+   * with keys prefixed by "tags."
+   * (e.g., filter predicate key "tags.team" with string_value "ml-ops").
+   * @type {{ [key: string]: string; }}
+   * @memberof V2Run
+   */
+  tags?: { [key: string]: string };
 }
 
 /**
@@ -296,6 +309,7 @@ export function V2RunFromJSONTyped(json: any, ignoreDiscriminator: boolean): V2R
     tasks:
       json['tasks'] == null ? undefined : (json['tasks'] as Array<any>).map(V2PipelineTaskFromJSON),
     namespace: json['namespace'] == null ? undefined : json['namespace'],
+    tags: json['tags'] == null ? undefined : json['tags'],
   };
 }
 
@@ -345,5 +359,6 @@ export function V2RunToJSONTyped(value?: V2Run | null, ignoreDiscriminator: bool
     tasks:
       value['tasks'] == null ? undefined : (value['tasks'] as Array<any>).map(V2PipelineTaskToJSON),
     namespace: value['namespace'],
+    tags: value['tags'],
   };
 }

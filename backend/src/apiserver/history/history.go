@@ -55,6 +55,7 @@ type Bundle struct {
 	Versions     []model.PipelineVersion
 	PipelineTags []model.PipelineTag
 	VersionTags  []model.PipelineVersionTag
+	RunTags      []model.RunTag
 	Entries      []Entry
 }
 
@@ -86,7 +87,7 @@ type Result struct {
 
 func models() []any {
 	return []any{&model.Experiment{}, &model.Pipeline{}, &model.PipelineVersion{},
-		&model.PipelineTag{}, &model.PipelineVersionTag{}, &model.Run{},
+		&model.PipelineTag{}, &model.PipelineVersionTag{}, &model.Run{}, &model.RunTag{},
 		&model.Task{}, &model.Artifact{}, &model.ArtifactTask{}, &model.RunMetricV1{},
 		&model.Job{}, &model.RecurringRunState{}}
 }
@@ -405,6 +406,9 @@ func Export(ctx context.Context, db *gorm.DB, source string, runIDs []string) (*
 		if err := find(tx, "PipelineVersionId", unique(versionIDs), &bundle.VersionTags); err != nil {
 			return err
 		}
+		if err := find(tx, "RunId", unique(runIDs), &bundle.RunTags); err != nil {
+			return err
+		}
 		return validate(bundle)
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return bundle, err
@@ -686,6 +690,15 @@ func importValidated(ctx context.Context, db *gorm.DB, bundle *Bundle, opts Impo
 			if err := createRecord(tx, &run); err != nil {
 				return err
 			}
+			entryTags := make([]model.RunTag, 0)
+			for _, tag := range bundle.RunTags {
+				if tag.RunID == run.UUID {
+					entryTags = append(entryTags, tag)
+				}
+			}
+			if err := insertAll(tx, entryTags); err != nil {
+				return err
+			}
 			// Insert parents before children without weakening foreign keys.
 			pending := append([]model.Task(nil), entry.Tasks...)
 			inserted := map[string]bool{}
@@ -864,6 +877,26 @@ func validate(b *Bundle) error {
 			if metric.RunUUID != r.UUID {
 				return errors.New("metric belongs to another run")
 			}
+		}
+	}
+	runTags := map[string]map[string]string{}
+	for _, tag := range b.RunTags {
+		if _, ok := seenRuns[tag.RunID]; !ok {
+			return errors.New("tag has missing run")
+		}
+		tags := runTags[tag.RunID]
+		if tags == nil {
+			tags = map[string]string{}
+			runTags[tag.RunID] = tags
+		}
+		if _, dup := tags[tag.TagKey]; dup {
+			return errors.New("duplicate run tag")
+		}
+		tags[tag.TagKey] = tag.TagValue
+	}
+	for _, tags := range runTags {
+		if err := model.ValidateTags(tags); err != nil {
+			return err
 		}
 	}
 	return nil

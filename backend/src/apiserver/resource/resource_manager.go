@@ -799,6 +799,9 @@ func (r *ResourceManager) GetPipelineLatestTemplate(pipelineID string) ([]byte, 
 // Manifest's namespace gets overwritten with the run.Namespace.
 // Creating a run from recurring run prioritizes recurring run's pipeline spec over the run's one.
 func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model.Run, error) {
+	if err := model.ValidateTags(run.Tags); err != nil {
+		return nil, err
+	}
 	// Caller-supplied IDs can refer to imported history. Reject them before
 	// creating a workflow or invoking plugins, rather than at the SQL insert.
 	if run.UUID != "" {
@@ -875,6 +878,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			// ScheduledWorkflows without a workflow resource do not carry the
 			// override, so take it from the stored recurring run.
 			run.EnableCaching = job.EnableCaching
+		}
+		if run.Tags == nil {
+			run.Tags = job.Tags
 		}
 		ownerNamespace := job.Namespace
 		if common.IsMultiUserMode() && r.IsEmptyNamespace(ownerNamespace) {
@@ -1273,15 +1279,15 @@ func (r *ResourceManager) LoadRunTasks(run *model.Run, hydrateTasks bool) error 
 }
 
 // ListRuns fetches runs with full task hydration (backward compatible).
-func (r *ResourceManager) ListRuns(filterContext *model.FilterContext, opts *list.Options) ([]*model.Run, int, string, error) {
-	return r.ListRunsWithHydration(filterContext, opts, true)
+func (r *ResourceManager) ListRuns(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Run, int, string, error) {
+	return r.ListRunsWithHydration(filterContext, opts, true, tagFilters...)
 }
 
 // ListRunsWithHydration fetches runs with a given set of filtering and listing options.
 // If hydrateTasks is true, full task details are loaded (expensive operation).
 // If hydrateTasks is false, only task counts are populated (lightweight operation).
-func (r *ResourceManager) ListRunsWithHydration(filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool) ([]*model.Run, int, string, error) {
-	runs, totalSize, nextPageToken, err := r.runStore.ListRuns(filterContext, opts, hydrateTasks)
+func (r *ResourceManager) ListRunsWithHydration(filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool, tagFilters ...map[string]string) ([]*model.Run, int, string, error) {
+	runs, totalSize, nextPageToken, err := r.runStore.ListRuns(filterContext, opts, hydrateTasks, tagFilters...)
 	if err != nil {
 		return nil, 0, "", util.Wrap(err, "Failed to list runs")
 	}
@@ -1487,8 +1493,8 @@ func (r *ResourceManager) FindLatestCachedTask(namespace, fingerprint string) (*
 }
 
 // Fetches recurring runs with given filtering and listing options.
-func (r *ResourceManager) ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error) {
-	return r.jobStore.ListJobs(filterContext, opts)
+func (r *ResourceManager) ListJobs(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Job, int, string, error) {
+	return r.jobStore.ListJobs(filterContext, opts, tagFilters...)
 }
 
 // Terminates a workflow by setting its activeDeadlineSeconds to 0.
@@ -2066,6 +2072,9 @@ func (r *ResourceManager) fetchPipelineVersionFromPipelineSpec(pipelineSpec mode
 // Manifest's namespace gets overwritten with the job.Namespace if the later is non-empty.
 // Otherwise, job.Namespace gets overwritten by the manifest.
 func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model.Job, error) {
+	if err := model.ValidateTags(job.Tags); err != nil {
+		return nil, err
+	}
 	if common.IsMultiUserMode() && r.options != nil && r.options.ScheduleWritersReady != nil {
 		if err := r.options.ScheduleWritersReady(ctx); err != nil {
 			glog.Warningf("Recurring run creation is waiting for schedule writer handoff: %v", err)
@@ -2699,6 +2708,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			UUID:           runId,
 			ExperimentId:   experimentID,
 			RecurringRunId: jobId,
+			Tags:           recurringJob.Tags,
 			DisplayName:    displayName,
 			K8SName:        execSpec.ExecutionName(),
 			ServiceAccount: execSpec.ServiceAccount(),

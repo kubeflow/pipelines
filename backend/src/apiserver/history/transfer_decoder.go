@@ -108,10 +108,14 @@ func decodeNamespaceJSON(archive io.Reader) (*NamespaceBundle, error) {
 			return decodeTransferRows(d, &d.objects, &b.Versions)
 		case "schedules":
 			return decodeTransferRows(d, &d.objects, &b.Schedules)
+		case "job_tags":
+			return decodeTransferRows(d, nil, &b.JobTags)
 		case "pipelinetags":
 			return decodeTransferRows(d, nil, &b.PipelineTags)
 		case "versiontags":
 			return decodeTransferRows(d, nil, &b.VersionTags)
+		case "runtags":
+			return decodeTransferRows(d, nil, &b.RunTags)
 		case "entries":
 			d.rows.remaining = MaxTransferRows
 			return decodeTransferRows(d, &d.runs, &b.Entries)

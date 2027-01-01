@@ -641,7 +641,16 @@ type Run struct {
 	// parent experiment when experiment_id is set. In multi-user mode with
 	// experiment_id omitted, this selects the namespace whose default
 	// experiment the run is placed in.
-	Namespace     string `protobuf:"bytes,24,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Namespace string `protobuf:"bytes,24,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	// Optional. User-defined tags as key-value pairs associated with the run.
+	// Constraints:
+	//   - Maximum 20 tags per run.
+	//   - Both key and value are limited to 63 characters.
+	//   - Keys cannot be empty and must not contain the '.' character.
+	// Tags can be filtered on when listing runs using the filter parameter
+	// with keys prefixed by "tags."
+	// (e.g., filter predicate key "tags.team" with string_value "ml-ops").
+	Tags          map[string]string `protobuf:"bytes,25,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -857,6 +866,13 @@ func (x *Run) GetNamespace() string {
 		return x.Namespace
 	}
 	return ""
+}
+
+func (x *Run) GetTags() map[string]string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
 }
 
 type isRun_PipelineSource interface {
@@ -2580,7 +2596,7 @@ type PipelineTask_TaskPod struct {
 
 func (x *PipelineTask_TaskPod) Reset() {
 	*x = PipelineTask_TaskPod{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[28]
+	mi := &file_backend_api_v2_run_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2592,7 +2608,7 @@ func (x *PipelineTask_TaskPod) String() string {
 func (*PipelineTask_TaskPod) ProtoMessage() {}
 
 func (x *PipelineTask_TaskPod) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[28]
+	mi := &file_backend_api_v2_run_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2644,7 +2660,7 @@ type PipelineTask_StatusMetadata struct {
 
 func (x *PipelineTask_StatusMetadata) Reset() {
 	*x = PipelineTask_StatusMetadata{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[29]
+	mi := &file_backend_api_v2_run_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2656,7 +2672,7 @@ func (x *PipelineTask_StatusMetadata) String() string {
 func (*PipelineTask_StatusMetadata) ProtoMessage() {}
 
 func (x *PipelineTask_StatusMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[29]
+	mi := &file_backend_api_v2_run_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2698,7 +2714,7 @@ type PipelineTask_TaskStatus struct {
 
 func (x *PipelineTask_TaskStatus) Reset() {
 	*x = PipelineTask_TaskStatus{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[30]
+	mi := &file_backend_api_v2_run_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2710,7 +2726,7 @@ func (x *PipelineTask_TaskStatus) String() string {
 func (*PipelineTask_TaskStatus) ProtoMessage() {}
 
 func (x *PipelineTask_TaskStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[30]
+	mi := &file_backend_api_v2_run_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2761,7 +2777,7 @@ type PipelineTask_TypeAttributes struct {
 
 func (x *PipelineTask_TypeAttributes) Reset() {
 	*x = PipelineTask_TypeAttributes{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[31]
+	mi := &file_backend_api_v2_run_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2773,7 +2789,7 @@ func (x *PipelineTask_TypeAttributes) String() string {
 func (*PipelineTask_TypeAttributes) ProtoMessage() {}
 
 func (x *PipelineTask_TypeAttributes) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[31]
+	mi := &file_backend_api_v2_run_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2823,7 +2839,7 @@ type PipelineTask_ChildTask struct {
 
 func (x *PipelineTask_ChildTask) Reset() {
 	*x = PipelineTask_ChildTask{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[32]
+	mi := &file_backend_api_v2_run_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2835,7 +2851,7 @@ func (x *PipelineTask_ChildTask) String() string {
 func (*PipelineTask_ChildTask) ProtoMessage() {}
 
 func (x *PipelineTask_ChildTask) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[32]
+	mi := &file_backend_api_v2_run_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2879,7 +2895,7 @@ type PipelineTask_InputOutputs struct {
 
 func (x *PipelineTask_InputOutputs) Reset() {
 	*x = PipelineTask_InputOutputs{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[33]
+	mi := &file_backend_api_v2_run_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2891,7 +2907,7 @@ func (x *PipelineTask_InputOutputs) String() string {
 func (*PipelineTask_InputOutputs) ProtoMessage() {}
 
 func (x *PipelineTask_InputOutputs) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[33]
+	mi := &file_backend_api_v2_run_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2936,7 +2952,7 @@ type PipelineTask_InputOutputs_IOParameter struct {
 
 func (x *PipelineTask_InputOutputs_IOParameter) Reset() {
 	*x = PipelineTask_InputOutputs_IOParameter{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[35]
+	mi := &file_backend_api_v2_run_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2948,7 +2964,7 @@ func (x *PipelineTask_InputOutputs_IOParameter) String() string {
 func (*PipelineTask_InputOutputs_IOParameter) ProtoMessage() {}
 
 func (x *PipelineTask_InputOutputs_IOParameter) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[35]
+	mi := &file_backend_api_v2_run_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3005,7 +3021,7 @@ type PipelineTask_InputOutputs_IOArtifact struct {
 
 func (x *PipelineTask_InputOutputs_IOArtifact) Reset() {
 	*x = PipelineTask_InputOutputs_IOArtifact{}
-	mi := &file_backend_api_v2_run_proto_msgTypes[36]
+	mi := &file_backend_api_v2_run_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3017,7 +3033,7 @@ func (x *PipelineTask_InputOutputs_IOArtifact) String() string {
 func (*PipelineTask_InputOutputs_IOArtifact) ProtoMessage() {}
 
 func (x *PipelineTask_InputOutputs_IOArtifact) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_run_proto_msgTypes[36]
+	mi := &file_backend_api_v2_run_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3065,7 +3081,7 @@ var File_backend_api_v2_run_proto protoreflect.FileDescriptor
 
 const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\n" +
-	"\x18backend/api/v2/run.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\x1a#backend/api/v2/runtime_config.proto\x1a\x1dbackend/api/v2/artifact.proto\"\xaf\x0e\n" +
+	"\x18backend/api/v2/run.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\x1a#backend/api/v2/runtime_config.proto\x1a\x1dbackend/api/v2/artifact.proto\"\xae\x0f\n" +
 	"\x03Run\x12#\n" +
 	"\rexperiment_id\x18\x01 \x01(\tR\fexperimentId\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12!\n" +
@@ -3095,13 +3111,17 @@ const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\n" +
 	"task_count\x18\x16 \x01(\x05R\ttaskCount\x12E\n" +
 	"\x05tasks\x18\x17 \x03(\v2/.kubeflow.pipelines.backend.api.v2.PipelineTaskR\x05tasks\x12\x1c\n" +
-	"\tnamespace\x18\x18 \x01(\tR\tnamespace\x1aX\n" +
+	"\tnamespace\x18\x18 \x01(\tR\tnamespace\x12D\n" +
+	"\x04tags\x18\x19 \x03(\v20.kubeflow.pipelines.backend.api.v2.Run.TagsEntryR\x04tags\x1aX\n" +
 	"\x11PluginsInputEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
 	"\x05value\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x05value:\x028\x01\x1aq\n" +
 	"\x12PluginsOutputEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12E\n" +
-	"\x05value\x18\x02 \x01(\v2/.kubeflow.pipelines.backend.api.v2.PluginOutputR\x05value:\x028\x01\"J\n" +
+	"\x05value\x18\x02 \x01(\v2/.kubeflow.pipelines.backend.api.v2.PluginOutputR\x05value:\x028\x01\x1a7\n" +
+	"\tTagsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"J\n" +
 	"\fStorageState\x12\x1d\n" +
 	"\x19STORAGE_STATE_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tAVAILABLE\x10\x01\x12\f\n" +
@@ -3394,7 +3414,7 @@ func file_backend_api_v2_run_proto_rawDescGZIP() []byte {
 }
 
 var file_backend_api_v2_run_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_backend_api_v2_run_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_backend_api_v2_run_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_backend_api_v2_run_proto_goTypes = []any{
 	(RuntimeState)(0),                             // 0: kubeflow.pipelines.backend.api.v2.RuntimeState
 	(PluginState)(0),                              // 1: kubeflow.pipelines.backend.api.v2.PluginState
@@ -3432,124 +3452,126 @@ var file_backend_api_v2_run_proto_goTypes = []any{
 	(*FindCachedTaskResponse)(nil),                // 33: kubeflow.pipelines.backend.api.v2.FindCachedTaskResponse
 	nil,                                           // 34: kubeflow.pipelines.backend.api.v2.Run.PluginsInputEntry
 	nil,                                           // 35: kubeflow.pipelines.backend.api.v2.Run.PluginsOutputEntry
-	nil,                                           // 36: kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry
-	(*PipelineTask_TaskPod)(nil),                  // 37: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod
-	(*PipelineTask_StatusMetadata)(nil),           // 38: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata
-	(*PipelineTask_TaskStatus)(nil),               // 39: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus
-	(*PipelineTask_TypeAttributes)(nil),           // 40: kubeflow.pipelines.backend.api.v2.PipelineTask.TypeAttributes
-	(*PipelineTask_ChildTask)(nil),                // 41: kubeflow.pipelines.backend.api.v2.PipelineTask.ChildTask
-	(*PipelineTask_InputOutputs)(nil),             // 42: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
-	nil,                                           // 43: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry
-	(*PipelineTask_InputOutputs_IOParameter)(nil), // 44: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter
-	(*PipelineTask_InputOutputs_IOArtifact)(nil),  // 45: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact
-	nil,                           // 46: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry
-	nil,                           // 47: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry
-	(*structpb.Struct)(nil),       // 48: google.protobuf.Struct
-	(*RuntimeConfig)(nil),         // 49: kubeflow.pipelines.backend.api.v2.RuntimeConfig
-	(*timestamppb.Timestamp)(nil), // 50: google.protobuf.Timestamp
-	(*status.Status)(nil),         // 51: google.rpc.Status
-	(*structpb.Value)(nil),        // 52: google.protobuf.Value
-	(IOType)(0),                   // 53: kubeflow.pipelines.backend.api.v2.IOType
-	(*IOProducer)(nil),            // 54: kubeflow.pipelines.backend.api.v2.IOProducer
-	(*Artifact)(nil),              // 55: kubeflow.pipelines.backend.api.v2.Artifact
-	(*emptypb.Empty)(nil),         // 56: google.protobuf.Empty
+	nil,                                           // 36: kubeflow.pipelines.backend.api.v2.Run.TagsEntry
+	nil,                                           // 37: kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry
+	(*PipelineTask_TaskPod)(nil),                  // 38: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod
+	(*PipelineTask_StatusMetadata)(nil),           // 39: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata
+	(*PipelineTask_TaskStatus)(nil),               // 40: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus
+	(*PipelineTask_TypeAttributes)(nil),           // 41: kubeflow.pipelines.backend.api.v2.PipelineTask.TypeAttributes
+	(*PipelineTask_ChildTask)(nil),                // 42: kubeflow.pipelines.backend.api.v2.PipelineTask.ChildTask
+	(*PipelineTask_InputOutputs)(nil),             // 43: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
+	nil,                                           // 44: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry
+	(*PipelineTask_InputOutputs_IOParameter)(nil), // 45: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter
+	(*PipelineTask_InputOutputs_IOArtifact)(nil),  // 46: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact
+	nil,                           // 47: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry
+	nil,                           // 48: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry
+	(*structpb.Struct)(nil),       // 49: google.protobuf.Struct
+	(*RuntimeConfig)(nil),         // 50: kubeflow.pipelines.backend.api.v2.RuntimeConfig
+	(*timestamppb.Timestamp)(nil), // 51: google.protobuf.Timestamp
+	(*status.Status)(nil),         // 52: google.rpc.Status
+	(*structpb.Value)(nil),        // 53: google.protobuf.Value
+	(IOType)(0),                   // 54: kubeflow.pipelines.backend.api.v2.IOType
+	(*IOProducer)(nil),            // 55: kubeflow.pipelines.backend.api.v2.IOProducer
+	(*Artifact)(nil),              // 56: kubeflow.pipelines.backend.api.v2.Artifact
+	(*emptypb.Empty)(nil),         // 57: google.protobuf.Empty
 }
 var file_backend_api_v2_run_proto_depIdxs = []int32{
 	2,  // 0: kubeflow.pipelines.backend.api.v2.Run.storage_state:type_name -> kubeflow.pipelines.backend.api.v2.Run.StorageState
-	48, // 1: kubeflow.pipelines.backend.api.v2.Run.pipeline_spec:type_name -> google.protobuf.Struct
+	49, // 1: kubeflow.pipelines.backend.api.v2.Run.pipeline_spec:type_name -> google.protobuf.Struct
 	10, // 2: kubeflow.pipelines.backend.api.v2.Run.pipeline_version_reference:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersionReference
-	49, // 3: kubeflow.pipelines.backend.api.v2.Run.runtime_config:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeConfig
-	50, // 4: kubeflow.pipelines.backend.api.v2.Run.created_at:type_name -> google.protobuf.Timestamp
-	50, // 5: kubeflow.pipelines.backend.api.v2.Run.scheduled_at:type_name -> google.protobuf.Timestamp
-	50, // 6: kubeflow.pipelines.backend.api.v2.Run.finished_at:type_name -> google.protobuf.Timestamp
+	50, // 3: kubeflow.pipelines.backend.api.v2.Run.runtime_config:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeConfig
+	51, // 4: kubeflow.pipelines.backend.api.v2.Run.created_at:type_name -> google.protobuf.Timestamp
+	51, // 5: kubeflow.pipelines.backend.api.v2.Run.scheduled_at:type_name -> google.protobuf.Timestamp
+	51, // 6: kubeflow.pipelines.backend.api.v2.Run.finished_at:type_name -> google.protobuf.Timestamp
 	0,  // 7: kubeflow.pipelines.backend.api.v2.Run.state:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeState
-	51, // 8: kubeflow.pipelines.backend.api.v2.Run.error:type_name -> google.rpc.Status
+	52, // 8: kubeflow.pipelines.backend.api.v2.Run.error:type_name -> google.rpc.Status
 	14, // 9: kubeflow.pipelines.backend.api.v2.Run.run_details:type_name -> kubeflow.pipelines.backend.api.v2.RunDetails
 	11, // 10: kubeflow.pipelines.backend.api.v2.Run.state_history:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeStatus
 	34, // 11: kubeflow.pipelines.backend.api.v2.Run.plugins_input:type_name -> kubeflow.pipelines.backend.api.v2.Run.PluginsInputEntry
 	35, // 12: kubeflow.pipelines.backend.api.v2.Run.plugins_output:type_name -> kubeflow.pipelines.backend.api.v2.Run.PluginsOutputEntry
 	10, // 13: kubeflow.pipelines.backend.api.v2.Run.pipeline_reference:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersionReference
 	15, // 14: kubeflow.pipelines.backend.api.v2.Run.tasks:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	50, // 15: kubeflow.pipelines.backend.api.v2.RuntimeStatus.update_time:type_name -> google.protobuf.Timestamp
-	0,  // 16: kubeflow.pipelines.backend.api.v2.RuntimeStatus.state:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeState
-	51, // 17: kubeflow.pipelines.backend.api.v2.RuntimeStatus.error:type_name -> google.rpc.Status
-	52, // 18: kubeflow.pipelines.backend.api.v2.MetadataValue.value:type_name -> google.protobuf.Value
-	3,  // 19: kubeflow.pipelines.backend.api.v2.MetadataValue.render_type:type_name -> kubeflow.pipelines.backend.api.v2.MetadataValue.RenderType
-	36, // 20: kubeflow.pipelines.backend.api.v2.PluginOutput.entries:type_name -> kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry
-	1,  // 21: kubeflow.pipelines.backend.api.v2.PluginOutput.state:type_name -> kubeflow.pipelines.backend.api.v2.PluginState
-	37, // 22: kubeflow.pipelines.backend.api.v2.PipelineTask.pods:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod
-	50, // 23: kubeflow.pipelines.backend.api.v2.PipelineTask.create_time:type_name -> google.protobuf.Timestamp
-	50, // 24: kubeflow.pipelines.backend.api.v2.PipelineTask.end_time:type_name -> google.protobuf.Timestamp
-	5,  // 25: kubeflow.pipelines.backend.api.v2.PipelineTask.state:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskState
-	38, // 26: kubeflow.pipelines.backend.api.v2.PipelineTask.status_metadata:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata
-	39, // 27: kubeflow.pipelines.backend.api.v2.PipelineTask.state_history:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus
-	6,  // 28: kubeflow.pipelines.backend.api.v2.PipelineTask.type:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskType
-	40, // 29: kubeflow.pipelines.backend.api.v2.PipelineTask.type_attributes:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TypeAttributes
-	41, // 30: kubeflow.pipelines.backend.api.v2.PipelineTask.child_tasks:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.ChildTask
-	42, // 31: kubeflow.pipelines.backend.api.v2.PipelineTask.inputs:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
-	42, // 32: kubeflow.pipelines.backend.api.v2.PipelineTask.outputs:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
-	9,  // 33: kubeflow.pipelines.backend.api.v2.CreateRunRequest.run:type_name -> kubeflow.pipelines.backend.api.v2.Run
-	7,  // 34: kubeflow.pipelines.backend.api.v2.GetRunRequest.view:type_name -> kubeflow.pipelines.backend.api.v2.GetRunRequest.ViewMode
-	8,  // 35: kubeflow.pipelines.backend.api.v2.ListRunsRequest.view:type_name -> kubeflow.pipelines.backend.api.v2.ListRunsRequest.ViewMode
-	9,  // 36: kubeflow.pipelines.backend.api.v2.ListRunsResponse.runs:type_name -> kubeflow.pipelines.backend.api.v2.Run
-	15, // 37: kubeflow.pipelines.backend.api.v2.CreateTaskRequest.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	15, // 38: kubeflow.pipelines.backend.api.v2.UpdateTaskRequest.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	46, // 39: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.tasks:type_name -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry
-	47, // 40: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.tasks:type_name -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry
-	15, // 41: kubeflow.pipelines.backend.api.v2.ListTasksResponse.tasks:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	15, // 42: kubeflow.pipelines.backend.api.v2.FindCachedTaskResponse.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	48, // 43: kubeflow.pipelines.backend.api.v2.Run.PluginsInputEntry.value:type_name -> google.protobuf.Struct
-	13, // 44: kubeflow.pipelines.backend.api.v2.Run.PluginsOutputEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PluginOutput
-	12, // 45: kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.MetadataValue
-	4,  // 46: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod.type:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPodType
-	43, // 47: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.custom_properties:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry
-	50, // 48: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.update_time:type_name -> google.protobuf.Timestamp
-	5,  // 49: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.state:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskState
-	51, // 50: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.error:type_name -> google.rpc.Status
-	44, // 51: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.parameters:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter
-	45, // 52: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.artifacts:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact
-	52, // 53: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry.value:type_name -> google.protobuf.Value
-	52, // 54: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.value:type_name -> google.protobuf.Value
-	53, // 55: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.type:type_name -> kubeflow.pipelines.backend.api.v2.IOType
-	54, // 56: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.producer:type_name -> kubeflow.pipelines.backend.api.v2.IOProducer
-	55, // 57: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.artifacts:type_name -> kubeflow.pipelines.backend.api.v2.Artifact
-	53, // 58: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.type:type_name -> kubeflow.pipelines.backend.api.v2.IOType
-	54, // 59: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.producer:type_name -> kubeflow.pipelines.backend.api.v2.IOProducer
-	15, // 60: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	15, // 61: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	16, // 62: kubeflow.pipelines.backend.api.v2.RunService.CreateRun:input_type -> kubeflow.pipelines.backend.api.v2.CreateRunRequest
-	17, // 63: kubeflow.pipelines.backend.api.v2.RunService.GetRun:input_type -> kubeflow.pipelines.backend.api.v2.GetRunRequest
-	18, // 64: kubeflow.pipelines.backend.api.v2.RunService.ListRuns:input_type -> kubeflow.pipelines.backend.api.v2.ListRunsRequest
-	21, // 65: kubeflow.pipelines.backend.api.v2.RunService.ArchiveRun:input_type -> kubeflow.pipelines.backend.api.v2.ArchiveRunRequest
-	22, // 66: kubeflow.pipelines.backend.api.v2.RunService.UnarchiveRun:input_type -> kubeflow.pipelines.backend.api.v2.UnarchiveRunRequest
-	23, // 67: kubeflow.pipelines.backend.api.v2.RunService.DeleteRun:input_type -> kubeflow.pipelines.backend.api.v2.DeleteRunRequest
-	19, // 68: kubeflow.pipelines.backend.api.v2.RunService.TerminateRun:input_type -> kubeflow.pipelines.backend.api.v2.TerminateRunRequest
-	24, // 69: kubeflow.pipelines.backend.api.v2.RunService.RetryRun:input_type -> kubeflow.pipelines.backend.api.v2.RetryRunRequest
-	25, // 70: kubeflow.pipelines.backend.api.v2.RunService.CreateTask:input_type -> kubeflow.pipelines.backend.api.v2.CreateTaskRequest
-	26, // 71: kubeflow.pipelines.backend.api.v2.RunService.UpdateTask:input_type -> kubeflow.pipelines.backend.api.v2.UpdateTaskRequest
-	27, // 72: kubeflow.pipelines.backend.api.v2.RunService.UpdateTasksBulk:input_type -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest
-	29, // 73: kubeflow.pipelines.backend.api.v2.RunService.GetTask:input_type -> kubeflow.pipelines.backend.api.v2.GetTaskRequest
-	30, // 74: kubeflow.pipelines.backend.api.v2.RunService.ListTasks:input_type -> kubeflow.pipelines.backend.api.v2.ListTasksRequest
-	32, // 75: kubeflow.pipelines.backend.api.v2.RunService.FindCachedTask:input_type -> kubeflow.pipelines.backend.api.v2.FindCachedTaskRequest
-	9,  // 76: kubeflow.pipelines.backend.api.v2.RunService.CreateRun:output_type -> kubeflow.pipelines.backend.api.v2.Run
-	9,  // 77: kubeflow.pipelines.backend.api.v2.RunService.GetRun:output_type -> kubeflow.pipelines.backend.api.v2.Run
-	20, // 78: kubeflow.pipelines.backend.api.v2.RunService.ListRuns:output_type -> kubeflow.pipelines.backend.api.v2.ListRunsResponse
-	56, // 79: kubeflow.pipelines.backend.api.v2.RunService.ArchiveRun:output_type -> google.protobuf.Empty
-	56, // 80: kubeflow.pipelines.backend.api.v2.RunService.UnarchiveRun:output_type -> google.protobuf.Empty
-	56, // 81: kubeflow.pipelines.backend.api.v2.RunService.DeleteRun:output_type -> google.protobuf.Empty
-	56, // 82: kubeflow.pipelines.backend.api.v2.RunService.TerminateRun:output_type -> google.protobuf.Empty
-	56, // 83: kubeflow.pipelines.backend.api.v2.RunService.RetryRun:output_type -> google.protobuf.Empty
-	15, // 84: kubeflow.pipelines.backend.api.v2.RunService.CreateTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	15, // 85: kubeflow.pipelines.backend.api.v2.RunService.UpdateTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	28, // 86: kubeflow.pipelines.backend.api.v2.RunService.UpdateTasksBulk:output_type -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse
-	15, // 87: kubeflow.pipelines.backend.api.v2.RunService.GetTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
-	31, // 88: kubeflow.pipelines.backend.api.v2.RunService.ListTasks:output_type -> kubeflow.pipelines.backend.api.v2.ListTasksResponse
-	33, // 89: kubeflow.pipelines.backend.api.v2.RunService.FindCachedTask:output_type -> kubeflow.pipelines.backend.api.v2.FindCachedTaskResponse
-	76, // [76:90] is the sub-list for method output_type
-	62, // [62:76] is the sub-list for method input_type
-	62, // [62:62] is the sub-list for extension type_name
-	62, // [62:62] is the sub-list for extension extendee
-	0,  // [0:62] is the sub-list for field type_name
+	36, // 15: kubeflow.pipelines.backend.api.v2.Run.tags:type_name -> kubeflow.pipelines.backend.api.v2.Run.TagsEntry
+	51, // 16: kubeflow.pipelines.backend.api.v2.RuntimeStatus.update_time:type_name -> google.protobuf.Timestamp
+	0,  // 17: kubeflow.pipelines.backend.api.v2.RuntimeStatus.state:type_name -> kubeflow.pipelines.backend.api.v2.RuntimeState
+	52, // 18: kubeflow.pipelines.backend.api.v2.RuntimeStatus.error:type_name -> google.rpc.Status
+	53, // 19: kubeflow.pipelines.backend.api.v2.MetadataValue.value:type_name -> google.protobuf.Value
+	3,  // 20: kubeflow.pipelines.backend.api.v2.MetadataValue.render_type:type_name -> kubeflow.pipelines.backend.api.v2.MetadataValue.RenderType
+	37, // 21: kubeflow.pipelines.backend.api.v2.PluginOutput.entries:type_name -> kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry
+	1,  // 22: kubeflow.pipelines.backend.api.v2.PluginOutput.state:type_name -> kubeflow.pipelines.backend.api.v2.PluginState
+	38, // 23: kubeflow.pipelines.backend.api.v2.PipelineTask.pods:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod
+	51, // 24: kubeflow.pipelines.backend.api.v2.PipelineTask.create_time:type_name -> google.protobuf.Timestamp
+	51, // 25: kubeflow.pipelines.backend.api.v2.PipelineTask.end_time:type_name -> google.protobuf.Timestamp
+	5,  // 26: kubeflow.pipelines.backend.api.v2.PipelineTask.state:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskState
+	39, // 27: kubeflow.pipelines.backend.api.v2.PipelineTask.status_metadata:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata
+	40, // 28: kubeflow.pipelines.backend.api.v2.PipelineTask.state_history:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus
+	6,  // 29: kubeflow.pipelines.backend.api.v2.PipelineTask.type:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskType
+	41, // 30: kubeflow.pipelines.backend.api.v2.PipelineTask.type_attributes:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TypeAttributes
+	42, // 31: kubeflow.pipelines.backend.api.v2.PipelineTask.child_tasks:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.ChildTask
+	43, // 32: kubeflow.pipelines.backend.api.v2.PipelineTask.inputs:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
+	43, // 33: kubeflow.pipelines.backend.api.v2.PipelineTask.outputs:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs
+	9,  // 34: kubeflow.pipelines.backend.api.v2.CreateRunRequest.run:type_name -> kubeflow.pipelines.backend.api.v2.Run
+	7,  // 35: kubeflow.pipelines.backend.api.v2.GetRunRequest.view:type_name -> kubeflow.pipelines.backend.api.v2.GetRunRequest.ViewMode
+	8,  // 36: kubeflow.pipelines.backend.api.v2.ListRunsRequest.view:type_name -> kubeflow.pipelines.backend.api.v2.ListRunsRequest.ViewMode
+	9,  // 37: kubeflow.pipelines.backend.api.v2.ListRunsResponse.runs:type_name -> kubeflow.pipelines.backend.api.v2.Run
+	15, // 38: kubeflow.pipelines.backend.api.v2.CreateTaskRequest.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	15, // 39: kubeflow.pipelines.backend.api.v2.UpdateTaskRequest.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	47, // 40: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.tasks:type_name -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry
+	48, // 41: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.tasks:type_name -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry
+	15, // 42: kubeflow.pipelines.backend.api.v2.ListTasksResponse.tasks:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	15, // 43: kubeflow.pipelines.backend.api.v2.FindCachedTaskResponse.task:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	49, // 44: kubeflow.pipelines.backend.api.v2.Run.PluginsInputEntry.value:type_name -> google.protobuf.Struct
+	13, // 45: kubeflow.pipelines.backend.api.v2.Run.PluginsOutputEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PluginOutput
+	12, // 46: kubeflow.pipelines.backend.api.v2.PluginOutput.EntriesEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.MetadataValue
+	4,  // 47: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPod.type:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskPodType
+	44, // 48: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.custom_properties:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry
+	51, // 49: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.update_time:type_name -> google.protobuf.Timestamp
+	5,  // 50: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.state:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.TaskState
+	52, // 51: kubeflow.pipelines.backend.api.v2.PipelineTask.TaskStatus.error:type_name -> google.rpc.Status
+	45, // 52: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.parameters:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter
+	46, // 53: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.artifacts:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact
+	53, // 54: kubeflow.pipelines.backend.api.v2.PipelineTask.StatusMetadata.CustomPropertiesEntry.value:type_name -> google.protobuf.Value
+	53, // 55: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.value:type_name -> google.protobuf.Value
+	54, // 56: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.type:type_name -> kubeflow.pipelines.backend.api.v2.IOType
+	55, // 57: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOParameter.producer:type_name -> kubeflow.pipelines.backend.api.v2.IOProducer
+	56, // 58: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.artifacts:type_name -> kubeflow.pipelines.backend.api.v2.Artifact
+	54, // 59: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.type:type_name -> kubeflow.pipelines.backend.api.v2.IOType
+	55, // 60: kubeflow.pipelines.backend.api.v2.PipelineTask.InputOutputs.IOArtifact.producer:type_name -> kubeflow.pipelines.backend.api.v2.IOProducer
+	15, // 61: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest.TasksEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	15, // 62: kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse.TasksEntry.value:type_name -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	16, // 63: kubeflow.pipelines.backend.api.v2.RunService.CreateRun:input_type -> kubeflow.pipelines.backend.api.v2.CreateRunRequest
+	17, // 64: kubeflow.pipelines.backend.api.v2.RunService.GetRun:input_type -> kubeflow.pipelines.backend.api.v2.GetRunRequest
+	18, // 65: kubeflow.pipelines.backend.api.v2.RunService.ListRuns:input_type -> kubeflow.pipelines.backend.api.v2.ListRunsRequest
+	21, // 66: kubeflow.pipelines.backend.api.v2.RunService.ArchiveRun:input_type -> kubeflow.pipelines.backend.api.v2.ArchiveRunRequest
+	22, // 67: kubeflow.pipelines.backend.api.v2.RunService.UnarchiveRun:input_type -> kubeflow.pipelines.backend.api.v2.UnarchiveRunRequest
+	23, // 68: kubeflow.pipelines.backend.api.v2.RunService.DeleteRun:input_type -> kubeflow.pipelines.backend.api.v2.DeleteRunRequest
+	19, // 69: kubeflow.pipelines.backend.api.v2.RunService.TerminateRun:input_type -> kubeflow.pipelines.backend.api.v2.TerminateRunRequest
+	24, // 70: kubeflow.pipelines.backend.api.v2.RunService.RetryRun:input_type -> kubeflow.pipelines.backend.api.v2.RetryRunRequest
+	25, // 71: kubeflow.pipelines.backend.api.v2.RunService.CreateTask:input_type -> kubeflow.pipelines.backend.api.v2.CreateTaskRequest
+	26, // 72: kubeflow.pipelines.backend.api.v2.RunService.UpdateTask:input_type -> kubeflow.pipelines.backend.api.v2.UpdateTaskRequest
+	27, // 73: kubeflow.pipelines.backend.api.v2.RunService.UpdateTasksBulk:input_type -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkRequest
+	29, // 74: kubeflow.pipelines.backend.api.v2.RunService.GetTask:input_type -> kubeflow.pipelines.backend.api.v2.GetTaskRequest
+	30, // 75: kubeflow.pipelines.backend.api.v2.RunService.ListTasks:input_type -> kubeflow.pipelines.backend.api.v2.ListTasksRequest
+	32, // 76: kubeflow.pipelines.backend.api.v2.RunService.FindCachedTask:input_type -> kubeflow.pipelines.backend.api.v2.FindCachedTaskRequest
+	9,  // 77: kubeflow.pipelines.backend.api.v2.RunService.CreateRun:output_type -> kubeflow.pipelines.backend.api.v2.Run
+	9,  // 78: kubeflow.pipelines.backend.api.v2.RunService.GetRun:output_type -> kubeflow.pipelines.backend.api.v2.Run
+	20, // 79: kubeflow.pipelines.backend.api.v2.RunService.ListRuns:output_type -> kubeflow.pipelines.backend.api.v2.ListRunsResponse
+	57, // 80: kubeflow.pipelines.backend.api.v2.RunService.ArchiveRun:output_type -> google.protobuf.Empty
+	57, // 81: kubeflow.pipelines.backend.api.v2.RunService.UnarchiveRun:output_type -> google.protobuf.Empty
+	57, // 82: kubeflow.pipelines.backend.api.v2.RunService.DeleteRun:output_type -> google.protobuf.Empty
+	57, // 83: kubeflow.pipelines.backend.api.v2.RunService.TerminateRun:output_type -> google.protobuf.Empty
+	57, // 84: kubeflow.pipelines.backend.api.v2.RunService.RetryRun:output_type -> google.protobuf.Empty
+	15, // 85: kubeflow.pipelines.backend.api.v2.RunService.CreateTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	15, // 86: kubeflow.pipelines.backend.api.v2.RunService.UpdateTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	28, // 87: kubeflow.pipelines.backend.api.v2.RunService.UpdateTasksBulk:output_type -> kubeflow.pipelines.backend.api.v2.UpdateTasksBulkResponse
+	15, // 88: kubeflow.pipelines.backend.api.v2.RunService.GetTask:output_type -> kubeflow.pipelines.backend.api.v2.PipelineTask
+	31, // 89: kubeflow.pipelines.backend.api.v2.RunService.ListTasks:output_type -> kubeflow.pipelines.backend.api.v2.ListTasksResponse
+	33, // 90: kubeflow.pipelines.backend.api.v2.RunService.FindCachedTask:output_type -> kubeflow.pipelines.backend.api.v2.FindCachedTaskResponse
+	77, // [77:91] is the sub-list for method output_type
+	63, // [63:77] is the sub-list for method input_type
+	63, // [63:63] is the sub-list for extension type_name
+	63, // [63:63] is the sub-list for extension extendee
+	0,  // [0:63] is the sub-list for field type_name
 }
 
 func init() { file_backend_api_v2_run_proto_init() }
@@ -3571,15 +3593,15 @@ func file_backend_api_v2_run_proto_init() {
 	file_backend_api_v2_run_proto_msgTypes[21].OneofWrappers = []any{
 		(*ListTasksRequest_ParentId)(nil),
 	}
-	file_backend_api_v2_run_proto_msgTypes[31].OneofWrappers = []any{}
-	file_backend_api_v2_run_proto_msgTypes[35].OneofWrappers = []any{}
+	file_backend_api_v2_run_proto_msgTypes[32].OneofWrappers = []any{}
+	file_backend_api_v2_run_proto_msgTypes[36].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_backend_api_v2_run_proto_rawDesc), len(file_backend_api_v2_run_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   39,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

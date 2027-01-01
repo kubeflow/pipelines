@@ -3656,6 +3656,26 @@ func TestEnableCachingKeptWithParameters(t *testing.T) {
 	assert.False(t, *modelConfig.EnableCaching)
 }
 
+func TestRunTags(t *testing.T) {
+	apiRun := &apiv2.Run{
+		RunId:       "run1",
+		DisplayName: "test",
+		Tags:        map[string]string{"env": "prod"},
+		PipelineSource: &apiv2.Run_PipelineVersionReference{
+			PipelineVersionReference: &apiv2.PipelineVersionReference{PipelineId: "p1", PipelineVersionId: "pv1"},
+		},
+	}
+	run, err := toModelRun(apiRun)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"env": "prod"}, run.Tags)
+	assert.Equal(t, map[string]string{"env": "prod"}, toAPIRun(run).GetTags())
+
+	apiRun.Tags = nil
+	run, err = toModelRun(apiRun)
+	require.NoError(t, err)
+	assert.Nil(t, run.Tags)
+}
+
 func TestToAPITask_ReadsFieldsFromNewerServer(t *testing.T) {
 	task := &model.Task{
 		UUID:             "task",

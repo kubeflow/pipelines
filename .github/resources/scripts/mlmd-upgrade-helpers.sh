@@ -70,7 +70,7 @@ stable_fixture_schema() {
 
 verify_fixture_startup_schema() {
   local evidence="$1" table before_id ready_id added_pattern cutover_tables
-  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states task_log_history)
+  local added_tables=(artifacts artifact_tasks artifact_write_identities job_tags mlmd_migration_complete recurring_run_report_states run_tags task_log_history)
   added_pattern=$(IFS='|'; printf '%s' "${added_tables[*]}")
   cutover_tables="(tasks|transfer_identities|$added_pattern)"
   # Migration replaces tasks and transfer_identities. Other released tables

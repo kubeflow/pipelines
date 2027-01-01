@@ -455,6 +455,8 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             'artifact_write_identities': 1139,
             'recurring_run_report_states': 1140,
             'task_log_history': 1142,
+            'job_tags': 1143,
+            'run_tags': 1144,
         }
         missing_history = ready.copy()
         del missing_history['task_log_history']

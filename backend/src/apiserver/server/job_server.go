@@ -139,12 +139,12 @@ func (s *BaseJobServer) getJob(ctx context.Context, jobId string) (*model.Job, e
 	return s.resourceManager.GetJob(jobId)
 }
 
-func (s *BaseJobServer) listJobs(ctx context.Context, pageToken string, pageSize int, sortBy string, opts *list.Options, namespace string, experimentId string) ([]*model.Job, int, string, error) {
+func (s *BaseJobServer) listJobs(ctx context.Context, pageToken string, pageSize int, sortBy string, opts *list.Options, namespace string, experimentID string, tagFilters map[string]string) ([]*model.Job, int, string, error) {
 	namespace = s.resourceManager.ReplaceNamespace(namespace)
-	if experimentId != "" {
-		ns, err := s.resourceManager.GetNamespaceFromExperimentId(experimentId)
+	if experimentID != "" {
+		ns, err := s.resourceManager.GetNamespaceFromExperimentId(experimentID)
 		if err != nil {
-			return nil, 0, "", util.Wrapf(err, "Failed to list recurring runs due to error fetching namespace for experiment %s. Try filtering based on namespace", experimentId)
+			return nil, 0, "", util.Wrapf(err, "Failed to list recurring runs due to error fetching namespace for experiment %s. Try filtering based on namespace", experimentID)
 		}
 		namespace = ns
 	}
@@ -160,15 +160,15 @@ func (s *BaseJobServer) listJobs(ctx context.Context, pageToken string, pageSize
 	filterContext := &model.FilterContext{
 		ReferenceKey: &model.ReferenceKey{Type: model.NamespaceResourceType, ID: namespace},
 	}
-	if experimentId != "" {
-		if err := s.resourceManager.CheckExperimentBelongsToNamespace(experimentId, namespace); err != nil {
+	if experimentID != "" {
+		if err := s.resourceManager.CheckExperimentBelongsToNamespace(experimentID, namespace); err != nil {
 			return nil, 0, "", util.Wrap(err, "Failed to list recurring runs due to namespace mismatch")
 		}
 		filterContext = &model.FilterContext{
-			ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: experimentId},
+			ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: experimentID},
 		}
 	}
-	jobs, totalSize, token, err := s.resourceManager.ListJobs(filterContext, opts)
+	jobs, totalSize, token, err := s.resourceManager.ListJobs(filterContext, opts, tagFilters)
 	if err != nil {
 		return nil, 0, "", util.Wrap(err, "Failed to list recurring runs")
 	}
@@ -255,12 +255,20 @@ func (s *JobServer) ListRecurringRuns(ctx context.Context, r *apiv2.ListRecurrin
 		listJobRequests.Inc()
 	}
 
-	opts, err := validatedListOptions(&model.Job{}, r.GetPageToken(), int(r.GetPageSize()), r.GetSortBy(), r.GetFilter())
+	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(r.GetFilter())
+	if err != nil {
+		return nil, util.Wrapf(err, "Failed to list recurring runs due to invalid tag filter in filter spec")
+	}
+	opts, err := validatedListOptions(&model.Job{}, r.GetPageToken(), int(r.GetPageSize()), r.GetSortBy(), cleanedFilterSpec)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to list recurring runs due to error parsing the listing options")
 	}
+	tagFilters, err = applyTagFiltersToListOptions(opts, r.GetPageToken(), r.GetFilter(), cleanedFilterSpec, tagFilters)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to list recurring runs due invalid list options")
+	}
 
-	jobs, total_size, nextPageToken, err := s.listJobs(ctx, r.GetPageToken(), int(r.GetPageSize()), r.GetSortBy(), opts, r.GetNamespace(), r.GetExperimentId())
+	jobs, totalSize, nextPageToken, err := s.listJobs(ctx, r.GetPageToken(), int(r.GetPageSize()), r.GetSortBy(), opts, r.GetNamespace(), r.GetExperimentId(), tagFilters)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to list jobs")
 	}
@@ -270,7 +278,7 @@ func (s *JobServer) ListRecurringRuns(ctx context.Context, r *apiv2.ListRecurrin
 	}
 	return &apiv2.ListRecurringRunsResponse{
 		RecurringRuns: apiRecurringRuns,
-		TotalSize:     int32(total_size),
+		TotalSize:     int32(totalSize),
 		NextPageToken: nextPageToken,
 	}, nil
 }

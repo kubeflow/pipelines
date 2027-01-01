@@ -240,6 +240,24 @@ func TestCreateRunIgnoresOutputCollections(t *testing.T) {
 	assert.Equal(t, apiv2.RuntimeState_FAILED, input.StateHistory[0].State)
 }
 
+func TestCreateRunWithTags(t *testing.T) {
+	clients, manager, exp := initWithExperiment(t)
+	defer clients.Close()
+	tags := map[string]string{"env": "prod", "team": "ml-ops"}
+	input := &apiv2.Run{
+		DisplayName: "tagged", ExperimentId: exp.UUID, Tags: tags,
+		PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: mustTestPipelineSpec(t)},
+	}
+	server := createRunServer(manager)
+	created, err := server.CreateRun(context.Background(), &apiv2.CreateRunRequest{Run: input})
+	require.NoError(t, err)
+	assert.Equal(t, tags, created.GetTags())
+
+	stored, err := server.GetRun(context.Background(), &apiv2.GetRunRequest{RunId: created.GetRunId()})
+	require.NoError(t, err)
+	assert.Equal(t, tags, stored.GetTags())
+}
+
 func TestValidateRecurringRunNamespace_MultiuserLegacyOwner(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })

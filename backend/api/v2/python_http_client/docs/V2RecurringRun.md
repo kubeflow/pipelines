@@ -23,6 +23,7 @@ Name | Type | Description | Notes
 **experiment_id** | **str** | ID of the parent experiment this recurring run belongs to. | [optional] 
 **plugins_input** | **dict(str, object)** | Optional input. Plugin inputs to propagate to each triggered run. Each triggered run will inherit these values in its plugins_input field. | [optional] 
 **reconciliation** | [**RecurringRunReconciliation**](RecurringRunReconciliation.md) |  | [optional] 
+**tags** | **dict(str, str)** | Optional. User-defined tags as key-value pairs associated with the recurring run. Runs triggered by this recurring run copy its tags. Constraints:   - Maximum 20 tags per recurring run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the &#39;.&#39; character. Tags can be filtered on when listing recurring runs using the filter parameter with keys prefixed by \&quot;tags.\&quot; (e.g., filter predicate key \&quot;tags.team\&quot; with string_value \&quot;ml-ops\&quot;). | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

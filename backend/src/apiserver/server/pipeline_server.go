@@ -488,6 +488,9 @@ func extractTagFiltersFromFilterSpec(filterSpec string) (string, map[string]stri
 			if !ok {
 				return "", nil, util.NewInvalidInputError("tag filter value must be a string for key %q", key)
 			}
+			if existing, ok := tagFilters[tagKey]; ok && existing != sv.StringValue {
+				return "", nil, util.NewInvalidInputError("conflicting values for tag filter %q: %q and %q", key, existing, sv.StringValue)
+			}
 			tagFilters[tagKey] = sv.StringValue
 		} else {
 			remainingPredicates = append(remainingPredicates, p)

@@ -28,9 +28,10 @@ const MaxTransferRows = 20000
 // for single-user installations whose experiment namespace is empty.
 type NamespaceBundle struct {
 	Bundle
-	Namespace        string      `json:"namespace"`
-	RuntimeNamespace string      `json:"runtime_namespace"`
-	Schedules        []model.Job `json:"schedules"`
+	Namespace        string         `json:"namespace"`
+	RuntimeNamespace string         `json:"runtime_namespace"`
+	Schedules        []model.Job    `json:"schedules"`
+	JobTags          []model.JobTag `json:"job_tags"`
 }
 
 // InstallationID is created once, including under concurrent API replicas.
@@ -110,6 +111,11 @@ func ExportNamespace(ctx context.Context, db *gorm.DB, namespace, runtimeNamespa
 			if err := readTransferRows(tx.Where(clause.IN{Column: clause.Column{Name: "ExperimentUUID"}, Values: values}).Limit(MaxTransferObjects+1), &b.Schedules, budget); err != nil {
 				return err
 			}
+			for _, j := range b.Schedules {
+				if err := findTransferRows(tx.Limit(MaxTransferRows+1), "JobId", []string{j.UUID}, &b.JobTags, budget); err != nil {
+					return err
+				}
+			}
 			q := tx.Where(clause.IN{Column: clause.Column{Name: "ExperimentUUID"}, Values: values}).Where(clause.Gt{Column: "FinishedAtInSec", Value: 0}).Where(clause.Gte{Column: "FinishedAtInSec", Value: opts.CompletedAfter})
 			if opts.CompletedBefore > 0 {
 				q = q.Where(clause.Lt{Column: "FinishedAtInSec", Value: opts.CompletedBefore})
@@ -142,6 +148,11 @@ func ExportNamespace(ctx context.Context, db *gorm.DB, namespace, runtimeNamespa
 			if err := findTransferRows(tx.Limit(MaxTransferRows+1), "RunUUID", []string{run.UUID}, &e.Metrics, budget); err != nil {
 				return err
 			}
+			var runTags []model.RunTag
+			if err := findTransferRows(tx.Limit(MaxTransferRows+1), "RunId", []string{run.UUID}, &runTags, budget); err != nil {
+				return err
+			}
+			b.RunTags = append(b.RunTags, runTags...)
 			ids := []string{}
 			for _, l := range e.Links {
 				ids = append(ids, l.ArtifactID)
@@ -149,7 +160,7 @@ func ExportNamespace(ctx context.Context, db *gorm.DB, namespace, runtimeNamespa
 			if err := findTransferRows(tx.Limit(MaxTransferRows+1), "UUID", unique(ids), &e.Artifacts, budget); err != nil {
 				return err
 			}
-			rows += len(e.Tasks) + len(e.Links) + len(e.Metrics) + len(e.Artifacts)
+			rows += len(e.Tasks) + len(e.Links) + len(e.Metrics) + len(e.Artifacts) + len(runTags)
 			if rows > MaxTransferRows {
 				return util.NewInvalidInputError("export exceeds %d history rows; narrow the completion time window", MaxTransferRows)
 			}
@@ -230,6 +241,26 @@ func ValidateNamespace(b *NamespaceBundle, namespace, runtimeNamespace string) e
 			return util.NewInvalidInputError("schedule has duplicate identity or unresolved namespace ownership")
 		}
 		seen[j.UUID] = true
+	}
+	jobTags := map[string]map[string]string{}
+	for _, tag := range b.JobTags {
+		if !seen[tag.JobID] {
+			return util.NewInvalidInputError("job tag has missing schedule")
+		}
+		tags := jobTags[tag.JobID]
+		if tags == nil {
+			tags = map[string]string{}
+			jobTags[tag.JobID] = tags
+		}
+		if _, dup := tags[tag.TagKey]; dup {
+			return util.NewInvalidInputError("duplicate job tag")
+		}
+		tags[tag.TagKey] = tag.TagValue
+	}
+	for _, tags := range jobTags {
+		if err := model.ValidateTags(tags); err != nil {
+			return err
+		}
 	}
 	// The original validator expects logical and runtime namespace equality.
 	// A shallow copy of experiments accommodates the established single-user
@@ -443,6 +474,12 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 	for i := range b.VersionTags {
 		b.VersionTags[i].PipelineVersionID = mapped("version", b.VersionTags[i].PipelineVersionID)
 	}
+	for i := range b.RunTags {
+		b.RunTags[i].RunID = mapped("run", b.RunTags[i].RunID)
+	}
+	for i := range b.JobTags {
+		b.JobTags[i].JobID = mapped("schedule", b.JobTags[i].JobID)
+	}
 	for i := range b.Schedules {
 		j := &b.Schedules[i]
 		j.ExperimentId = mapped("experiment", j.ExperimentId)
@@ -555,6 +592,11 @@ func (p *TransferPlan) ReplaceID(kind, old, id string) {
 				b.Schedules[i].UUID = id
 			}
 		}
+		for i := range b.JobTags {
+			if b.JobTags[i].JobID == old {
+				b.JobTags[i].JobID = id
+			}
+		}
 	}
 	update := func(s *model.PipelineSpec) {
 		if kind == "pipeline" && s.PipelineId == old {
@@ -622,6 +664,15 @@ func CommitTransfer(ctx context.Context, db *gorm.DB, p *TransferPlan, dryRun bo
 			if err := createRecord(tx, &model.RecurringRunState{JobUUID: j.UUID}); err != nil {
 				return err
 			}
+			jobTags := make([]model.JobTag, 0)
+			for _, tag := range p.Bundle.JobTags {
+				if tag.JobID == j.UUID {
+					jobTags = append(jobTags, tag)
+				}
+			}
+			if err := insertAll(tx, jobTags); err != nil {
+				return err
+			}
 		}
 		if dryRun {
 			return errDryRunRollback
@@ -639,5 +690,17 @@ func SortTransfer(b *NamespaceBundle) {
 	sort.Slice(b.Pipelines, func(i, j int) bool { return b.Pipelines[i].UUID < b.Pipelines[j].UUID })
 	sort.Slice(b.Versions, func(i, j int) bool { return b.Versions[i].UUID < b.Versions[j].UUID })
 	sort.Slice(b.Schedules, func(i, j int) bool { return b.Schedules[i].UUID < b.Schedules[j].UUID })
+	sort.Slice(b.RunTags, func(i, j int) bool {
+		if b.RunTags[i].RunID != b.RunTags[j].RunID {
+			return b.RunTags[i].RunID < b.RunTags[j].RunID
+		}
+		return b.RunTags[i].TagKey < b.RunTags[j].TagKey
+	})
+	sort.Slice(b.JobTags, func(i, j int) bool {
+		if b.JobTags[i].JobID != b.JobTags[j].JobID {
+			return b.JobTags[i].JobID < b.JobTags[j].JobID
+		}
+		return b.JobTags[i].TagKey < b.JobTags[j].TagKey
+	})
 	sort.Slice(b.Entries, func(i, j int) bool { return b.Entries[i].Run.UUID < b.Entries[j].Run.UUID })
 }

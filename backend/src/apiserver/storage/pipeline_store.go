@@ -1509,7 +1509,9 @@ func (s *PipelineStore) getTags(tableName, idColumn, entityID string) (map[strin
 // to run either standalone or inside an existing transaction.
 type sqlQuerier interface {
 	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	Query(query string, args ...any) (*sql.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // getTagsForEntities returns tags for multiple entities as a nested map: entityId -> {key: value}.
@@ -1519,6 +1521,11 @@ func (s *PipelineStore) getTagsForEntities(tableName, idColumn string, entityIds
 
 // queryTagsForEntities loads tags using the provided sqlQuerier (either *sql.DB or *sql.Tx).
 func queryTagsForEntities(querier sqlQuerier, dbDialect dialect.DBDialect, tableName, idColumn string, entityIds []string) (map[string]map[string]string, error) {
+	return queryTagsForEntitiesContext(context.Background(), querier, dbDialect, tableName, idColumn, entityIds)
+}
+
+// queryTagsForEntitiesContext is queryTagsForEntities with the caller's context.
+func queryTagsForEntitiesContext(ctx context.Context, querier sqlQuerier, dbDialect dialect.DBDialect, tableName, idColumn string, entityIds []string) (map[string]map[string]string, error) {
 	if len(entityIds) == 0 {
 		return make(map[string]map[string]string), nil
 	}
@@ -1530,7 +1537,7 @@ func queryTagsForEntities(querier sqlQuerier, dbDialect dialect.DBDialect, table
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create query to get tags for %v", tableName)
 	}
-	rows, err := querier.Query(sqlStr, args...)
+	rows, err := querier.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get tags for %v", tableName)
 	}

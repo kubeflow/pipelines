@@ -3,6 +3,7 @@
   "run_id": "failed-run-456",
   "display_name": "Data Processing Pipeline",
   "storage_state": "AVAILABLE",
+  "tags": {},
   "description": "Failed attempt to process customer data",
   "runtime_config": null,
   "service_account": "sa2",

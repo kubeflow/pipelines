@@ -456,6 +456,18 @@ func TestExtractTagFiltersFromFilterSpec(t *testing.T) {
 			wantTags:   map[string]string{"env": "prod", "team": "ml"},
 		},
 		{
+			name:       "duplicate tag predicate with the same value",
+			filterSpec: makeFilter(tagPredicate("tags.team", "ml"), tagPredicate("tags.team", "ml")),
+			wantFilter: "",
+			wantTags:   map[string]string{"team": "ml"},
+		},
+		{
+			name:       "conflicting values for the same tag key",
+			filterSpec: makeFilter(tagPredicate("tags.team", "alpha"), tagPredicate("tags.team", "beta")),
+			wantErr:    true,
+			errMsg:     "conflicting values for tag filter",
+		},
+		{
 			name:       "mixed tag and non-tag predicates",
 			filterSpec: makeFilter(`{"key":"name","operation":"EQUALS","string_value":"test"}`, tagPredicate("tags.env", "prod")),
 			wantTags:   map[string]string{"env": "prod"},

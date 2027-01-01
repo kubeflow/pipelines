@@ -27,6 +27,7 @@ Name | Type | Description | Notes
 **task_count** | **int** |  | [optional] 
 **tasks** | [**list[V2PipelineTask]**](V2PipelineTask.md) |  | [optional] 
 **namespace** | **str** | Optional input field. Namespace this run belongs to. Derived from the parent experiment when experiment_id is set. In multi-user mode with experiment_id omitted, this selects the namespace whose default experiment the run is placed in. | [optional] 
+**tags** | **dict(str, str)** | Optional. User-defined tags as key-value pairs associated with the run. Constraints:   - Maximum 20 tags per run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the &#39;.&#39; character. Tags can be filtered on when listing runs using the filter parameter with keys prefixed by \&quot;tags.\&quot; (e.g., filter predicate key \&quot;tags.team\&quot; with string_value \&quot;ml-ops\&quot;). | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

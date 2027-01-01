@@ -207,7 +207,7 @@ type RunStoreInterface interface {
 	// ListRuns fetches runs with specified options.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task counts are populated (lightweight operation).
-	ListRuns(filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool) ([]*model.Run, int, string, error)
+	ListRuns(filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool, tagFilters ...map[string]string) ([]*model.Run, int, string, error)
 
 	// UpdateRun updates a run.
 	// Note: only state, runtime manifest can be updated. Does not update dependent tasks.
@@ -300,13 +300,17 @@ type RunStore struct {
 // total_size. The total_size does not reflect the page size, but it does reflect the number of runs
 // matching the supplied filters and resource references.
 func (s *RunStore) ListRuns(
-	filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool,
+	filterContext *model.FilterContext, opts *list.Options, hydrateTasks bool, tagFilters ...map[string]string,
 ) ([]*model.Run, int, string, error) {
+	var resolvedTagFilters map[string]string
+	if len(tagFilters) > 0 {
+		resolvedTagFilters = tagFilters[0]
+	}
 	errorF := func(err error) ([]*model.Run, int, string, error) {
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to list runs: %v", err)
 	}
 
-	rowsSql, rowsArgs, err := s.buildSelectRunsQuery(false, opts, filterContext)
+	rowsSQL, rowsArgs, err := s.buildSelectRunsQuery(false, opts, filterContext, resolvedTagFilters)
 	if err != nil {
 		return errorF(err)
 	}
@@ -319,7 +323,7 @@ func (s *RunStore) ListRuns(
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(rowsSql, rowsArgs...)
+	rows, err := tx.Query(rowsSQL, rowsArgs...)
 	if err != nil {
 		return errorF(err)
 	}
@@ -338,7 +342,7 @@ func (s *RunStore) ListRuns(
 	// callers (e.g. a paginated UI that never displays the total) don't need.
 	totalSize := -1
 	if !opts.SkipCount {
-		sizeSQL, sizeArgs, err := s.buildSelectRunsQuery(true, opts, filterContext)
+		sizeSQL, sizeArgs, err := s.buildSelectRunsQuery(true, opts, filterContext, resolvedTagFilters)
 		if err != nil {
 			tx.Rollback()
 			return errorF(err)
@@ -357,6 +361,24 @@ func (s *RunStore) ListRuns(
 		if err != nil {
 			tx.Rollback()
 			return errorF(err)
+		}
+		sizeRow.Close()
+	}
+
+	if len(runs) > 0 {
+		runIDs := make([]string, len(runs))
+		for i, r := range runs {
+			runIDs[i] = r.UUID
+		}
+		tagsMap, err := queryTagsForEntities(tx, s.dbDialect, "run_tags", "RunId", runIDs)
+		if err != nil {
+			tx.Rollback()
+			return nil, 0, "", util.NewInternalServerError(err, "Failed to load tags for listed runs")
+		}
+		for _, r := range runs {
+			if tags, ok := tagsMap[r.UUID]; ok {
+				r.Tags = tags
+			}
 		}
 	}
 
@@ -439,7 +461,7 @@ func getRunListColumns(opts *list.Options, q dialect.QuoteFunction) []string {
 }
 
 func (s *RunStore) buildSelectRunsQuery(selectCount bool, opts *list.Options,
-	filterContext *model.FilterContext,
+	filterContext *model.FilterContext, tagFilters map[string]string,
 ) (string, []interface{}, error) {
 	q := s.dbDialect.QuoteIdentifier
 	// Use Question format for subqueries to ensure correct parameter numbering
@@ -469,6 +491,21 @@ func (s *RunStore) buildSelectRunsQuery(selectCount bool, opts *list.Options,
 		}
 		return q(column)
 	})
+
+	// Apply tag filters: for each tag, add a subquery ensuring the run has that tag.
+	// Force the subquery to use '?' placeholders, then wrap in sq.Expr so the outer
+	// query's ReplacePlaceholders pass assigns correct sequential $N numbers (PostgreSQL).
+	for key, value := range tagFilters {
+		subQuery := qb.Select(q("RunId")).From(q("run_tags")).Where(sq.And{
+			sq.Eq{q("TagKey"): key},
+			sq.Eq{q("TagValue"): value},
+		})
+		subSQL, subArgs, subErr := subQuery.PlaceholderFormat(sq.Question).ToSql()
+		if subErr != nil {
+			return "", nil, util.NewInternalServerError(subErr, "Failed to build tag filter subquery for tag key %q", key)
+		}
+		sqlBuilder = sqlBuilder.Where(sq.Expr(fmt.Sprintf("%s.%s IN (%s)", q("run_details"), q("UUID"), subSQL), subArgs...))
+	}
 
 	if !selectCount {
 		// Paginate-then-aggregate: build a lightweight subquery that pages by UUID
@@ -578,7 +615,15 @@ func (s *RunStore) GetRunWithoutTasks(ctx context.Context, runID string) (*model
 		return nil, util.NewResourceNotFoundError("Failed to get run: %s", runID)
 	}
 
-	return runs[0], nil
+	run := runs[0]
+	tagsMap, err := queryTagsForEntitiesContext(ctx, s.db, s.dbDialect, "run_tags", "RunId", []string{run.UUID})
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to load tags for run %v", run.UUID)
+	}
+	if tags, ok := tagsMap[run.UUID]; ok {
+		run.Tags = tags
+	}
+	return run, nil
 }
 
 // hydrateTasksForRuns fetches tasks for the provided runs and assigns them to the Run model.
@@ -1184,6 +1229,10 @@ func (s *RunStore) createRun(r *model.Run, alongside func(tx *sql.Tx) error) (*m
 			return existingRun, nil
 		}
 		return nil, util.NewInternalServerError(err, "Failed to store run %v to table", r.DisplayName)
+	}
+
+	if err := insertTagsInTx(tx, s.dbDialect, "run_tags", "RunId", r.UUID, r.Tags); err != nil {
+		return nil, err
 	}
 
 	if err := s.completeRecurringRunWithInsert(tx, r); err != nil {

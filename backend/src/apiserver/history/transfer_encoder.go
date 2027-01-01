@@ -58,6 +58,8 @@ func (a *namespaceArchive) WriteTo(w io.Writer) (int64, error) {
 	encodeTransferRows(e, b.PipelineTags)
 	e.text(`,"VersionTags":`)
 	encodeTransferRows(e, b.VersionTags)
+	e.text(`,"RunTags":`)
+	encodeTransferRows(e, b.RunTags)
 	e.text(`,"Entries":`)
 	encodeTransferRows(e, b.Entries)
 	e.text(`,"namespace":`)
@@ -66,6 +68,8 @@ func (a *namespaceArchive) WriteTo(w io.Writer) (int64, error) {
 	e.value(b.RuntimeNamespace)
 	e.text(`,"schedules":`)
 	encodeTransferRows(e, b.Schedules)
+	e.text(`,"job_tags":`)
+	encodeTransferRows(e, b.JobTags)
 	e.text("}")
 	return e.written, e.err
 }

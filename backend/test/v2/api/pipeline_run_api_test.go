@@ -716,6 +716,74 @@ var _ = Describe("Verify Pipeline Run >", Label(constants.POSITIVE, constants.Pi
 			Expect(len(allRunIDs)).To(BeNumerically(">=", 2), "Expected at least 2 distinct runs across 2 pages")
 		})
 	})
+
+	Context("Filter runs by Tags >", func() {
+		var listPipelineFile string
+		var listCreatedPipeline *pipeline_upload_model.V2Pipeline
+		var listCreatedPipelineVersion *pipeline_model.V2PipelineVersion
+		var listPipelineRuntimeInputs map[string]interface{}
+
+		BeforeEach(func() {
+			listPipelineFile = filepath.Join(testutil.GetValidPipelineFilesDir(), helloWorldPipelineFileName)
+			listCreatedPipeline = uploadAPipeline(listPipelineFile, &testContext.Pipeline.PipelineGeneratedName)
+			listCreatedPipelineVersion = testutil.GetLatestPipelineVersion(pipelineClient, &listCreatedPipeline.PipelineID)
+			listPipelineRuntimeInputs = testutil.GetPipelineRunTimeInputs(listPipelineFile)
+		})
+
+		createTaggedRun := func(experimentID string, tags map[string]string) *run_model.V2Run {
+			payload := createPipelineRunPayload(&listCreatedPipeline.PipelineID, &listCreatedPipelineVersion.PipelineVersionID, &experimentID, listPipelineRuntimeInputs)
+			payload.Tags = tags
+			createdRun, err := runClient.Create(&runparams.RunServiceCreateRunParams{Run: payload})
+			Expect(err).NotTo(HaveOccurred(), "Failed to create run with tags")
+			testContext.PipelineRun.CreatedRunIds = append(testContext.PipelineRun.CreatedRunIds, createdRun.RunID)
+			return createdRun
+		}
+
+		It("Create a run with tags and verify tags in create and get responses", func() {
+			createdExperiment := createExperiment(experimentName)
+			tags := map[string]string{"team": "ml-ops", "env": "prod"}
+			createdRun := createTaggedRun(createdExperiment.ExperimentID, tags)
+			Expect(createdRun.Tags).To(Equal(tags))
+
+			storedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
+			Expect(storedRun.Tags).To(Equal(tags))
+		})
+
+		It("Filter runs by a single tag", func() {
+			createdExperiment := createExperiment(experimentName)
+			taggedRun := createTaggedRun(createdExperiment.ExperimentID, map[string]string{"team": "ml-ops"})
+			untaggedRun := createTaggedRun(createdExperiment.ExperimentID, nil)
+
+			filter := `{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml-ops"}]}`
+			runs, err := runClient.ListAll(&runparams.RunServiceListRunsParams{
+				ExperimentID: &createdExperiment.ExperimentID,
+				Filter:       &filter,
+			}, 1000)
+			Expect(err).NotTo(HaveOccurred(), "Failed to list runs with tag filter")
+			found := false
+			for _, r := range runs {
+				Expect(r.RunID).NotTo(Equal(untaggedRun.RunID), "Untagged run should not match a tag filter")
+				if r.RunID == taggedRun.RunID {
+					found = true
+					Expect(r.Tags).To(HaveKeyWithValue("team", "ml-ops"))
+				}
+			}
+			Expect(found).To(BeTrue(), "Run with tag should appear in filtered results")
+		})
+
+		It("Filter runs by a tag that no run has returns empty", func() {
+			createdExperiment := createExperiment(experimentName)
+			createTaggedRun(createdExperiment.ExperimentID, map[string]string{"team": "ml-ops"})
+
+			filter := `{"predicates":[{"key":"tags.nonexistent","operation":"EQUALS","string_value":"value"}]}`
+			runs, err := runClient.ListAll(&runparams.RunServiceListRunsParams{
+				ExperimentID: &createdExperiment.ExperimentID,
+				Filter:       &filter,
+			}, 1000)
+			Expect(err).NotTo(HaveOccurred(), "Failed to list runs with tag filter")
+			Expect(runs).To(BeEmpty())
+		})
+	})
 })
 
 // ################## NEGATIVE TESTS ##################

@@ -857,6 +857,7 @@ class Client:
         service_account: Optional[str] = None,
         namespace: Optional[str] = None,
         plugins_input: Optional[Dict[str, Dict[str, Any]]] = None,
+        tags: Optional[Dict[str, str]] = None,
     ) -> kfp.server_api.V2Run:
         """Runs a specified pipeline.
 
@@ -895,6 +896,10 @@ class Client:
                 (for example, ``{'mlflow': {'experiment_name': 'my-exp'}}``).
                 Each value must be a JSON-serializable dict. Requires a KFP
                 backend with the named plugin enabled.
+            tags: User-defined tags to associate with the run, as key-value
+                pairs. At most 20 tags; keys and values are limited to 63
+                characters, and keys cannot contain '.'. Requires a KFP
+                backend that supports run tags.
 
         Returns:
             ``V2Run`` object.
@@ -921,6 +926,7 @@ class Client:
             runtime_config=job_config.runtime_config,
             service_account=service_account,
             plugins_input=plugins_input,
+            tags=tags,
         )
 
         try:
@@ -1006,6 +1012,7 @@ class Client:
         service_account: Optional[str] = None,
         namespace: Optional[str] = None,
         plugins_input: Optional[Dict[str, Dict[str, Any]]] = None,
+        tags: Optional[Dict[str, str]] = None,
     ) -> kfp.server_api.V2RecurringRun:
         """Creates a recurring run.
 
@@ -1066,6 +1073,11 @@ class Client:
                 Each value must be a JSON-serializable dict. Every triggered
                 run inherits these inputs. Requires a KFP backend with the
                 named plugin enabled.
+            tags: User-defined tags to associate with the recurring run, as
+                key-value pairs. Runs triggered by this recurring run copy
+                its tags. At most 20 tags; keys and values are limited to 63
+                characters, and keys cannot contain '.'. Requires a KFP
+                backend that supports recurring run tags.
         Returns:
             ``V2RecurringRun`` object.
         """
@@ -1123,6 +1135,7 @@ class Client:
             max_concurrency=max_concurrency,
             service_account=service_account,
             plugins_input=plugins_input,
+            tags=tags,
         )
         try:
             return self._recurring_run_api.recurring_run_service_create_recurring_run(
@@ -1238,6 +1251,7 @@ class Client:
         service_account: Optional[str] = None,
         experiment_id: Optional[str] = None,
         plugins_input: Optional[Dict[str, Dict[str, Any]]] = None,
+        tags: Optional[Dict[str, str]] = None,
     ) -> RunPipelineResult:
         """Runs pipeline on KFP-enabled Kubernetes cluster.
 
@@ -1268,6 +1282,10 @@ class Client:
                 (for example, ``{'mlflow': {'experiment_name': 'my-exp'}}``).
                 Each value must be a JSON-serializable dict. Requires a KFP
                 backend with the named plugin enabled.
+            tags: User-defined tags to associate with the run, as key-value
+                pairs. At most 20 tags; keys and values are limited to 63
+                characters, and keys cannot contain '.'. Requires a KFP
+                backend that supports run tags.
 
         Returns:
             ``RunPipelineResult`` object containing information about the pipeline run.
@@ -1300,6 +1318,7 @@ class Client:
                 cache_key=cache_key,
                 service_account=service_account,
                 plugins_input=plugins_input,
+                tags=tags,
             )
 
     def create_run_from_pipeline_package(
@@ -1315,6 +1334,7 @@ class Client:
         service_account: Optional[str] = None,
         experiment_id: Optional[str] = None,
         plugins_input: Optional[Dict[str, Dict[str, Any]]] = None,
+        tags: Optional[Dict[str, str]] = None,
     ) -> RunPipelineResult:
         """Runs pipeline on KFP-enabled Kubernetes cluster.
 
@@ -1345,6 +1365,10 @@ class Client:
                 (for example, ``{'mlflow': {'experiment_name': 'my-exp'}}``).
                 Each value must be a JSON-serializable dict. Requires a KFP
                 backend with the named plugin enabled.
+            tags: User-defined tags to associate with the run, as key-value
+                pairs. At most 20 tags; keys and values are limited to 63
+                characters, and keys cannot contain '.'. Requires a KFP
+                backend that supports run tags.
 
         Returns:
             ``RunPipelineResult`` object containing information about the pipeline run.
@@ -1391,6 +1415,7 @@ class Client:
             cache_key=cache_key,
             service_account=service_account,
             plugins_input=plugins_input,
+            tags=tags,
         )
         return RunPipelineResult(self, run_info)
 
@@ -1508,7 +1533,7 @@ class Client:
             experiment_id: Experiment ID to filter upon
             namespace: Kubernetes namespace to use. Used for multi-user deployments. For single-user deployments, this should be left as ``None``.
             filter: A url-encoded, JSON-serialized Filter protocol buffer
-                (see `filter.proto message <https://github.com/kubeflow/pipelines/blob/cb7d9a87c999eb1d2280959e5afbeee9e270ef3d/backend/api/v2beta1/filter.proto>`_). For a list of all filter operations ``'opertion'``, see `here <https://github.com/kubeflow/pipelines/blob/777c98153daf3dfae82730e14ff37bdddc334c4d/sdk/python/kfp/client/client.py#L37-L45>`_. Example:
+                (see `filter.proto message <https://github.com/kubeflow/pipelines/blob/cb7d9a87c999eb1d2280959e5afbeee9e270ef3d/backend/api/v2beta1/filter.proto>`_). For a list of all filter operations ``'opertion'``, see `here <https://github.com/kubeflow/pipelines/blob/777c98153daf3dfae82730e14ff37bdddc334c4d/sdk/python/kfp/client/client.py#L37-L45>`_. Tag predicates use keys such as ``"tags.team"``. Example:
 
                   ::
 
@@ -1568,7 +1593,7 @@ class Client:
             experiment_id: Experiment ID to filter upon.
             namespace: Kubernetes namespace to use. Used for multi-user deployments. For single-user deployments, this should be left as ``None``.
             filter: A url-encoded, JSON-serialized Filter protocol buffer
-                (see `filter.proto message <https://github.com/kubeflow/pipelines/blob/cb7d9a87c999eb1d2280959e5afbeee9e270ef3d/backend/api/v2beta1/filter.proto>`_). Example:
+                (see `filter.proto message <https://github.com/kubeflow/pipelines/blob/cb7d9a87c999eb1d2280959e5afbeee9e270ef3d/backend/api/v2beta1/filter.proto>`_). Tag predicates use keys such as ``"tags.team"``. Example:
 
                   ::
 
