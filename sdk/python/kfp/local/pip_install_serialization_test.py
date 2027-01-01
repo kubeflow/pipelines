@@ -235,8 +235,24 @@ class TestPipInstallManager(unittest.TestCase):
     """Test the PipInstallManager class directly."""
 
     def setUp(self):
-        # Get fresh instance for each test
+        self._saved_manager_state = (
+            pip_install_manager._serialize_installs,
+            pip_install_manager._max_concurrent,
+            pip_install_manager._pip_install_semaphore,
+            pip_install_manager._docker_max_concurrent,
+            pip_install_manager._docker_install_semaphore,
+        )
+        # Reset pip install manager stats for each test
         pip_install_manager.reset_stats()
+
+    def tearDown(self):
+        (
+            pip_install_manager._serialize_installs,
+            pip_install_manager._max_concurrent,
+            pip_install_manager._pip_install_semaphore,
+            pip_install_manager._docker_max_concurrent,
+            pip_install_manager._docker_install_semaphore,
+        ) = self._saved_manager_state
 
     def test_singleton_pattern(self):
         """Test that PipInstallManager is a singleton."""
@@ -332,6 +348,71 @@ class TestPipInstallManager(unittest.TestCase):
         stats = pip_install_manager.get_stats()
         self.assertEqual(stats['total_installs'], 3)
         self.assertGreater(stats['total_wait_time'], 0)
+
+    def test_configure_rejects_invalid_max_concurrent(self):
+        invalid_values = (0, -1, True, False, 1.5, '2', None)
+        for serialize in (False, True):
+            for value in invalid_values:
+                with self.subTest(
+                    method='configure',
+                    serialize_installs=serialize,
+                    value=value,
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, 'max_concurrent_pip_installs'
+                    ):
+                        pip_install_manager.configure(
+                            serialize_installs=serialize, max_concurrent=value
+                        )
+        for value in invalid_values:
+            with self.subTest(method='configure_docker', value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'max_concurrent_pip_installs'
+                ):
+                    pip_install_manager.configure_docker(max_concurrent=value)
+
+    def test_rejected_configure_preserves_previous_limit(self):
+        pip_install_manager.configure(
+            serialize_installs=False, max_concurrent=4
+        )
+        pip_install_manager.configure_docker(max_concurrent=4)
+        semaphore = pip_install_manager.get_install_semaphore()
+        docker_semaphore = pip_install_manager.get_docker_semaphore()
+
+        for value in (0, -3, True, False, 2.5, '4'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, 'max_concurrent_pip_installs'
+                ):
+                    pip_install_manager.configure(
+                        serialize_installs=True, max_concurrent=value
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, 'max_concurrent_pip_installs'
+                ):
+                    pip_install_manager.configure_docker(max_concurrent=value)
+
+                self.assertFalse(pip_install_manager.is_serialized())
+                self.assertIs(
+                    pip_install_manager.get_install_semaphore(), semaphore
+                )
+                self.assertIs(
+                    pip_install_manager.get_docker_semaphore(), docker_semaphore
+                )
+
+                acquired = []
+                try:
+                    for sem in (semaphore, docker_semaphore):
+                        for _ in range(4):
+                            self.assertTrue(sem.acquire(timeout=0.5))
+                            acquired.append(sem)
+                        extra = sem.acquire(blocking=False)
+                        if extra:
+                            sem.release()
+                        self.assertFalse(extra)
+                finally:
+                    for sem in reversed(acquired):
+                        sem.release()
 
 
 if __name__ == '__main__':

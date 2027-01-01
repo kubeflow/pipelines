@@ -94,17 +94,33 @@ runs:
       run: bash "$ARTIFACT_FILES" check
 
     - name: Wait before retrying artifact download
+      id: wait
       if: ${{ !cancelled() && (steps.primary.outcome == 'failure' || steps.verify-primary.outputs.complete == 'false') }}
       shell: bash
       env:
         RETRY_DELAY_SECONDS: ${{ inputs.retry-delay-seconds }}
+        PRIMARY_OUTCOME: ${{ steps.primary.outcome }}
+        RETRY_AT: ${{ steps.primary.outputs.artifact-retry-at }}
       run: |
+        if [[ "$PRIMARY_OUTCOME" == failure && "$RETRY_AT" =~ ^[0-9]{1,15}$ &&
+              "$RETRY_DELAY_SECONDS" == *[0-9]* && "$RETRY_DELAY_SECONDS" =~ ^([0-9]{0,9})([.][0-9]*)?$ ]]; then
+          # Reset epochs are whole seconds. Round up only for the comparison.
+          delay=$((10#${BASH_REMATCH[1]:-0}))
+          if [[ "${BASH_REMATCH[2]:-}" == *[1-9]* ]]; then
+            delay=$((delay + 1))
+          fi
+          now=$(date +%s)
+          if (( 10#$RETRY_AT >= now + delay )); then
+            echo "deferred-until=$RETRY_AT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
         echo "Artifact download failed or is incomplete; retrying in ${RETRY_DELAY_SECONDS}s"
         sleep "$RETRY_DELAY_SECONDS"
 
     - name: Prepare required artifact files for retry
       id: prepare-retry
-      if: ${{ !cancelled() && (steps.primary.outcome == 'failure' || steps.verify-primary.outputs.complete == 'false') }}
+      if: ${{ !cancelled() && steps.wait.outcome == 'success' && steps.wait.outputs.deferred-until == '' }}
       shell: bash
       env:
         ARTIFACT_FILES: ${{ github.action_path }}/../../resources/scripts/artifact-files.sh
@@ -155,12 +171,16 @@ runs:
         RETRY_OUTCOME: ${{ steps.retry.outcome }}
         RETRY_VALIDATION_OUTCOME: ${{ steps.verify-retry.outcome }}
         RETRY_FILES_COMPLETE: ${{ steps.verify-retry.outputs.complete }}
+        DEFERRED_UNTIL: ${{ steps.wait.outputs.deferred-until }}
       run: |
         if [[ "$PRIMARY_OUTCOME" == "success" && "$PRIMARY_FILES_COMPLETE" == "true" ]] ||
            [[ "$RETRY_OUTCOME" == "success" && "$RETRY_FILES_COMPLETE" == "true" ]]; then
           exit 0
         fi
-        if [[ "$PREPARE_OUTCOME" != "success" ]]; then
+        if [[ -n "$DEFERRED_UNTIL" ]]; then
+          utc=$(date -u -d "@$DEFERRED_UNTIL" '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || true)
+          echo "::error::GitHub API rate limit exceeded for artifact download. Retry failed jobs after $utc (epoch $DEFERRED_UNTIL)."
+        elif [[ "$PREPARE_OUTCOME" != "success" ]]; then
           echo "::error::Artifact download did not start: required-file preparation failed"
         elif [[ "$RETRY_PREPARE_OUTCOME" == "failure" ]]; then
           echo "::error::Artifact retry did not start: required-file preparation failed after the first download"

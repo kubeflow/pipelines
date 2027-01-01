@@ -1375,9 +1375,14 @@ func TestRejectJSONSortBeforePagination(t *testing.T) {
 		{&model.Artifact{}, "metadata", "Metadata"},
 		{&model.ArtifactTask{}, "producer", "Producer"},
 		{&model.Task{}, "inputs", "InputParameters"},
+		{&model.Task{}, "outputs", "OutputParameters"},
 		{&model.Task{}, "pods", "pods"},
+		{&model.Task{}, "state_history", "StateHistory"},
+		{&model.Task{}, "status_metadata", "StatusMetadata"},
+		{&model.Task{}, "type_attributes", "TypeAttrs"},
 	} {
 		t.Run(tc.api, func(t *testing.T) {
+			require.NotNil(t, reflect.TypeOf(tc.row.GetFieldValue(tc.field)), "missing JSON field accessor")
 			_, err := NewOptions(tc.row, 1, tc.api+" desc", nil)
 			require.ErrorContains(t, err, "cannot sort by JSON")
 			// Older servers could issue a token even if the lookahead value was NULL.
@@ -1448,5 +1453,34 @@ func TestIntegerCriteriaRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, next.ValidateOrdering(row))
 		require.True(t, next.Matches(first))
+	}
+}
+
+func TestMembershipPageTokenPreservesRequest(t *testing.T) {
+	row := &fakeListable{PrimaryKey: "uuid123", FakeName: "a", CreatedTimestamp: 1234}
+	criteria := func(names ...string) *Options {
+		f, err := filter.New(&api.Filter{Predicates: []*api.Predicate{
+			{Operation: api.Predicate_IN, Key: "name", Value: &api.Predicate_StringValues_{StringValues: &api.Predicate_StringValues{Values: names}}},
+		}})
+		require.NoError(t, err)
+		options, err := NewOptions(row, 1, "", f)
+		require.NoError(t, err)
+		return options
+	}
+	first := criteria("a", "b", "a", "b")
+	encoded, err := first.NextPageToken(row)
+	require.NoError(t, err)
+	next, err := NewOptionsFromToken(encoded, 1)
+	require.NoError(t, err)
+	require.NoError(t, next.ValidateOrdering(row))
+	require.True(t, next.Matches(criteria("a", "b", "a", "b")))
+	require.False(t, next.Matches(criteria("a", "b")))
+	reissued, err := next.NextPageToken(row)
+	require.NoError(t, err)
+	require.Equal(t, encoded, reissued)
+	for _, page := range []*Options{first, next} {
+		_, args, err := page.AddFilterToSelect(sq.Select("UUID"), testQuote).ToSql()
+		require.NoError(t, err)
+		require.Equal(t, []any{"a", "b"}, args)
 	}
 }

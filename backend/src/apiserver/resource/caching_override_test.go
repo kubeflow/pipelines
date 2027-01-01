@@ -317,3 +317,52 @@ func TestCreateRun_EnableCachingRejectedWithoutPipelineSpec(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "pipeline spec"), err.Error())
 }
+
+// Seed the database directly to model specs accepted before the upgrade.
+func TestStoredSpecUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, wantErr string
+	}{
+		{"legacy name", strings.Replace(v2SpecHelloWorld, "name: hello-world", "name: My Pipeline", 1), "invalid v2 pipeline spec"},
+		{"unknown platform field", v2SpecHelloWorld + "\n---\nplatforms: {kubernetes: {futureField: true}}", "invalid platform spec"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, cache := range enableCachingCases {
+				t.Run(cache.name, func(t *testing.T) {
+					ctx := context.Background()
+					store, manager, job := initWithJob(t)
+					defer store.Close()
+					spec := model.PipelineSpec{PipelineSpecManifest: model.LargeText(tc.manifest)}
+					spec.EnableCaching = cache.enableCaching
+					_, err := manager.CreateRun(ctx, &model.Run{DisplayName: "fresh", ExperimentId: job.ExperimentId, PipelineSpec: spec})
+					require.ErrorContains(t, err, tc.wantErr)
+					_, err = manager.CreateJob(ctx, &model.Job{DisplayName: "fresh", ExperimentId: job.ExperimentId, PipelineSpec: spec})
+					require.ErrorContains(t, err, tc.wantErr)
+					// A recurring ID cannot turn a different inline request into a stored spec.
+					_, err = manager.CreateRun(ctx, &model.Run{DisplayName: "different", RecurringRunId: job.UUID, ExperimentId: job.ExperimentId, PipelineSpec: spec})
+					require.ErrorContains(t, err, tc.wantErr)
+					_, err = store.DB().Exec("UPDATE jobs SET PipelineSpecManifest = ?, EnableCaching = ? WHERE UUID = ?", tc.manifest, cache.enableCaching, job.UUID)
+					require.NoError(t, err)
+					stored, err := manager.GetJob(job.UUID)
+					require.NoError(t, err)
+					require.Equal(t, spec.PipelineSpecManifest, stored.PipelineSpecManifest)
+					_, err = manager.CreateRun(ctx, &model.Run{DisplayName: "tick", RecurringRunId: stored.UUID, ExperimentId: stored.ExperimentId, PipelineSpec: stored.PipelineSpec})
+					require.NoError(t, err)
+					require.Equal(t, 1, store.ExecClientFake.GetWorkflowCount())
+				})
+			}
+		})
+	}
+	t.Run("stored version", func(t *testing.T) {
+		store, manager, experiment, version := initWithNestedCachingVersion(t)
+		defer store.Close()
+		manifest := v2SpecHelloWorld + "\n---\nplatforms: {kubernetes: {futureField: true}}"
+		_, err := store.DB().Exec("UPDATE pipeline_versions SET PipelineSpec = ? WHERE UUID = ?", manifest, version.UUID)
+		require.NoError(t, err)
+		spec := model.PipelineSpec{PipelineId: version.PipelineId, PipelineVersionId: version.UUID}
+		spec.EnableCaching = util.BoolPointer(false)
+		_, err = manager.CreateRun(context.Background(), &model.Run{DisplayName: "existing-version", Namespace: "ns1", ExperimentId: experiment.UUID, PipelineSpec: spec})
+		require.NoError(t, err)
+		require.Equal(t, 1, store.ExecClientFake.GetWorkflowCount())
+	})
+}

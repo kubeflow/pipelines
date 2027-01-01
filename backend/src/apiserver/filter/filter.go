@@ -17,8 +17,10 @@
 package filter
 
 import (
-	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -128,12 +130,33 @@ func (f *Filter) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// Read strings directly from page tokens and keep numbers exact until
+// restoreNumbers has distinguished integers from floating-point values.
+// Use the existing input slice without buffering a second copy.
+var filterScalars = jsonv2.UnmarshalFromFunc(func(d *jsontext.Decoder, value *any) error {
+	switch d.PeekKind() {
+	case jsontext.KindString:
+		tok, err := d.ReadToken()
+		if err != nil {
+			return err
+		}
+		*value = tok.String()
+	case jsontext.KindNumber:
+		raw, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		*value = json.Number(raw)
+	default:
+		return errors.ErrUnsupported
+	}
+	return nil
+})
+
 // UnmarshalJSON implements JSON Unmarshaler for Filter.
 func (f *Filter) UnmarshalJSON(b []byte) error {
 	ffm := filterForMarshaling{}
-	decoder := json.NewDecoder(bytes.NewReader(b))
-	decoder.UseNumber()
-	err := decoder.Decode(&ffm)
+	err := jsonv2.Unmarshal(b, &ffm, json.DefaultOptionsV1(), jsonv2.WithUnmarshalers(filterScalars))
 	if err != nil {
 		return err
 	}
@@ -159,14 +182,8 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		}
 	}
 
-	// Serialized filters come from client-supplied page tokens.
-	if err := f.normalizeComparisons(); err != nil {
-		return err
-	}
-
-	// json.Unmarshal decodes JSON arrays into []interface{}.
-	// These codes normalize them back to []string when possible,
-	// so that AddToSelect always sees []string and applies LOWER() correctly.
+	// Restore string lists so AddToSelect can apply LOWER() consistently.
+	// Mixed and numeric lists are validated by normalizeComparisons.
 	for k, vs := range f.in {
 		for i, v := range vs {
 			iface, ok := v.([]interface{})
@@ -181,16 +198,18 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 			if err := restoreNumbers(iface); err != nil {
 				return err
 			}
+			if len(iface) > 0 {
+				if _, ok := iface[0].(string); !ok {
+					continue
+				}
+			}
 			strs := make([]string, len(iface))
 			allStrings := true
 			for j, elem := range iface {
 				s, isStr := elem.(string)
 				if !isStr {
-					if !isScalar(elem) {
-						return util.NewInvalidInputError("filter lists must contain only scalar values")
-					}
 					allStrings = false
-					continue
+					break
 				}
 				strs[j] = s
 			}
@@ -200,8 +219,12 @@ func (f *Filter) UnmarshalJSON(b []byte) error {
 		}
 	}
 
-	return nil
+	return f.normalizeComparisons()
 }
+
+// ErrIntegerOutOfRange identifies integer filters that cannot be restored
+// exactly, including int64 limits rounded by older page token encoders.
+var ErrIntegerOutOfRange = errors.New("filter integer out of range")
 
 func restoreNumbers(values []any) error {
 	for i, v := range values {
@@ -209,15 +232,19 @@ func restoreNumbers(values []any) error {
 		if !ok {
 			continue
 		}
-		var err error
 		if strings.ContainsAny(n.String(), ".eE") {
-			values[i], err = n.Float64()
-		} else {
-			values[i], err = n.Int64()
+			value, err := n.Float64()
+			if err != nil {
+				return util.NewInvalidInputError("filter number out of range")
+			}
+			values[i] = value
+			continue
 		}
+		value, err := n.Int64()
 		if err != nil {
-			return util.NewInvalidInputError("filter number out of range")
+			return ErrIntegerOutOfRange
 		}
+		values[i] = value
 	}
 	return nil
 }
@@ -290,42 +317,98 @@ func NewFromPredicate(predicates []*Predicate) (*Filter, error) {
 func (f *Filter) normalizeComparisons() error {
 	for _, m := range []map[string][]any{f.eq, f.neq, f.gt, f.gte, f.lt, f.lte, f.substring} {
 		for key, values := range m {
-			if len(values) == 1 && isScalar(values[0]) {
-				continue
-			}
-			seen := make(map[any]struct{})
-			var unique []any
-			for i, value := range values {
-				// Tokens can carry JSON types that never occur in the API.
+			for _, value := range values {
 				if !isScalar(value) {
 					return util.NewInvalidInputError("filter comparisons require scalar values")
 				}
-				if _, found := seen[value]; found {
-					if unique == nil {
-						unique = slices.Clone(values[:i])
-					}
-					continue
-				}
-				seen[value] = struct{}{}
-				if unique != nil {
-					unique = append(unique, value)
-				}
 			}
-			if unique != nil {
-				if f.original == nil {
-					f.original = &Filter{
-						eq: maps.Clone(f.eq), neq: maps.Clone(f.neq),
-						gt: maps.Clone(f.gt), gte: maps.Clone(f.gte),
-						lt: maps.Clone(f.lt), lte: maps.Clone(f.lte),
-						substring: maps.Clone(f.substring), in: maps.Clone(f.in),
-						caseInsensitiveKeys: f.caseInsensitiveKeys,
-					}
-				}
+			if unique := distinctValues(values, 0); unique != nil {
+				f.preserveCriteria()
 				m[key] = unique
 			}
 		}
 	}
+	// IN predicates for one key are intersected. Compact each list separately,
+	// retaining both the original element order and the database's collation.
+	for key, lists := range f.in {
+		var compact []any
+		for i, list := range lists {
+			var values any
+			switch v := list.(type) {
+			case []string:
+				values = distinctMembers(v)
+			case []int32:
+				values = distinctMembers(v)
+			case []int64:
+				values = distinctMembers(v)
+			case []any:
+				for _, item := range v {
+					if !isScalar(item) {
+						return util.NewInvalidInputError("filter lists must contain only scalar values")
+					}
+				}
+				values = distinctMembers(v)
+			default:
+				continue
+			}
+			if values != nil {
+				if compact == nil {
+					f.preserveCriteria()
+					compact = slices.Clone(lists)
+				}
+				compact[i] = values
+			}
+		}
+		if compact != nil {
+			f.in[key] = compact
+		}
+	}
 	return nil
+}
+
+// Keep the full request for matching and reissuing legacy page tokens.
+func (f *Filter) preserveCriteria() {
+	if f.original != nil {
+		return
+	}
+	f.original = &Filter{
+		eq: maps.Clone(f.eq), neq: maps.Clone(f.neq),
+		gt: maps.Clone(f.gt), gte: maps.Clone(f.gte),
+		lt: maps.Clone(f.lt), lte: maps.Clone(f.lte),
+		substring: maps.Clone(f.substring), in: maps.Clone(f.in),
+		caseInsensitiveKeys: f.caseInsensitiveKeys,
+	}
+}
+
+// Return an untyped nil for unchanged slices, including empty IN lists.
+func distinctMembers[T comparable](values []T) any {
+	if unique := distinctValues(values, len(values)); unique != nil {
+		return unique
+	}
+	return nil
+}
+
+// Allocate a separate result only after finding a duplicate. Inputs can
+// belong to the caller or be shared with the original page token.
+func distinctValues[T comparable](values []T, capacity int) []T {
+	if len(values) < 2 {
+		return nil
+	}
+	seen := make(map[T]struct{}, capacity)
+	var unique []T
+	for i, v := range values {
+		if _, ok := seen[v]; ok {
+			if unique == nil {
+				unique = slices.Clone(values[:i])
+			}
+			continue
+		}
+		seen[v] = struct{}{}
+		if unique != nil {
+			unique = append(unique, v)
+		}
+	}
+	return unique
 }
 
 func isScalar(value any) bool {
@@ -661,19 +744,15 @@ func (f *Filter) AddToSelect(sb squirrel.SelectBuilder, quote dialect.QuoteFunct
 					andExprs = append(andExprs, squirrel.Expr("1 = 0"))
 					continue
 				}
+				args := make([]any, len(ss))
+				for i, value := range ss {
+					args[i] = value
+				}
 				if f.isCaseInsensitive(k) {
-					placeholders := make([]string, len(ss))
-					args := make([]interface{}, len(ss))
-					for i, s := range ss {
-						placeholders[i] = "LOWER(?)"
-						args[i] = s
-					}
-					andExprs = append(andExprs, squirrel.Expr(
-						fmt.Sprintf("LOWER(%s) IN (%s)", col, strings.Join(placeholders, ", ")),
-						args...,
-					))
+					placeholders := strings.Repeat("LOWER(?), ", len(ss)-1) + "LOWER(?)"
+					andExprs = append(andExprs, squirrel.Expr(fmt.Sprintf("LOWER(%s) IN (%s)", col, placeholders), args...))
 				} else {
-					andExprs = append(andExprs, squirrel.Eq{col: ss})
+					andExprs = append(andExprs, squirrel.Expr(fmt.Sprintf("%s IN (%s)", col, squirrel.Placeholders(len(ss))), args...))
 				}
 			default:
 				// squirrel.Eq renders an empty slice as a match-nothing

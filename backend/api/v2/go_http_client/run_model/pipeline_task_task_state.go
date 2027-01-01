@@ -26,6 +26,19 @@ func NewPipelineTaskTaskState(value PipelineTaskTaskState) *PipelineTaskTaskStat
 	return &value
 }
 
+var pipelineTaskTaskStateDefault PipelineTaskTaskState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"RUNTIME_STATE_UNSPECIFIED"`), &pipelineTaskTaskStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m PipelineTaskTaskState) Default() PipelineTaskTaskState {
+	return pipelineTaskTaskStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated PipelineTaskTaskState.
 func (m PipelineTaskTaskState) Pointer() *PipelineTaskTaskState {
 	return &m

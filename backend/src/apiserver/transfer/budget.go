@@ -17,13 +17,22 @@ type ExportBudget struct{ remaining int }
 // NewExportBudget creates a cumulative byte budget for source collection.
 func NewExportBudget(limit int) *ExportBudget { return &ExportBudget{remaining: limit} }
 
+type encodedSize int
+
+func (size *encodedSize) Write(p []byte) (int, error) {
+	*size += encodedSize(len(p))
+	return len(p), nil
+}
+
 // Add reserves one encoded record, including its collection separator.
 func (b *ExportBudget) Add(value any) error {
-	encoded, err := json.Marshal(value)
-	if err != nil {
+	// Encode's newline accounts for the separator. Count the bytes directly
+	// so we don't copy the serialized row just to measure it.
+	var size encodedSize
+	if err := json.NewEncoder(&size).Encode(value); err != nil {
 		return err
 	}
-	return b.Reserve(len(encoded) + 1)
+	return b.Reserve(int(size))
 }
 
 // Reserve accounts for archive framing that is not part of an individual row.

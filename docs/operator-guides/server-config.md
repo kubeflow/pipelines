@@ -604,6 +604,14 @@ spec:
           value: localhost,127.0.0.1,.svc.cluster.local,kubernetes.default.svc,metadata-grpc-service,0,1,2,3,4,5,6,7,8,9
 ```
 
+### Pipeline URL domains
+
+List any additional download hosts in `PIPELINE_URL_ALLOWED_DOMAINS`,
+separated by commas. Use the ASCII (Punycode) form for internationalized
+hostnames. For example, enter `xn--bcher-kva.example` for `bücher.example`.
+The API server compares the hostname used for the connection with the
+configured entries. A Unicode entry will not match its ASCII form.
+
 ### Pipeline size limits
 
 The API server enforces three independent byte ceilings. Configure these environment
@@ -658,6 +666,16 @@ To return to defaults, remove the overrides and roll out the deployment. Before
 lowering `MAX_PIPELINE_SPEC_BYTES`, check stored pipelines accepted under the higher
 limit: object-store specifications may no longer be readable for subsequent execution. This
 setting does not add a new size check to the existing direct database-spec read path.
+
+### Pipeline lists in multi-user deployments
+
+Pass an explicit namespace to list private pipelines. When
+`REQUIRE_NAMESPACE_FOR_PIPELINES` is enabled, omitting the namespace returns
+`InvalidArgument`. Otherwise, an omitted namespace requests shared pipelines.
+Kubernetes-backed storage returns an empty page for that request because every
+pipeline belongs to a namespace. This also applies to the Python SDK's
+`get_pipeline_id(name)` lookup, which uses the list API.
+
 ## Recurring runs and custom service accounts
 
 See [Service accounts for recurring runs](scheduled-service-accounts.md) for
@@ -733,7 +751,7 @@ In multi-user mode, at most eight log requests per replica can wait for
 TokenReview at once. These requests count toward the global limit. Requests
 authenticated by the configured identity header do not need a TokenReview
 slot. Absent or malformed credentials without a usable bearer token return
-403 even if TokenReview is saturated, provided global admission succeeds.
+401 even if TokenReview is saturated, provided global admission succeeds.
 The slot is released before the run lookup and access review.
 
 Each authenticated caller in multi-user mode can hold eight requests, up

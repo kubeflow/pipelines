@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -25,7 +26,6 @@ import (
 	"net"
 	"reflect"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +121,7 @@ var (
 )
 
 type ClientManagerInterface interface {
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -141,6 +142,7 @@ type ClientManagerInterface interface {
 	Time() util.TimeInterface
 	UUID() util.UUIDGeneratorInterface
 	Authenticators() []kfpauth.Authenticator
+	ArtifactAuthenticators() []kfpauth.Authenticator
 }
 
 type ResourceManagerOptions struct {
@@ -160,12 +162,14 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	logLookups                chan struct{}
-	logTokenReviews           chan struct{}
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	logLookups      chan struct{}
+	logTokenReviews chan struct{}
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is the coordination state of the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -182,6 +186,7 @@ type ResourceManager struct {
 	time                      util.TimeInterface
 	uuid                      util.UUIDGeneratorInterface
 	authenticators            []kfpauth.Authenticator
+	artifactAuthenticators    []kfpauth.Authenticator
 	options                   *ResourceManagerOptions
 	pluginDispatcher          apiserverPlugins.RunPluginDispatcher
 	storedWorkflowIdentities  storedWorkflowIdentityCache
@@ -354,6 +359,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		time:                      clientManager.Time(),
 		uuid:                      clientManager.UUID(),
 		authenticators:            clientManager.Authenticators(),
+		artifactAuthenticators:    clientManager.ArtifactAuthenticators(),
 		options:                   options,
 	}
 	dispatcher, err := apiserverPlugins.GetPluginDispatcher(rm.k8sCoreClient, rm.runStore)
@@ -361,6 +367,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -404,7 +411,39 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	runtimeTables, err := r.runtimeStore.HasTables()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v", experimentId)
+	}
+	if runtimeTables {
+		// Checked on either engine, since they can share a database, and inside
+		// the deleting transaction, which locks the experiment's row.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses to delete an experiment with unfinished KFP
+// runtime runs. Recording their tasks needs the experiment; without it they
+// would fail and be retried forever.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
@@ -419,6 +458,14 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
+		}
+		if len(jobs) > 0 && common.UsesKFPRuntime() {
+			// Disabling recurring runs needs their ScheduledWorkflows, which
+			// this server cannot reach.
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("experiment %s has recurring runs", experimentId),
+				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
+				experimentId, jobs[0].UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace
@@ -479,6 +526,10 @@ func (r *ResourceManager) GetPipelineByNameAndNamespace(name string, namespace s
 // If cascade is false, fails if the pipeline has existing pipeline versions.
 // If cascade is true, deletes all pipeline versions first, then deletes the pipeline.
 func (r *ResourceManager) DeletePipeline(pipelineId string, cascade bool) error {
+	if store, ok := r.pipelineStore.(storage.EmptyPipelineDeleter); ok && !cascade {
+		return store.DeletePipelineIfEmpty(pipelineId)
+	}
+
 	// Check if pipeline exists
 	_, err := r.pipelineStore.GetPipeline(pipelineId)
 	if err != nil {
@@ -501,7 +552,7 @@ func (r *ResourceManager) DeletePipeline(pipelineId string, cascade bool) error 
 		return util.Wrapf(err, "Failed to delete pipeline with id %v as it failed to check existing pipeline versions", pipelineId)
 	}
 	if pipelineVersionID != "" {
-		return util.NewInvalidInputError("Failed to delete pipeline with id %v as it has existing pipeline versions (e.g. %v). Set cascade=true to delete all versions", pipelineId, pipelineVersionID)
+		return storage.NewPipelineNotEmptyError(pipelineId, pipelineVersionID)
 	}
 
 	// Mark pipeline as deleting so it's not visible to user.
@@ -667,7 +718,15 @@ func (r *ResourceManager) CreatePipelineAndPipelineVersion(p *model.Pipeline, pv
 	pv.Parameters = model.LargeText(paramsJSON)
 	pv.PipelineSpec = model.LargeText(string(tmpl.Bytes()))
 
-	// Create records in KFP DB (both pipelines and pipeline_versions tables)
+	if creator, ok := r.pipelineStore.(storage.PipelineWithVersionReadyCreator); ok {
+		parent, version, err := creator.CreatePipelineAndPipelineVersionReady(p, pv)
+		if err != nil {
+			return nil, nil, util.Wrap(err, "Failed to create a pipeline and a pipeline version")
+		}
+		return parent, version, nil
+	}
+
+	// Other stores manage the two status changes separately.
 	newPipeline, newVersion, err := r.pipelineStore.CreatePipelineAndPipelineVersion(p, pv)
 	if err != nil {
 		return nil, nil, util.Wrap(err, "Failed to create a pipeline and a pipeline version")
@@ -753,6 +812,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -799,11 +863,14 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	var owner *scheduledworkflow.ScheduledWorkflow
 	var tick *recurringRunTick
+	var storedInline bool
 	if run.RecurringRunId != "" {
 		job, err := r.jobStore.GetJob(run.RecurringRunId)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to retrieve recurring run")
 		}
+		// A recurring ID alone must not opt a new inline payload into legacy validation.
+		storedInline = run.PipelineSpecManifest != "" && run.PipelineSpecManifest == job.PipelineSpecManifest
 		if run.EnableCaching == nil {
 			// ScheduledWorkflows without a workflow resource do not carry the
 			// override, so take it from the stored recurring run.
@@ -845,17 +912,23 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 	// Update the run.PipelineSpec if an existing pipeline version is used.
-	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec)
+	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec, storedInline)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")
 	}
 	err = executionSpec.Validate(false, false)
 	if err != nil {
+		if util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
+			return nil, util.Wrapf(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
+		}
 		return nil, util.NewInternalServerError(err, "Failed to validate workflow for (%+v)", executionSpec.ExecutionName())
 	}
 	// Create argo workflow CR resource
@@ -990,6 +1063,8 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		run.RunDetails.ScheduledAtInSec = run.RunDetails.CreatedAtInSec
 	}
 	run.State = model.RuntimeStatePending
+	// State history is output only. The run store seeds the first transition.
+	run.StateHistory = nil
 	run.Conditions = string(run.State.ToExecutionPhase())
 
 	newRun, err := r.runStore.CreateRun(run)
@@ -1051,7 +1126,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 			// Preserve API routing across restarts instead of restoring an embedded workflow.
 			newScheduledWorkflow, err = template.NewGenericScheduledWorkflow(jobs[i])
 		} else {
-			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec)
+			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec, true)
 			if templateErr != nil {
 				return failedToReconcileSwfCrsError(templateErr)
 			}
@@ -1120,32 +1195,53 @@ func (r *ResourceManager) GetRun(runId string) (*model.Run, error) {
 // AuthorizeRunLog charges the authenticated caller before any SQL lookup or
 // access review. Return the persisted namespace only after authorization.
 func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, admit func(string) bool) (string, error) {
+	return r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadLog, admit)
+}
+
+// AuthorizeRunArtifact checks readArtifact against the stored run scope.
+func (r *ResourceManager) AuthorizeRunArtifact(ctx context.Context, runID string) error {
+	_, err := r.authorizeRunRead(ctx, runID, common.RbacResourceVerbReadArtifact, nil)
+	return err
+}
+
+// Authenticate before looking up the run so a missing identity always gets
+// the same response.
+func (r *ResourceManager) authorizeRunRead(ctx context.Context, runID, verb string, admit func(string) bool) (string, error) {
 	if !common.IsMultiUserMode() {
 		return "", nil
 	}
 	ctx = kfpauth.WithRequestedRunID(ctx, runID)
-	user, err := r.authenticate(ctx)
+	authenticators := r.authenticators
+	if verb == common.RbacResourceVerbReadArtifact {
+		authenticators = r.artifactAuthenticators
+	}
+	user, err := r.authenticateWith(ctx, authenticators)
 	if err != nil {
 		return "", err
 	}
 	if err := kfpauth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
 		return "", err
 	}
-	if !admit(user) {
-		return "", ErrLogCapacity
+	// The scope query is shared, but only log requests consume log permits.
+	lookupScope := r.runStore.GetRunLogScope
+	if verb == common.RbacResourceVerbReadLog {
+		if !admit(user) {
+			return "", ErrLogCapacity
+		}
+		lookupScope = r.GetRunLogScope
 	}
-	namespace, workflow, err := r.GetRunLogScope(ctx, runID)
+	namespace, workflow, err := lookupScope(ctx, runID)
 	if err != nil {
 		return "", err
 	}
-	if r.IsEmptyNamespace(namespace) || workflow == "" {
+	if r.IsEmptyNamespace(namespace) || (verb == common.RbacResourceVerbReadLog && workflow == "") {
 		return "", util.NewInvalidInputError("A run must have a namespace and workflow name in multi-user mode")
 	}
 	err = r.reviewAccess(ctx, user, &authorizationv1.ResourceAttributes{
 		Group:     common.RbacPipelinesGroup,
 		Version:   common.RbacPipelinesVersion,
 		Resource:  common.RbacResourceTypeRuns,
-		Verb:      common.RbacResourceVerbReadLog,
+		Verb:      verb,
 		Namespace: namespace,
 		Name:      workflow,
 	})
@@ -1164,6 +1260,16 @@ func (r *ResourceManager) GetRunWithHydration(runID string, hydrateTasks bool) (
 		return nil, util.Wrapf(err, "Failed to fetch run %v", runID)
 	}
 	return run, nil
+}
+
+// GetRunWithoutTasks reads the run once for authorization. Do not query
+// the task graph or load artifact payloads until access has been granted.
+func (r *ResourceManager) GetRunWithoutTasks(ctx context.Context, runID string) (*model.Run, error) {
+	return r.runStore.GetRunWithoutTasks(ctx, runID)
+}
+
+func (r *ResourceManager) LoadRunTasks(run *model.Run, hydrateTasks bool) error {
+	return r.runStore.LoadRunTasks(run, hydrateTasks)
 }
 
 // ListRuns fetches runs with full task hydration (backward compatible).
@@ -1244,21 +1350,23 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
-	if run.Namespace == "" {
-		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
-		if err != nil {
-			return util.Wrapf(err, "Failed to delete a run %v due to namespace fetching error", runId)
-		}
-		run.Namespace = namespace
-	}
-	k8sNamespace := run.Namespace
-	if k8sNamespace == "" {
-		k8sNamespace = common.GetPodNamespace()
-	}
-	err = r.getWorkflowClient(k8sNamespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+
+	onKFPRuntime, err := r.runEngine(run, "delete")
 	if err != nil {
-		// API won't need to delete the workflow CR
-		// once persistent agent sync the state to DB and set TTL for it.
+		return err
+	}
+	if onKFPRuntime {
+		return r.deleteKFPRuntimeRun(run)
+	}
+
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
+	if err != nil {
+		return util.Wrapf(err, "Failed to delete run %s due to namespace resolution error", runId)
+	}
+	run.Namespace = namespace
+
+	err = r.getWorkflowClient(namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{})
+	if err != nil {
 		glog.Warningf("Failed to delete run %v. Error: %v", run.K8SName, err.Error())
 	}
 	err = r.runStore.DeleteRun(runId)
@@ -1283,7 +1391,7 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 
 // Creates a task entry.
 func (r *ResourceManager) CreateTask(t *model.Task) (*model.Task, error) {
-	run, err := r.GetRun(t.RunUUID)
+	run, err := r.GetRunWithoutTasks(context.Background(), t.RunUUID)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to create a task for run %v", t.RunUUID)
 	}
@@ -1410,19 +1518,26 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 	if err := importedRunMutationError(run); err != nil {
 		return err
 	}
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to terminate run %s due to namespace resolution error", runId)
 	}
 
+	// Check first: the other engine's server would record a request nothing
+	// acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
 	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
+	if onKFPRuntime {
+		// The runtime worker sees the request and stops the workloads.
+		return nil
 	}
+
 	err = TerminateWorkflow(ctx, r.getWorkflowClient(namespace), run.K8SName)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to terminate run %s due to error terminating its workflow", runId)
@@ -1434,6 +1549,9 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.Wrapf(err, "Failed to retry run %s due to error fetching the run", runId)
 	}
 	if err := importedRunMutationError(run); err != nil {
@@ -1442,9 +1560,9 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if run.StorageState.ToV2() == model.StorageStateArchived {
 		return storage.NewArchivedRunRetryError(runId)
 	}
-	namespace, err := r.runNamespace(ctx, run)
+	namespace, err := r.resolveRunExecutionNamespace(ctx, run)
 	if err != nil {
-		return util.Wrapf(err, "Failed to retry run %s due to error fetching its namespace", runId)
+		return util.Wrapf(err, "Failed to retry run %s due to namespace resolution error", runId)
 	}
 
 	if run.RunDetails.WorkflowRuntimeManifest == "" {
@@ -1462,17 +1580,16 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s as it does not allow retries", runId)
 	}
 
-	if err := execSpec.Decompress(); err != nil {
+	if err := util.DecompressExecution(ctx, execSpec); err != nil {
+		if ctxErr := util.ContextError(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
 	newExecSpec, podsToDelete, err := execSpec.GenerateRetryExecution()
 	if err != nil {
 		return util.Wrapf(err, "Failed to retry run %s", runId)
-	}
-
-	if namespace == "" {
-		namespace = common.GetPodNamespace()
 	}
 
 	// If a previous retry claim has aged out, reconcile against Kubernetes
@@ -1955,7 +2072,7 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
 		}
 	}
-	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
+	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1992,7 +2109,8 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.
-func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job) (*scheduledworkflow.ScheduledWorkflow, error) {
+// A namespace transfer can supply an inline spec saved by an earlier server.
+func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job, storedInline bool) (*scheduledworkflow.ScheduledWorkflow, error) {
 	// Create a new ScheduledWorkflow at the ScheduledWorkflow client.
 	k8sNamespace := job.Namespace
 	if k8sNamespace == "" {
@@ -2015,7 +2133,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		var err error
 		// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 		// Update the job.PipelineSpec if an existing pipeline version is used.
-		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec)
+		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec, storedInline)
 		if err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a recurring run with an invalid pipeline spec manifest")
 		}
@@ -2051,6 +2169,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		}
 
 		templateOptions := template.TemplateOptions{
+			StoredSpec:             true,
 			CacheDisabled:          r.options.CacheDisabled,
 			DefaultWorkspace:       r.options.DefaultWorkspace,
 			MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3641,7 +3760,7 @@ func (r *ResourceManager) ReportScheduledWorkflowResource(swf *util.ScheduledWor
 // 2. IR pipeline spec manifest provided by a user.
 // If an existing pipeline version is found, the referenced pipeline and pipeline version are updated.
 // Persist only the selected source manifest, not unused client-supplied alternatives.
-func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec) (template.Template, string, error) {
+func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec, storedInline bool) (template.Template, string, error) {
 	manifest := ""
 	pipelineVersion, err := r.fetchPipelineVersionFromPipelineSpec(*pipelineSpec)
 	if err != nil {
@@ -3667,12 +3786,8 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 	// Apply the run's enable_caching override after resolving the pipeline
 	// version. The rewritten manifest is stored with the run or recurring run
 	// and is what the driver reads; the pipeline version is not modified.
-	effectiveManifest, err := template.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
-	if err != nil {
-		return nil, "", err
-	}
-	manifest = string(effectiveManifest)
 	templateOptions := template.TemplateOptions{
+		StoredSpec:             storedInline || pipelineVersion != nil,
 		CacheDisabled:          r.options.CacheDisabled,
 		DefaultWorkspace:       r.options.DefaultWorkspace,
 		MLPipelineTLSEnabled:   r.options.MLPipelineTLSEnabled,
@@ -3682,6 +3797,11 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pip
 		DefaultHostUsers:       r.options.DefaultHostUsers,
 		DefaultPVCStorageClass: r.options.DefaultPVCStorageClass,
 	}
+	effectiveManifest, err := templateOptions.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
+	if err != nil {
+		return nil, "", err
+	}
+	manifest = string(effectiveManifest)
 	tmpl, err := template.New([]byte(manifest), templateOptions)
 	if err != nil {
 		return nil, "", util.Wrap(err, "Failed to fetch a template with an invalid pipeline spec manifest")
@@ -3724,7 +3844,7 @@ func (r *ResourceManager) allowsCompilerPodSpecPatch(pipelineSpec model.Pipeline
 		// that lack one, since the referenced pipeline may have changed.
 		return false, nil
 	}
-	tmpl, err := template.New(manifest, template.TemplateOptions{})
+	tmpl, err := template.New(manifest, template.TemplateOptions{StoredSpec: true})
 	if err != nil {
 		return false, err
 	}
@@ -3889,7 +4009,7 @@ func (r *ResourceManager) UpdateTask(new *model.Task) (*model.Task, error) {
 	if new == nil || new.UUID == "" {
 		return r.taskStore.UpdateTask(new)
 	}
-	existing, err := r.taskStore.GetTask(new.UUID)
+	existing, err := r.GetTaskSummary(new.UUID)
 	if err != nil {
 		return nil, err
 	}
@@ -4160,12 +4280,28 @@ func (r *ResourceManager) GetPipelineVersionTemplate(pipelineVersionId string) (
 	}
 }
 
+// IsAuthenticated checks identity before a costly request conversion. It does
+// not grant access to any resource or replace the subsequent access review.
+func (r *ResourceManager) IsAuthenticated(ctx context.Context) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	_, err := r.authenticate(ctx)
+	return err
+}
+
 // Verifies whether the user identity, which is contained in the context object,
 // can perform some action (verb) on a resource (resourceType/resourceName) living in the
 // target namespace. If the returned error is nil, the authorization passes. Otherwise,
 // authorization fails with a non-nil error.
 func (r *ResourceManager) IsAuthorized(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes) error {
 	return r.isAuthorized(ctx, resourceAttributes, true)
+}
+
+// IsAuthorizedWithoutSharedRead requires a SubjectAccessReview for delegated
+// access checks in multi-user mode, even when API objects are shared.
+func (r *ResourceManager) IsAuthorizedWithoutSharedRead(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	return r.isAuthorized(ctx, resourceAttributes, false)
 }
 
 func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *authorizationv1.ResourceAttributes, allowSharedRead bool) error {
@@ -4189,6 +4325,10 @@ func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *
 }
 
 func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
+	return r.authenticateWith(ctx, r.authenticators)
+}
+
+func (r *ResourceManager) authenticateWith(ctx context.Context, authenticators []kfpauth.Authenticator) (string, error) {
 	glog.Info("Getting user identity")
 	if ctx == nil {
 		return "", util.NewUnauthenticatedError(errors.New("Context is nil"), "Authentication request failed")
@@ -4197,7 +4337,7 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 	// based on the namespace field in the request.
 	errlist := make([]error, 0)
 	userIdentity := ""
-	for _, auth := range r.authenticators {
+	for _, auth := range authenticators {
 		// The log manager tries the configured identity header first. Bound only
 		// the remote authentication step, before a caller can be charged.
 		if reviewer, ok := auth.(*kfpauth.TokenReviewAuthenticator); ok && r.logTokenReviews != nil {
@@ -4216,6 +4356,9 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 			userIdentity = identity
 
 			break
+		}
+		if util.IsUserErrorCodeMatch(err, codes.Unavailable) {
+			return "", err
 		}
 		errlist = append(errlist, err)
 	}
@@ -4239,26 +4382,21 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		},
 		v1.CreateOptions{},
 	)
+	// A by-ID request can resolve a stored name and namespace. Keep the
+	// review attributes, denial reason and service errors out of both gRPC
+	// messages and details, including the error chain exposed by UserError.
 	if err != nil {
-		if netError, ok := err.(net.Error); ok && netError.Timeout() {
-			reportErr := util.NewUnavailableServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v) - try again later",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
-		} else {
-			reportErr := util.NewInternalServerError(
-				err,
-				"Failed to create SubjectAccessReview for user '%s' (request: %+v)",
-				userIdentity,
-				resourceAttributes,
-			)
-			glog.Info(reportErr.Error())
-			return reportErr
+		// Preserve the well-known timeout for run-log diagnostics without
+		// propagating a wrapped service error containing review attributes.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return util.NewUnavailableServerError(context.DeadlineExceeded, "Failed to create SubjectAccessReview. Try again later")
 		}
+		glog.Errorf("Failed to create SubjectAccessReview: %v", err)
+		var netError net.Error
+		if errors.As(err, &netError) && netError.Timeout() {
+			return util.NewUnavailableError("Failed to create SubjectAccessReview. Try again later")
+		}
+		return util.NewPublicStatusError(codes.Internal, "Failed to create SubjectAccessReview")
 	}
 	// KFP deliberately fails closed on incomplete authorization evaluation for
 	// every resource, even when Kubernetes also returns an allow/deny decision.
@@ -4267,15 +4405,12 @@ func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string,
 		return util.NewInternalServerError(errors.New("SubjectAccessReview evaluation failed"), "Authorization could not be evaluated; retry after restoring the authorization service")
 	}
 	if !result.Status.Allowed {
-		err := util.NewPermissionDeniedError(
+		glog.Infof("Authorization denied for user %q: %s", userIdentity, result.Status.Reason)
+		return util.NewPermissionDeniedError(
 			errors.New("Unauthorized access"),
-			"User '%s' is not authorized with reason: %s (request: %+v)",
-			userIdentity,
-			result.Status.Reason,
-			resourceAttributes,
+			"User '%s' is not authorized (verb: %s, group: %s, resource: %s)",
+			userIdentity, resourceAttributes.Verb, resourceAttributes.Group, resourceAttributes.Resource,
 		)
-		glog.Info(err.Error())
-		return err
 	}
 	glog.Infof("Authorized user '%s': %+v", userIdentity, resourceAttributes)
 	return nil
@@ -4309,6 +4444,49 @@ func (r *ResourceManager) namespaceFromExperiment(ctx context.Context, experimen
 		}
 	}
 	return experiment.Namespace, nil
+}
+
+// resolveRunExecutionNamespace determines the namespace of the actual Workflow.
+// It never falls back to the API server pod namespace.
+func (r *ResourceManager) resolveRunExecutionNamespace(ctx context.Context, run *model.Run) (string, error) {
+	if !r.IsEmptyNamespace(run.Namespace) {
+		return run.Namespace, nil
+	}
+
+	namespace, experimentErr := r.namespaceFromExperiment(ctx, run.ExperimentId)
+	if experimentErr != nil && !util.IsNotFound(experimentErr) && !util.IsUserErrorCodeMatch(experimentErr, codes.NotFound) {
+		return "", util.Wrapf(experimentErr, "Failed to resolve execution namespace for run %s", run.UUID)
+	}
+	if !r.IsEmptyNamespace(namespace) {
+		return namespace, nil
+	}
+
+	identity, identityErr := r.storedWorkflowIdentityForRun(run)
+	if identityErr == nil && !r.IsEmptyNamespace(identity.namespace) {
+		if identity.name == "" {
+			return "", util.NewFailedPreconditionError(
+				errors.New("stored Workflow name is empty"),
+				"Cannot safely modify run %s because its stored Workflow name is empty",
+				run.UUID,
+			)
+		}
+		// The persisted Workflow manifest is authoritative for legacy runs.
+		// The database K8SName column may be empty or stale, so use the
+		// verified manifest identity for all Kubernetes mutations.
+		run.K8SName = identity.name
+		return identity.namespace, nil
+	}
+
+	cause := errors.New("execution namespace is missing from run, experiment, and stored Workflow metadata")
+	if identityErr != nil {
+		cause = errors.Wrap(identityErr, cause.Error())
+	}
+
+	return "", util.NewFailedPreconditionError(
+		cause,
+		"Cannot safely modify run %s because its execution namespace cannot be resolved",
+		run.UUID,
+	)
 }
 
 // Fetches namespace that a run belongs to.
@@ -4404,7 +4582,7 @@ func (r *ResourceManager) GetValidExperimentNamespacePair(ctx context.Context, e
 			return "", "", util.Wrapf(err, "Failed to fetch namespace for experiment %v", experimentID)
 		}
 		if namespace != "" && namespace != ns {
-			return "", "", util.NewInvalidInputError("Experiment %v belongs to namespace '%v' instead of '%v'", experimentID, ns, namespace)
+			return "", "", util.NewInvalidInputError("Experiment %v does not belong to namespace '%v'", experimentID, namespace)
 		}
 		namespace = ns
 	} else {
@@ -4479,7 +4657,19 @@ func logServiceAccountAuditDenial(reason, serviceAccount, namespace string) {
 	glog.Warningf("security_audit control=service_account mode=audit operation=authorize_service_account reason=%s namespace=%q service_account=%q disposition=allow_policy_violation", reason, namespace, serviceAccount)
 }
 
-// GetTasksByIDs fetches tasks keyed by task ID without hydrating artifacts.
+// GetTaskSummary returns a task's identity and ownership without loading its payload or links.
+func (r *ResourceManager) GetTaskSummary(taskID string) (*model.Task, error) {
+	tasks, err := r.GetTasksByIDs([]string{taskID})
+	if err != nil {
+		return nil, err
+	}
+	if tasks[taskID] == nil {
+		return nil, util.NewResourceNotFoundError("task", taskID)
+	}
+	return tasks[taskID], nil
+}
+
+// GetTasksByIDs returns task ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	tasksByID, err := r.taskStore.GetTasksByIDs(taskIDs)
 	if err != nil {
@@ -4548,7 +4738,7 @@ func (r *ResourceManager) GetArtifact(artifactID string) (*model.Artifact, error
 	return artifact, nil
 }
 
-// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+// GetArtifactsByIDs returns artifact ownership summaries keyed by requested ID.
 func (r *ResourceManager) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
 	artifactsByID, err := r.artifactStore.GetArtifactsByIDs(artifactIDs)
 	if err != nil {
@@ -4667,200 +4857,198 @@ func podNamesFromTask(task *model.Task) []string {
 	return names
 }
 
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
+// A scope is an ordered path of enclosing Retry names. Give each unique
+// (parent path, name) pair a report-local ID so that both task and workflow
+// ancestry can share paths without copying names at every level.
+type scopeID int
+
+const (
+	emptyScope   scopeID = 0
+	invalidScope scopeID = -1
+)
+
+type scopeKey struct {
+	parent scopeID
+	name   string
 }
 
-// lifecycleMessageForTask matches a task to its pod node(s) (executor or driver) via pod identity
-// and returns the resolved message and phase from the most recently created pod. matched is true
-// when at least one node was attributed to this task by pod name.
-//
-// A pod that is stuck before the launcher starts (image pull failure, unschedulable) never gets
-// registered on the task, so the task only knows the shared driver pod. In that case the task is
-// matched through its Argo task node instead, see lifecycleMessageForTaskNode. tasksByUUID holds the
-// run's tasks and is used to check that node against the task's parent scope.
-func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
+type retryMatch struct {
+	nodeID string
+	count  int
+}
+
+func (idx *taskNodeIndex) extendScope(parent scopeID, name string) scopeID {
+	if parent == invalidScope {
+		return invalidScope
+	}
+	key := scopeKey{parent, name}
+	if id, ok := idx.scopes[key]; ok {
+		return id
+	}
+	id := scopeID(len(idx.scopes) + 1)
+	idx.scopes[key] = id
+	return id
+}
+
+// lifecycleMessageForTask prefers the most recent recorded pod. A pod stuck
+// before the launcher starts may never register, so fall back to the task's
+// Retry node. Only a unique match within the same sub-DAG is safe to use.
+func (idx *taskNodeIndex) lifecycleMessageForTask(task *model.Task, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
 	if task == nil {
 		return "", "", false
 	}
-	podNames := podNamesFromTask(task)
-	type podMatch struct {
-		msg        string
-		phase      string
-		createTime int64
+	if id, ok := idx.latestPod(podNamesFromTask(task), idx.nodesByName); ok {
+		return idx.resolved[id], idx.nodes[id].State, true
 	}
-	var matches []podMatch
-	for id, node := range nodes {
-		if !containsString(podNames, node.ID) {
-			continue
-		}
-		matches = append(matches, podMatch{msg: resolved[id], phase: node.State, createTime: node.CreateTime})
-	}
-	if len(matches) == 0 {
-		return lifecycleMessageForTaskNode(task, nodes, resolved, tasksByUUID)
-	}
-	// Pick the message from the most recently created pod so that a recovered retry
-	// (no lifecycle event) overrides a stale failure from an earlier attempt.
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].createTime > matches[j].createTime
-	})
-	return matches[0].msg, matches[0].phase, true
-}
-
-// lifecycleMessageForTaskNode matches a task to the Argo Retry node named after it. That node sits
-// above the task's executor pod (task Retry -> task DAG -> executor Retry -> executor Pod), and
-// resolved already carries the executor pod's message up to it, following only the latest attempt.
-// The phase is the state of that node. The task name alone is not unique across sub-DAGs, so a node
-// only counts when it sits inside the same enclosing tasks as the task does, and a name that is
-// still ambiguous is left unmatched rather than guessed. Without that scope check, a skipped task
-// would pick up the failure of a same-named task that ran in another sub-DAG, since the skipped
-// one has no node of its own.
-func lifecycleMessageForTaskNode(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
 	if task.Name == "" {
 		return "", "", false
 	}
-	scope, ok := parentTaskScope(task, tasksByUUID)
+	if idx.retryMatches == nil {
+		idx.indexRetries()
+	}
+	scope := idx.taskScope(task, tasksByUUID)
+	id, ok := idx.scopes[scopeKey{scope, task.Name}]
 	if !ok {
 		return "", "", false
 	}
-	var nodeID string
-	count := 0
-	for id, node := range nodes {
-		if node.Type != "Retry" || node.DisplayName != task.Name {
-			continue
-		}
-		if !nodeInScope(id, scope, nodes) {
-			continue
-		}
-		nodeID = id
-		count++
-	}
-	if count != 1 {
+	match := idx.retryMatches[id]
+	if match.count != 1 {
 		return "", "", false
 	}
-	return resolved[nodeID], nodes[nodeID].State, true
+	return idx.resolved[match.nodeID], idx.nodes[match.nodeID].State, true
 }
 
-// parentTaskScope returns the names of the tasks enclosing task, nearest first, leaving out the
-// root DAG task that every run has. A top-level task has an empty scope. It reports false when
-// the parent chain cannot be followed, so the caller does not guess.
-func parentTaskScope(task *model.Task, tasksByUUID map[string]*model.Task) (scope []string, ok bool) {
-	seen := map[string]bool{task.UUID: true}
-	current := task
-	for current.ParentTaskUUID != nil && *current.ParentTaskUUID != "" {
-		parent, found := tasksByUUID[*current.ParentTaskUUID]
-		if !found || seen[parent.UUID] {
-			return nil, false
-		}
-		seen[parent.UUID] = true
-		if parent.ParentTaskUUID == nil || *parent.ParentTaskUUID == "" {
-			// The root DAG task is the top of every run, not a scope of its own.
+// taskScope skips the root DAG shared by all tasks. Cache the full path
+// through each parent as we unwind, including invalid or cyclic paths.
+func (idx *taskNodeIndex) taskScope(task *model.Task, tasksByUUID map[string]*model.Task) scopeID {
+	var path []*model.Task
+	scope := emptyScope
+	for current := task; current.ParentTaskUUID != nil && *current.ParentTaskUUID != ""; {
+		parent := tasksByUUID[*current.ParentTaskUUID]
+		if parent == nil || parent.UUID == task.UUID {
+			scope = invalidScope
 			break
 		}
-		scope = append(scope, parent.Name)
+		if parent.ParentTaskUUID == nil || *parent.ParentTaskUUID == "" {
+			break
+		}
+		if cached, ok := idx.taskScopes[parent.UUID]; ok {
+			scope = cached
+			break
+		}
+		idx.taskScopes[parent.UUID] = invalidScope // Visiting this parent again means a cycle.
+		path = append(path, parent)
 		current = parent
 	}
-	return scope, true
+	for i := len(path) - 1; i >= 0; i-- {
+		scope = idx.extendScope(scope, path[i].Name)
+		idx.taskScopes[path[i].UUID] = scope
+	}
+	return scope
 }
 
 // retryAttemptDisplayName matches an Argo retry attempt's display name, e.g. "my-task(2)", and
 // captures the task name of the Retry node it belongs to.
 var retryAttemptDisplayName = regexp.MustCompile(`^(.+)\(\d+\)$`)
 
-// nodeParent returns the node that structurally contains id, using BoundaryID rather than
-// Children. Argo also uses Children to record dependency ordering between sibling tasks (a
-// predecessor's last attempt pointing at a dependent's Retry node), so a reversed Children map
-// can misread a plain dependency edge as containment. BoundaryID has no such ambiguity: the
-// execution engine sets it from the workflow's actual template nesting.
-//
-// A Retry node and its attempts (displayed as "name(0)", "name(1)", ...) share the same
-// BoundaryID, so an attempt's structural parent is its Retry node, found by matching that name
-// and boundary, not the boundary node itself. Anything else, including a Retry node, is directly
-// contained by its BoundaryID. A node with no BoundaryID has no enclosing node, which is the case
-// for a top-level task hanging off the workflow's own root.
-func nodeParent(id string, nodes map[string]util.NodeStatus) (string, bool) {
-	node, ok := nodes[id]
-	if !ok {
-		return "", false
-	}
-	if m := retryAttemptDisplayName.FindStringSubmatch(node.DisplayName); m != nil {
-		taskName := m[1]
-		for retryID, retryNode := range nodes {
-			if retryNode.Type == "Retry" && retryNode.DisplayName == taskName && retryNode.BoundaryID == node.BoundaryID {
-				return retryID, true
-			}
+// structuralParents uses BoundaryID for containment. Children also carries
+// dependency ordering between siblings, which must not affect a task's scope.
+// A retry attempt and its Retry node share a boundary, so resolve that edge
+// by the attempt's base display name within the same boundary.
+func structuralParents(nodes map[string]util.NodeStatus) map[string]string {
+	type retryKey struct{ name, boundary string }
+	retries := make(map[retryKey]string)
+	for id, node := range nodes {
+		if node.Type == nodeTypeRetry {
+			retries[retryKey{node.DisplayName, node.BoundaryID}] = id
 		}
 	}
-	if node.BoundaryID == "" {
-		return "", false
+	parents := make(map[string]string, len(nodes))
+	for id, node := range nodes {
+		if m := retryAttemptDisplayName.FindStringSubmatch(node.DisplayName); m != nil {
+			if retryID, ok := retries[retryKey{m[1], node.BoundaryID}]; ok {
+				parents[id] = retryID
+				continue
+			}
+		}
+		if node.BoundaryID != "" {
+			parents[id] = node.BoundaryID
+		}
 	}
-	return node.BoundaryID, true
+	return parents
 }
 
-// nodeInScope reports whether the nearest Retry ancestors of the node are the enclosing tasks in
-// scope, nearest first, and nothing more. Once scope is exhausted (including the empty, top-level
-// case), any further Retry ancestor before the root means the node is nested deeper than the task
-// actually is, so it is rejected rather than treated as a match.
-//
-// Two compiler-inserted wrappers are the exception. KFP's neutralizeDAGRetries gives every DAG
-// template a zero-limit retry strategy, and the compiler always wraps the entrypoint DAG in its
-// own Retry node, which itself invokes a second, reserved "root" task (compiler.RootComponentName)
-// that in turn invokes the pipeline's real root DAG. Neither is a real task or sits inside any
-// task's own scope, so both disqualify nothing. They are identified structurally, not by name,
-// since "root" is also a name a user's own nested pipeline step can legitimately have: the
-// outermost wrapper is the Retry with no parent of its own; the inner "root" wrapper is the Retry
-// exactly two hops below that outermost one (its own parent's parent has no parent). A real task
-// that merely happens to be named "root" sits somewhere else in the tree and fails that structural
-// test, so it is still rejected like any other extra nesting.
-func nodeInScope(id string, scope []string, nodes map[string]util.NodeStatus) bool {
-	seen := map[string]bool{id: true}
-	current := id
-	for next := 0; next < len(scope); {
-		parentID, ok := nodeParent(current, nodes)
-		if !ok || seen[parentID] {
-			return false
+// The compiler wraps the entrypoint and its reserved root DAG in Retry
+// nodes. Identify those positions by depth (zero or two structural hops)
+// because a user-defined task can also be called "root".
+func isCompilerWrapper(id string, parents map[string]string) bool {
+	parent, ok := parents[id]
+	if !ok {
+		return true
+	}
+	grandparent, ok := parents[parent]
+	if !ok {
+		return false
+	}
+	_, nested := parents[grandparent]
+	return !nested
+}
+
+// indexRetries visits each structural ancestor once, even with many tasks in
+// deeply nested sub-DAGs. Walk iteratively so depth does not consume the stack.
+func (idx *taskNodeIndex) indexRetries() {
+	idx.scopes = make(map[scopeKey]scopeID)
+	idx.taskScopes = make(map[string]scopeID)
+	idx.retryMatches = make(map[scopeID]retryMatch)
+	parents := structuralParents(idx.nodes)
+	known := make(map[string][]scopeID, len(idx.nodes))
+	for id, node := range idx.nodes {
+		if node.Type != nodeTypeRetry {
+			continue
 		}
-		seen[parentID] = true
-		current = parentID
-		if node := nodes[parentID]; node.Type == "Retry" {
-			if node.DisplayName != scope[next] {
-				return false
+		var path []string
+		var scopes []scopeID
+		for current := id; ; {
+			if cached, ok := known[current]; ok {
+				scopes = cached
+				break
 			}
-			next++
+			known[current] = nil // Cycles have no valid scopes.
+			path = append(path, current)
+			parent, ok := parents[current]
+			if !ok {
+				scopes = []scopeID{emptyScope}
+				break
+			}
+			current = parent
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			key := path[i]
+			if n := idx.nodes[key]; n.Type == nodeTypeRetry && len(scopes) > 0 {
+				scopes = idx.recordRetry(key, n.DisplayName, scopes, parents)
+			}
+			known[key] = scopes
 		}
 	}
-	for {
-		parentID, ok := nodeParent(current, nodes)
-		if !ok {
-			return true
-		}
-		if seen[parentID] {
-			return false
-		}
-		seen[parentID] = true
-		current = parentID
-		if nodes[parentID].Type == "Retry" {
-			hop1, hasHop1 := nodeParent(parentID, nodes)
-			if !hasHop1 {
-				// No parent of its own: this is the outermost compiler wrapper, structurally
-				// equivalent to the true root.
-				return true
-			}
-			if hop2, hasHop2 := nodeParent(hop1, nodes); hasHop2 {
-				if _, hasHop3 := nodeParent(hop2, nodes); !hasHop3 {
-					// Exactly two hops below a parentless Retry: this is the compiler's reserved
-					// "root" wrapper by structural position, not a real task boundary.
-					continue
-				}
-			}
-			return false
-		}
+}
+
+// A wrapper can be omitted only if everything above it was also omitted.
+// Keep the named path as well for workflows that explicitly include it.
+// With two possible wrapper positions, there are at most three paths.
+func (idx *taskNodeIndex) recordRetry(id, name string, scopes []scopeID, parents map[string]string) []scopeID {
+	childScopes := make([]scopeID, 0, len(scopes)+1)
+	if scopes[0] == emptyScope && isCompilerWrapper(id, parents) {
+		childScopes = append(childScopes, emptyScope)
 	}
+	for _, parent := range scopes {
+		scope := idx.extendScope(parent, name)
+		match := idx.retryMatches[scope]
+		match.nodeID = id
+		match.count++
+		idx.retryMatches[scope] = match
+		childScopes = append(childScopes, scope)
+	}
+	return childScopes
 }
 
 // persistTaskLifecycleMessages resolves pod lifecycle messages from the workflow and writes them
@@ -4874,7 +5062,7 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 	if len(nodes) == 0 {
 		return nil
 	}
-	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
 	tasksByUUID := make(map[string]*model.Task, len(tasks))
 	for _, task := range tasks {
 		if task != nil {
@@ -4889,10 +5077,10 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		// before marking the workflow persisted or deleting it, and once the workflow is gone
 		// the persistence agent stops retrying, so a caller that saw success here would have no
 		// other chance to reconcile this task. Returning the error keeps that from happening.
-		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
+		if _, err := r.reconcileTaskFailure(task, idx); err != nil {
 			reconcileErrs = append(reconcileErrs, fmt.Errorf("reconciling task %q: %w", task.UUID, err))
 		}
-		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved, tasksByUUID)
+		msg, phase, matched := idx.lifecycleMessageForTask(task, tasksByUUID)
 		if !matched {
 			continue
 		}
@@ -4938,12 +5126,16 @@ func (r *ResourceManager) authorizeExecutionServiceAccounts(ctx context.Context,
 	}
 	audit := mode == "audit"
 	mainServiceAccount := executionSpec.ServiceAccount()
-	if mainServiceAccount == "" {
+	implicitAccount := mainServiceAccount == ""
+	if implicitAccount {
 		mainServiceAccount = "default"
 	}
 	// Main and expanded identity policies remain independent, including when
 	// a dynamic patch prevents additional identity collection.
 	if err := r.authorizeServiceAccount(ctx, mainServiceAccount, namespace); err != nil {
+		if implicitAccount {
+			return util.Wrap(err, "Failed to authorize the implicit default service account")
+		}
 		return err
 	}
 	serviceAccounts, err := executionSpec.ServiceAccounts(allowCompilerPodSpecPatch)

@@ -214,6 +214,40 @@ class TestDockerTaskHandler(DockerMockTestCase):
             }
             self.assertEqual(volumes, expected_volumes)
 
+    def test_get_volumes_to_mount_with_empty_workspace_root(self):
+        previous_instance = local.config.LocalExecutionConfig.instance
+        self.addCleanup(
+            setattr,
+            local.config.LocalExecutionConfig,
+            'instance',
+            previous_instance,
+        )
+        runner = local.DockerRunner()
+        pipeline_root = os.path.abspath('local_outputs')
+        local.init(
+            runner=runner,
+            pipeline_root=pipeline_root,
+            workspace_root='',
+        )
+        handler = docker_task_handler.DockerTaskHandler(
+            image='example',
+            full_command=[],
+            pipeline_root=pipeline_root,
+            runner=runner,
+        )
+        volumes = handler.get_volumes_to_mount()
+
+        self.assertNotIn(os.getcwd(), volumes)
+        self.assertEqual(
+            volumes,
+            {
+                pipeline_root: {
+                    'bind': pipeline_root,
+                    'mode': 'rw',
+                }
+            },
+        )
+
     def test_run(self):
         # Mock LocalExecutionConfig.instance to be None (no workspace configured)
         with mock.patch('kfp.local.config.LocalExecutionConfig.instance', None):

@@ -67,6 +67,10 @@ type ListTasksParams struct {
 	Filter *string
 
 	// OrderBy.
+	//
+	// Sort by a scalar task field. Sorting by JSON-valued fields (inputs,
+	// outputs, pods, state_history, status_metadata and type_attributes)
+	// is not supported.
 	OrderBy *string
 
 	// PageSize.

@@ -14,7 +14,7 @@
 
 # Makefile for the Kubeflow Pipelines documentation website.
 #
-# Install the build dependencies first, from the repository root:
+# Install the build dependencies from the repository root using Python 3.13+:
 #
 #     pip install -r docs/requirements.txt
 

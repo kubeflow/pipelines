@@ -215,9 +215,10 @@ message PipelineVersion {
   // Output. Creation time of the pipeline version.
   google.protobuf.Timestamp created_at = 5;
 
-  // Input. Required. The URL to the source of the pipeline version.
-  // This is required when creating the pipeine version through
-  // CreatePipelineVersion or CreatePipelineAndVersion API.
+  // The source URL is required for CreatePipelineVersion and
+  // CreatePipelineAndVersion. The server uses the query string to download
+  // the package. The stored URL omits user information, query and fragment,
+  // so it may no longer be usable for downloads.
   Url package_url = 6;
 
   // Input. Optional. The URL to the code source of the pipeline version.

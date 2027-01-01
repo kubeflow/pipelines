@@ -119,6 +119,7 @@
           },
           {
             "name": "sort_by",
+            "description": "Sort by a scalar field. Sorting by the JSON-valued producer field\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"
@@ -242,7 +243,7 @@
           },
           {
             "name": "sort_by",
-            "description": "Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\".\nAscending by default.",
+            "description": "Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\".\nAscending by default. Sorting by JSON-valued fields such as metadata\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"
@@ -1229,7 +1230,7 @@
                 },
                 "package_url": {
                   "$ref": "#/definitions/v2Url",
-                  "description": "Input. Required. The URL to the source of the pipeline version.\nThis is required when creating the pipeine version through\nCreatePipelineVersion or CreatePipelineAndVersion API."
+                  "description": "The source URL is required for CreatePipelineVersion and\nCreatePipelineAndVersion. The server uses the query string to download\nthe package. The stored URL omits user information, query and fragment,\nso it may no longer be usable for downloads."
                 },
                 "code_source_url": {
                   "type": "string",
@@ -2004,6 +2005,7 @@
           },
           {
             "name": "order_by",
+            "description": "Sort by a scalar task field. Sorting by JSON-valued fields (inputs,\noutputs, pods, state_history, status_metadata and type_attributes)\nis not supported.",
             "in": "query",
             "required": false,
             "type": "string"

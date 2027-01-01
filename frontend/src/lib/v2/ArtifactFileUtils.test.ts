@@ -16,6 +16,27 @@ import { Apis } from 'src/lib/Apis';
 import { StorageService } from 'src/lib/StoragePath';
 import { parseArtifactFileLocation, readArtifactFile } from './ArtifactFileUtils';
 
+describe('parseArtifactFileLocation for local files', () => {
+  it('addresses a file:// artifact by its path', () => {
+    expect(
+      parseArtifactFileLocation('file:///data/kfp-local/artifacts/run/train/executor-logs'),
+    ).toEqual({
+      path: {
+        bucket: 'local',
+        key: 'data/kfp-local/artifacts/run/train/executor-logs',
+        keyEncoding: 'storage',
+        source: StorageService.FILE,
+      },
+    });
+  });
+
+  it('rejects a local path that leaves its directory', () => {
+    expect(() => parseArtifactFileLocation('file:///data/artifacts/../../etc/hosts')).toThrow(
+      /relative path segments/,
+    );
+  });
+});
+
 describe('readArtifactFile', () => {
   it('uses server-side provider resolution and the explicit namespace', async () => {
     const readFileSpy = vi.spyOn(Apis, 'readFile').mockResolvedValue('contents');

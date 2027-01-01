@@ -16,7 +16,6 @@ package util
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -86,22 +85,49 @@ func (p *ParameterFormatter) FormatWorkflowParameters(
 	return result
 }
 
-// Format substitutes special strings in the provided string.
+// Format substitutes special strings in the provided string. A special string
+// is [[...]] or {{$....}}: it ends at the first closing brackets after its
+// opening brackets and does not span lines.
+//
+// Parameter values come from API requests and can be large, so the string is
+// scanned once and the result is built along the way. Substituting the special
+// strings one at a time in the whole string, or searching the rest of the line
+// for the closing brackets of each opening that has none, is quadratic.
 func (p *ParameterFormatter) Format(s string) string {
-	re := regexp.MustCompile(`\[\[(.*?)\]\]|\{\{\$\.(.*?)\}\}`)
-	matches := re.FindAllString(s, -1)
-	if matches == nil {
+	if !strings.Contains(s, "[[") && !strings.Contains(s, "{{$.") {
 		return s
 	}
+	var result strings.Builder
+	result.Grow(len(s))
 
-	result := s
+	for line := range strings.SplitAfterSeq(s, "\n") {
+		// An opening is closed only if it precedes the last closing of the line.
+		lastSquare := strings.LastIndex(line, "]]")
+		lastCurly := strings.LastIndex(line, "}}")
 
-	for _, match := range matches {
-		substitute := p.createSubstitutes(match)
-		result = strings.Replace(result, match, substitute, 1)
+		copied := 0
+		for i := 0; i < len(line); {
+			var body int
+			var closing string
+			switch {
+			case strings.HasPrefix(line[i:], "[[") && i+len("[[") <= lastSquare:
+				body, closing = i+len("[["), "]]"
+			case strings.HasPrefix(line[i:], "{{$.") && i+len("{{$.") <= lastCurly:
+				body, closing = i+len("{{$."), "}}"
+			default:
+				i++
+				continue
+			}
+			end := body + strings.Index(line[body:], closing) + len(closing)
+
+			result.WriteString(line[copied:i])
+			result.WriteString(p.createSubstitutes(line[i:end]))
+			copied, i = end, end
+		}
+		result.WriteString(line[copied:])
 	}
 
-	return result
+	return result.String()
 }
 
 func (p *ParameterFormatter) createSubstitutes(match string) string {
@@ -123,24 +149,79 @@ func (p *ParameterFormatter) createSubstitutes(match string) string {
 		match = strings.Replace(match, suffix, "", 1)
 		return time.Unix(p.nowEpoch, 0).UTC().Format(match)
 	} else if p.scheduledEpoch != disabledField && strings.HasPrefix(match, scheduledTimePrefix2) {
-		format := strings.Replace(match, scheduledTimePrefix2, "", 1)
-		format = strings.Replace(format, suffix2, "", 1)
-		formatter, err := strftime.New(format, strftime.WithUnixSeconds('s'))
-		if err != nil {
-			glog.Errorf("Could not create the strftime formatter from '%v'. Error: %v", format, err)
-			return match
-		}
-		return formatter.FormatString(time.Unix(p.scheduledEpoch, 0).UTC())
+		return formatTimeParameter(match, scheduledTimePrefix2, p.scheduledEpoch)
 	} else if p.nowEpoch != disabledField && strings.HasPrefix(match, currentTimePrefix2) {
-		format := strings.Replace(match, currentTimePrefix2, "", 1)
-		format = strings.Replace(format, suffix2, "", 1)
-		formatter, err := strftime.New(format, strftime.WithUnixSeconds('s'))
-		if err != nil {
-			glog.Errorf("Could not create the strftime formatter from '%v'. Error: %v", format, err)
-			return match
-		}
-		return formatter.FormatString(time.Unix(p.nowEpoch, 0).UTC())
-	} else {
+		return formatTimeParameter(match, currentTimePrefix2, p.nowEpoch)
+	}
+	return match
+}
+
+func formatTimeParameter(match, prefix string, epoch int64) string {
+	layout := strings.TrimSuffix(strings.TrimPrefix(match, prefix), suffix2)
+	// Each layout is used once. Format directly to avoid building a reusable formatter.
+	when := time.Unix(epoch, 0).UTC()
+	layout = preserveDayPadding(layout, when)
+	value, err := strftime.Format(layout, when, strftime.WithUnixSeconds('s'))
+	if err != nil {
+		glog.Errorf("Could not format time parameter: %v", err)
 		return match
 	}
+	return value
+}
+
+// strftime.New joined literal underscores with Go layouts starting in "_2"
+// (%e and %v) or "2006" (%Y and %F). Go reads the resulting "__2" as the
+// space-padded day of year, even when it consumes the first digit of a year.
+func preserveDayPadding(layout string, when time.Time) string {
+	if !strings.Contains(layout, "_%") {
+		return layout
+	}
+	var result strings.Builder
+	copied := 0
+	for start := 0; start < len(layout); {
+		offset := strings.IndexByte(layout[start:], '%')
+		if offset < 0 {
+			break
+		}
+		i := start + offset
+		spec := i + 1
+		if spec < len(layout) && (layout[spec] == '-' || layout[spec] == '#') {
+			spec++
+		}
+		if spec >= len(layout) {
+			break
+		}
+		literal := layout[start:i]
+		start = spec + 1
+		var underscores, replacement string
+		switch layout[i:start] {
+		case "%e":
+			underscores, replacement = "_", "__2"
+		case "%v", "%-v", "%#v":
+			underscores, replacement = "_", "__2-Jan-2006"
+		case "%Y":
+			underscores, replacement = "__", "__2006"
+		case "%F", "%-F", "%#F":
+			underscores, replacement = "__", "__2006-01-02"
+		default:
+			continue
+		}
+		if !strings.HasSuffix(literal, underscores) {
+			continue
+		}
+		// The library kept literals containing Go layout tokens separate.
+		if strings.ContainsAny(literal, "0123456789") || strings.Contains(literal, "Mon") ||
+			strings.Contains(literal, "Jan") || strings.Contains(literal, "MST") ||
+			strings.Contains(literal, "PM") || strings.Contains(literal, "pm") {
+			continue
+		}
+		result.WriteString(layout[copied : i-len(underscores)])
+		result.WriteString(when.Format(replacement))
+		copied = start
+	}
+	if copied == 0 {
+		return layout
+	}
+	result.WriteString(layout[copied:])
+	return result.String()
 }

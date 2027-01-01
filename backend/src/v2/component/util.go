@@ -62,7 +62,8 @@ func findThisBinary() (string, error) {
 	return path, nil
 }
 
-func textToPbValue(text string, t pipelinespec.ParameterType_ParameterTypeEnum) (*structpb.Value, error) {
+// TextToPbValue parses an output parameter file as the declared type.
+func TextToPbValue(text string, t pipelinespec.ParameterType_ParameterTypeEnum) (*structpb.Value, error) {
 	msg := func(err error) error {
 		return fmt.Errorf("TextToPbValue(text=%q, type=%q) failed: %w", text, t, err)
 	}

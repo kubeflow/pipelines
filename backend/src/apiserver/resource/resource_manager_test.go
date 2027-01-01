@@ -536,7 +536,7 @@ func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }
@@ -612,7 +612,7 @@ func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err = manager.prepareJobWorkflow(ctx, job)
+	_, err = manager.prepareJobWorkflow(ctx, job, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), context.Canceled.Error())
 }
@@ -2414,6 +2414,51 @@ func TestDeletePipelineVersion_FileError(t *testing.T) {
 	assert.Nil(t, version)
 }
 
+func TestDeletePipelineWithAbandonedFirstVersion(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+
+	// Reproduce a previous writer that stopped between the two status updates.
+	store := clients.PipelineStore()
+	parent, version, err := store.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"}, &model.PipelineVersion{Name: "first"})
+	require.NoError(t, err)
+	require.NoError(t, store.UpdatePipelineStatus(parent.UUID, model.PipelineReady))
+	_, err = store.GetPipelineVersionWithStatus(version.UUID, model.PipelineVersionCreating)
+	require.NoError(t, err)
+	require.NoError(t, manager.DeletePipeline(parent.UUID, false))
+	_, err = manager.GetPipeline(parent.UUID)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "got %v", err)
+}
+
+func TestCreatePipelineAndVersionPublishesTogether(t *testing.T) {
+	clients := NewFakeClientManagerOrFatalV2()
+	defer clients.Close()
+	manager := NewResourceManager(clients, &ResourceManagerOptions{})
+	// A separate READY update could fail after the parent became visible.
+	_, err := clients.DB().Exec(`
+CREATE TRIGGER reject_version_publication BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'interrupted first version publication');
+END`)
+	require.NoError(t, err)
+	parent, version, err := manager.CreatePipelineAndPipelineVersion(
+		&model.Pipeline{Name: "parent"},
+		&model.PipelineVersion{Name: "first", PipelineSpec: model.LargeText(v2SpecHelloWorld)})
+	require.NoError(t, err)
+	_, err = manager.GetPipeline(parent.UUID)
+	require.NoError(t, err)
+	stored, err := manager.GetPipelineVersion(version.UUID)
+	require.NoError(t, err)
+	require.Equal(t, parent.UUID, stored.PipelineId)
+	require.Equal(t, model.PipelineVersionReady, stored.Status)
+	err = manager.DeletePipeline(parent.UUID, false)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "got %v", err)
+	require.ErrorContains(t, err, version.UUID)
+}
+
 // Tests DeletePipeline
 func TestDeletePipeline(t *testing.T) {
 	initEnvVars()
@@ -2547,6 +2592,51 @@ func TestCreateRun_ThroughWorkflowSpecV2(t *testing.T) {
 	runDetail, err := manager.GetRun(runDetail.UUID)
 	assert.Nil(t, err)
 	assert.Equal(t, expectedRunDetail.ToV2(), runDetail.ToV2(), "CreateRun stored invalid data in database")
+}
+
+func TestCreateRun_IgnoresSuppliedStateHistory(t *testing.T) {
+	store, manager, exp := initWithExperiment(t)
+	defer store.Close()
+	apiRun := &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig: model.RuntimeConfig{
+				Parameters: "{\"text\":\"world\"}",
+			},
+		},
+		ExperimentId: exp.UUID,
+		RunDetails: model.RunDetails{
+			StateHistory: []*model.RuntimeStatus{
+				{
+					UpdateTimeInSec: 1,
+					State:           model.RuntimeStateFailed,
+					Error:           errors.New("supplied by the caller"),
+				},
+			},
+		},
+	}
+	expectedStateHistory := []*model.RuntimeStatus{
+		{
+			UpdateTimeInSec: 3,
+			State:           model.RuntimeStatePending,
+		},
+	}
+
+	runDetail, err := manager.CreateRun(context.Background(), apiRun)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "The CreateRun return has unexpected state history")
+
+	// Both reads must see only the server-seeded state.
+	runDetail, err = manager.GetRun(runDetail.UUID)
+	require.Nil(t, err)
+	assert.Equal(t, expectedStateHistory, runDetail.StateHistory, "CreateRun stored unexpected state history in database")
+	opts, err := list.NewOptions(&model.Run{}, 10, "", nil)
+	require.Nil(t, err)
+	runs, _, _, err := manager.ListRuns(
+		&model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: exp.UUID}}, opts)
+	require.Nil(t, err)
+	assert.Len(t, runs, 1)
 }
 
 func TestCreateRun_EmptyPipelineSpec(t *testing.T) {
@@ -2993,6 +3083,155 @@ func TestDeleteExperiment_DbFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "database is closed")
 }
 
+func createWorkflowDecoyInNamespace(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+	namespace string,
+	workflowName ...string,
+) {
+	t.Helper()
+
+	ctx := context.Background()
+	actualClient := store.ExecClient().Execution(run.Namespace)
+
+	actualWorkflow, err := actualClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete Workflow")
+
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	if len(workflowName) > 0 {
+		decoy.SetExecutionName(workflowName[0])
+	}
+	decoy.SetExecutionNamespace(namespace)
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+
+	_, err = store.ExecClient().Execution(namespace).Create(
+		ctx, decoy, v1.CreateOptions{},
+	)
+	require.NoError(t, err)
+}
+
+func removeLegacyRunNamespaceAndExperiment(
+	t *testing.T,
+	store *FakeClientManager,
+	run *model.Run,
+) {
+	t.Helper()
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
+		"", "", run.UUID,
+	)
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`DELETE FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	)
+	require.NoError(t, err)
+}
+
+func TestTerminateRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	createWorkflowDecoyInNamespace(t, store, run, "ns2")
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.TerminateRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	terminatedInNs1, err := store.ExecClientFake.IsTerminatedInNamespace(
+		"ns1", run.K8SName,
+	)
+	require.NoError(t, err)
+	assert.True(t, terminatedInNs1,
+		"TerminateRun must target the Workflow's stored namespace")
+
+	decoyWorkflow, err := store.ExecClient().Execution("ns2").Get(
+		ctx, run.K8SName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"the decoy Workflow in the API server namespace must remain")
+
+	concreteDecoy, ok := decoyWorkflow.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Nil(t, concreteDecoy.Spec.ActiveDeadlineSeconds,
+		"TerminateRun must not modify the decoy Workflow in the API server namespace")
+
+}
+
+func TestRetryRun_LegacyRunUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
+	createWorkflowDecoyInNamespace(t, store, run, "ns2", staleWorkflowName)
+	removeLegacyRunNamespaceAndExperiment(t, store, run)
+
+	_, err := store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Empty(t, legacyRun.Namespace)
+	require.Empty(t, legacyRun.ExperimentId)
+
+	viper.Set(common.PodNamespace, "ns2")
+
+	err = manager.RetryRun(ctx, run.UUID)
+	require.NoError(t, err)
+
+	retriedRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateRunning, retriedRun.State)
+
+	decoy, err := store.ExecClient().Execution("ns2").Get(
+		ctx, staleWorkflowName, v1.GetOptions{},
+	)
+	require.NoError(t, err,
+		"RetryRun must not delete or replace the decoy Workflow")
+
+	concreteDecoy, ok := decoy.(*util.Workflow)
+	require.True(t, ok, "expected a concrete decoy Workflow")
+	assert.Equal(t, v1alpha1.WorkflowFailed, concreteDecoy.Status.Phase,
+		"the decoy Workflow must remain unchanged")
+}
 func TestTerminateRun(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeRun(t)
 	defer store.Close()
@@ -3720,6 +3959,148 @@ func TestRetryRunReusesRunWithoutHydratingArtifacts(t *testing.T) {
 	require.NoError(t, manager.RetryRun(context.Background(), run.UUID))
 	assert.Zero(t, counter.fullReads)
 	assert.Equal(t, 1, counter.reads)
+}
+
+type failingRetryTaskStore struct {
+	storage.TaskStoreInterface
+	err error
+}
+
+func (s failingRetryTaskStore) GetRetryTaskIDs(context.Context, string) ([]string, error) {
+	return nil, s.err
+}
+
+func TestRetryRunTaskLookupFailureLeavesRunAndPodsUnchanged(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	before, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	lookupErr := errors.New("retry task lookup failed")
+	manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: lookupErr}
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+
+	err = manager.RetryRun(t.Context(), run.UUID)
+	require.ErrorIs(t, err, lookupErr)
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, before.State, after.State)
+	assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
+	assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
+	assert.Zero(t, pods.deletes)
+}
+
+type completedRetryRead struct {
+	storage.RunStoreInterface
+}
+
+func (s completedRetryRead) GetRunWithoutTasks(ctx context.Context, id string) (*model.Run, error) {
+	// Model a read that succeeded just before the request ended.
+	return s.RunStoreInterface.GetRunWithoutTasks(context.WithoutCancel(ctx), id)
+}
+
+func TestRetryRunCanceledBeforeDecompression(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer stop()
+	for _, tc := range []struct {
+		name          string
+		ctx           context.Context
+		code          codes.Code
+		readCompleted bool
+	}{
+		{"read/canceled", canceled, codes.Canceled, false},
+		{"read/expired", expired, codes.DeadlineExceeded, false},
+		{"decompression/canceled", canceled, codes.Canceled, true},
+		{"decompression/expired", expired, codes.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, manager, run := initWithOneTimeFailedRunCompressed(t)
+			defer store.Close()
+			before, err := manager.GetRun(run.UUID)
+			require.NoError(t, err)
+			if tc.readCompleted {
+				manager.runStore = completedRetryRead{manager.runStore}
+			}
+			manager.taskStore = failingRetryTaskStore{TaskStoreInterface: manager.taskStore, err: errors.New("unexpected task lookup")}
+			pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+			manager.k8sCoreClient = pods
+
+			err = manager.RetryRun(tc.ctx, run.UUID)
+			require.ErrorIs(t, err, tc.ctx.Err())
+			grpcErr := util.ToGRPCError(util.Wrap(err, "Failed to retry a run"))
+			assert.Equal(t, tc.code, status.Code(grpcErr))
+			after, err := manager.GetRun(run.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, before.State, after.State)
+			assert.Equal(t, before.RetryGeneration, after.RetryGeneration)
+			assert.Equal(t, before.RetryClaimedAtInSec, after.RetryClaimedAtInSec)
+			assert.Equal(t, before.WorkflowRuntimeManifest, after.WorkflowRuntimeManifest)
+			assert.Zero(t, pods.deletes)
+		})
+	}
+}
+
+func storeCompressedRetryNodes(t *testing.T, manager *ResourceManager, runID, nodes string) *model.Run {
+	t.Helper()
+	saved, err := manager.GetRun(runID)
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(saved.WorkflowRuntimeManifest), &wf))
+	wf.Status.CompressedNodes = file.CompressEncodeString(util.ArgoContext(), nodes)
+	data, err := json.Marshal(wf)
+	require.NoError(t, err)
+	saved.WorkflowRuntimeManifest = model.LargeText(data)
+	require.NoError(t, manager.runStore.UpdateRun(saved))
+	return saved
+}
+
+func TestRetryRunCompressedNodesKeepSuccessfulPods(t *testing.T) {
+	t.Setenv(file.CompressionAlgorithmEnvVarKey, file.ZStdAlgorithm)
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	nodes := v1alpha1.Nodes{
+		"retry": {ID: "retry", Name: "run.retry", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeFailed},
+	}
+	for i := range 1024 {
+		id := fmt.Sprintf("step-%d", i)
+		nodes[id] = v1alpha1.NodeStatus{ID: id, Name: "run." + id, Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeSucceeded}
+	}
+	data, err := json.Marshal(nodes)
+	require.NoError(t, err)
+	storeCompressedRetryNodes(t, manager, run.UUID, string(data))
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+
+	require.NoError(t, manager.RetryRun(t.Context(), run.UUID))
+	require.Equal(t, 1, pods.deletes)
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Equal(t, model.RuntimeStateRunning, after.State)
+	var retried v1alpha1.Workflow
+	require.NoError(t, json.Unmarshal([]byte(after.WorkflowRuntimeManifest), &retried))
+	require.Empty(t, retried.Status.CompressedNodes)
+	delete(nodes, "retry")
+	require.Equal(t, nodes, retried.Status.Nodes)
+}
+
+func TestRetryRunIncompleteNodesLeaveRunAndPodsUnchanged(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRunCompressed(t)
+	defer store.Close()
+	saved := storeCompressedRetryNodes(t, manager, run.UUID, `{"first":{"type":"Pod","phase":"Failed","id":"first"},"next":`)
+
+	pods := &provenancePodDeletionCounter{KubernetesCoreInterface: manager.k8sCoreClient}
+	manager.k8sCoreClient = pods
+	err := manager.RetryRun(t.Context(), run.UUID)
+	require.ErrorContains(t, err, "error decompressing execution spec")
+	require.Equal(t, codes.Internal, status.Code(util.ToGRPCError(util.Wrap(err, "Failed to retry a run"))))
+	after, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	require.Equal(t, saved.State, after.State)
+	require.Equal(t, saved.RetryGeneration, after.RetryGeneration)
+	require.Equal(t, saved.WorkflowRuntimeManifest, after.WorkflowRuntimeManifest)
+	require.Zero(t, pods.deletes)
 }
 
 func TestRetryRunChecksOffloadBeforeDecompression(t *testing.T) {
@@ -9838,7 +10219,7 @@ func TestLifecycleMessageForTask_MatchesPodName(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "system-container-impl", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": `Back-off pulling image "bad"`}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, `Back-off pulling image "bad"`, msg)
 }
@@ -9850,7 +10231,7 @@ func TestLifecycleMessageForTask_NoPodNamesNoMatch(t *testing.T) {
 		"parent": {ID: "parent", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"parent": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9873,11 +10254,12 @@ func TestLifecycleMessageForTask_LoopIterationIsolated(t *testing.T) {
 	}
 	resolved := map[string]string{"node-0": "ImagePullBackOff", "node-1": ""}
 
-	msg0, _, matched0 := lifecycleMessageForTask(failTask, nodes, resolved, nil)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, _, matched0 := idx.lifecycleMessageForTask(failTask, nil)
 	assert.True(t, matched0)
 	assert.Equal(t, "ImagePullBackOff", msg0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(healthyTask, nodes, resolved, nil)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(healthyTask, nil)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -9888,7 +10270,7 @@ func TestLifecycleMessageForTask_Unmatched(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Pending"},
 	}
 	resolved := map[string]string{"node-1": "ImagePullBackOff"}
-	_, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.False(t, matched)
 }
 
@@ -9903,7 +10285,7 @@ func TestLifecycleMessageForTask_MatchedEmptyClears(t *testing.T) {
 		"node-1": {ID: "executor-pod", DisplayName: "train", State: "Running"},
 	}
 	resolved := map[string]string{"node-1": ""}
-	msg, _, matched := lifecycleMessageForTask(task, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(task, nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }
@@ -9956,7 +10338,7 @@ func agentOnlyTask(t *testing.T, name string) *model.Task {
 
 func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	nodes := stuckPodNodes()
-	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	idx := newTaskNodeIndex(nodes, util.ResolveNodeLifecycleMessages(nodes))
 	tests := []struct {
 		task  string
 		want  string
@@ -9969,7 +10351,7 @@ func TestLifecycleMessageForTask_StuckPodMatchedThroughTaskNode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.task, func(t *testing.T) {
-			msg, phase, matched := lifecycleMessageForTask(agentOnlyTask(t, tc.task), nodes, resolved, nil)
+			msg, phase, matched := idx.lifecycleMessageForTask(agentOnlyTask(t, tc.task), nil)
 			assert.True(t, matched)
 			assert.Equal(t, tc.want, msg)
 			assert.Equal(t, tc.phase, phase)
@@ -9985,7 +10367,7 @@ func TestLifecycleMessageForTask_PodNameMatchWinsOverTaskNode(t *testing.T) {
 		{Name: "wf-system-container-impl-1686722696", Type: apiv2.PipelineTask_EXECUTOR},
 	})
 	require.NoError(t, err)
-	msg, _, matched := lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(&model.Task{Name: "bad-image", Pods: pods}, nil)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -9995,7 +10377,7 @@ func TestLifecycleMessageForTask_TaskNodeLeavesAmbiguousNameUnmatched(t *testing
 	nodes := stuckPodNodes()
 	nodes["other-bad-image"] = util.NodeStatus{ID: "other-bad-image", DisplayName: "bad-image", Type: "Retry", State: "Running"}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "bad-image"), nil)
 	assert.False(t, matched)
 }
 
@@ -10086,14 +10468,15 @@ func TestLifecycleMessageForTask_TaskNodeStaysInItsOwnSubDAG(t *testing.T) {
 	tasks := twoSubDAGTasks(t)
 
 	// The task that ran in branch-b gets the failure.
-	msg, phase, matched := lifecycleMessageForTask(tasks["running"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg, phase, matched := idx.lifecycleMessageForTask(tasks["running"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 	assert.Equal(t, "Running", phase)
 
 	// The skipped copy in branch-a shares the name but not the scope, so it is not attributed to
 	// the node in branch-b.
-	_, _, matched = lifecycleMessageForTask(tasks["skipped"], nodes, resolved, tasks)
+	_, _, matched = idx.lifecycleMessageForTask(tasks["skipped"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10105,7 +10488,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesWithRootInRun(t *testing.T) 
 		"root":      {UUID: "root", Name: "root"},
 		"bad-image": scopedTask(t, "bad-image", "bad-image", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["bad-image"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["bad-image"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10121,7 +10504,7 @@ func TestLifecycleMessageForTask_TopLevelSkippedTaskNotMatchedByNestedSameName(t
 		"root":      {UUID: "root", Name: "root"},
 		"condition": scopedTask(t, "condition", "condition-1", "root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["condition"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["condition"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10137,7 +10520,7 @@ func TestLifecycleMessageForTask_TopLevelTaskNotMisplacedByDependencyEdge(t *tes
 		"a":    scopedTask(t, "a", "a", "root"),
 		"b":    scopedTask(t, "b", "b", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["b"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["b"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10155,7 +10538,7 @@ func TestLifecycleMessageForTask_TopLevelTaskMatchesThroughCompilerRootWrapper(t
 		"root": {UUID: "root", Name: "root"},
 		"top":  scopedTask(t, "top", "top", "root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["top"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["top"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10171,7 +10554,7 @@ func TestLifecycleMessageForTask_NestedTaskMatchesThroughCompilerRootWrapper(t *
 		"branch": scopedTask(t, "branch", "branch", "root"),
 		"nested": scopedTask(t, "nested", "nested", "branch"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["nested"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["nested"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10193,7 +10576,7 @@ func TestLifecycleMessageForTask_NestedTaskNamedRootStillMatchesItsOwnScope(t *t
 		"branch-a":  scopedTask(t, "branch-a", "branch-a", "root-task"),
 		"userroot":  scopedTask(t, "userroot", "root", "branch-a"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["userroot"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["userroot"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10228,7 +10611,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineNotMisplacedAtTop
 		"wf-root":       {UUID: "wf-root", Name: "wf-root"},
 		"leaf-toplevel": scopedTask(t, "leaf-toplevel", "leaf", "wf-root"),
 	}
-	_, _, matched := lifecycleMessageForTask(tasks["leaf-toplevel"], nodes, resolved, tasks)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf-toplevel"], tasks)
 	assert.False(t, matched)
 }
 
@@ -10240,7 +10623,7 @@ func TestLifecycleMessageForTask_ChildOfUserDefinedRootPipelineMatchesItsRealSco
 		"user-root": scopedTask(t, "user-root", "root", "wf-root"),
 		"leaf":      scopedTask(t, "leaf", "leaf", "user-root"),
 	}
-	msg, _, matched := lifecycleMessageForTask(tasks["leaf"], nodes, resolved, tasks)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(tasks["leaf"], tasks)
 	assert.True(t, matched)
 	assert.Equal(t, imagePullMsg, msg)
 }
@@ -10274,12 +10657,13 @@ func TestLifecycleMessageForTask_LoopIterationMatchedThroughTaskNodeNotConfusedW
 		"loop-1":  scopedTask(t, "loop-1", "loop-iterations(1)", "wf-root"),
 	}
 
-	msg0, phase0, matched0 := lifecycleMessageForTask(tasks["loop-0"], nodes, resolved, tasks)
+	idx := newTaskNodeIndex(nodes, resolved)
+	msg0, phase0, matched0 := idx.lifecycleMessageForTask(tasks["loop-0"], tasks)
 	assert.True(t, matched0)
 	assert.Equal(t, imagePullMsg, msg0)
 	assert.Equal(t, "Failed", phase0)
 
-	msg1, _, matched1 := lifecycleMessageForTask(tasks["loop-1"], nodes, resolved, tasks)
+	msg1, _, matched1 := idx.lifecycleMessageForTask(tasks["loop-1"], tasks)
 	assert.True(t, matched1)
 	assert.Equal(t, "", msg1)
 }
@@ -10289,7 +10673,7 @@ func TestLifecycleMessageForTask_TaskNodeUnmatchedWhenParentChainBroken(t *testi
 	nodes := twoSubDAGNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
 	orphan := scopedTask(t, "orphan", "condition-1", "missing")
-	_, _, matched := lifecycleMessageForTask(orphan, nodes, resolved, twoSubDAGTasks(t))
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(orphan, twoSubDAGTasks(t))
 	assert.False(t, matched)
 }
 
@@ -10297,7 +10681,7 @@ func TestLifecycleMessageForTask_TaskNodeDoesNotMatchExecutorNodes(t *testing.T)
 	// Every task owns an "executor" Retry node, so a task named "executor" must not be attributed to one.
 	nodes := stuckPodNodes()
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	_, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "executor"), nodes, resolved, nil)
+	_, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "executor"), nil)
 	assert.False(t, matched)
 }
 
@@ -10309,7 +10693,7 @@ func TestLifecycleMessageForTask_TaskNodeUsesLatestRetryAttempt(t *testing.T) {
 		"t1": {ID: "pod-1", DisplayName: "train(1)", Type: "Pod", State: "Running"},
 	}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
-	msg, _, matched := lifecycleMessageForTask(agentOnlyTask(t, "train"), nodes, resolved, nil)
+	msg, _, matched := newTaskNodeIndex(nodes, resolved).lifecycleMessageForTask(agentOnlyTask(t, "train"), nil)
 	assert.True(t, matched)
 	assert.Equal(t, "", msg)
 }
@@ -10627,4 +11011,224 @@ END
 	).Scan(&creatingCount)
 	require.NoError(t, err)
 	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
+}
+func TestResolveRunExecutionNamespace_UsesStoredWorkflowName(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	storedName := run.K8SName
+	run.Namespace = ""
+	run.ExperimentId = ""
+	run.K8SName += "-stale"
+
+	namespace, err := manager.resolveRunExecutionNamespace(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, "ns1", namespace)
+	assert.Equal(t, storedName, run.K8SName,
+		"the stored Workflow manifest name must replace stale run metadata")
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, workflowErr := workflowClient.Get(ctx, storedName, v1.GetOptions{})
+	require.NoError(t, workflowErr, "the stored Workflow must remain available")
+}
+
+func TestDeleteExperiment_LegacyRunDoesNotUsePodNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, err := NewFakeClientManager(util.NewFakeTimeForEpoch(), util.NewUUIDGenerator())
+	require.NoError(t, err)
+	defer store.Close()
+
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	run, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "legacy-run",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, experiment.UUID, run.UUID)
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, err = workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?`,
+		"", "", run.UUID,
+	)
+	require.NoError(t, err)
+
+	tx, err := store.DB().Begin()
+	require.NoError(t, err)
+	resourceReferenceStore := store.ResourceReferenceStore().(*storage.ResourceReferenceStore)
+	err = resourceReferenceStore.CreateResourceReferences(tx, []*model.ResourceReference{
+		{
+			ResourceUUID:  run.UUID,
+			ResourceType:  model.RunResourceType,
+			ReferenceUUID: experiment.UUID,
+			ReferenceType: model.ExperimentResourceType,
+			Relationship:  model.OwnerRelationship,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	var payload string
+	err = store.DB().QueryRow(
+		`SELECT Payload FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	).Scan(&payload)
+	require.NoError(t, err)
+	require.NotEmpty(t, payload)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, experiment.UUID, legacyRun.ExperimentId)
+	assert.Empty(t, legacyRun.Namespace)
+
+	// Keep a same-name Workflow in the API server namespace so the test
+	// detects an incorrect delete attempt even when it would otherwise succeed.
+	actualWorkflow, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	concreteWorkflow, ok := actualWorkflow.(*util.Workflow)
+	require.True(t, ok)
+	storedWorkflowName := run.K8SName
+	staleWorkflowName := storedWorkflowName + "-stale"
+	decoy := util.NewWorkflow(concreteWorkflow.DeepCopy())
+	decoy.SetExecutionName(staleWorkflowName)
+	decoy.SetExecutionNamespace("ns2")
+	decoy.UID = ""
+	decoy.ResourceVersion = ""
+	decoy.ManagedFields = nil
+	_, err = store.ExecClient().Execution("ns2").Create(ctx, decoy, v1.CreateOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Name = ? WHERE UUID = ?`,
+		staleWorkflowName, run.UUID,
+	)
+	require.NoError(t, err)
+	run.K8SName = staleWorkflowName
+
+	viper.Set(common.PodNamespace, "ns2")
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+
+	err = manager.DeleteRun(ctx, run.UUID)
+	require.NoError(t, err, "DeleteRun must resolve the actual Workflow namespace")
+
+	_, decoyErr := store.ExecClient().Execution("ns2").Get(ctx, staleWorkflowName, v1.GetOptions{})
+	require.NoError(t, decoyErr,
+		"DeleteRun must not delete the same-name Workflow in the API server pod namespace")
+
+	_, workflowErr := workflowClient.Get(ctx, storedWorkflowName, v1.GetOptions{})
+	assert.True(t, util.IsNotFound(workflowErr),
+		"the Workflow in its actual namespace must be deleted")
+
+	_, runErr := manager.GetRun(run.UUID)
+	assert.True(t, util.IsUserErrorCodeMatch(runErr, codes.NotFound),
+		"the run record must be deleted")
+
+	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", staleWorkflowName),
+		"DeleteRun must not delete the decoy Workflow in the API server namespace")
+}
+
+func TestDeleteExperiment_LegacyRunWithExperimentUUIDUsesStoredWorkflowNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "false")
+	initEnvVars()
+	t.Cleanup(func() {
+		viper.Set(common.MultiUserMode, "false")
+		viper.Set(common.PodNamespace, "ns1")
+	})
+
+	store, err := NewFakeClientManager(util.NewFakeTimeForEpoch(), util.NewUUIDGenerator())
+	require.NoError(t, err)
+	defer store.Close()
+
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	run, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName: "legacy-run",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, experiment.UUID, run.UUID)
+
+	workflowClient := store.ExecClient().Execution("ns1")
+	_, err = workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+
+	_, err = store.DB().Exec(
+		`UPDATE run_details SET Namespace = ? WHERE UUID = ?`,
+		"", run.UUID,
+	)
+	require.NoError(t, err)
+
+	tx, err := store.DB().Begin()
+	require.NoError(t, err)
+	resourceReferenceStore := store.ResourceReferenceStore().(*storage.ResourceReferenceStore)
+	err = resourceReferenceStore.CreateResourceReferences(tx, []*model.ResourceReference{
+		{
+			ResourceUUID:  run.UUID,
+			ResourceType:  model.RunResourceType,
+			ReferenceUUID: experiment.UUID,
+			ReferenceType: model.ExperimentResourceType,
+			Relationship:  model.OwnerRelationship,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	var payload string
+	err = store.DB().QueryRow(
+		`SELECT Payload FROM resource_references WHERE ResourceUUID = ? AND ResourceType = ? AND ReferenceType = ?`,
+		run.UUID, model.RunResourceType, model.ExperimentResourceType,
+	).Scan(&payload)
+	require.NoError(t, err)
+	require.NotEmpty(t, payload)
+
+	legacyRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, experiment.UUID, legacyRun.ExperimentId)
+	assert.Empty(t, legacyRun.Namespace)
+
+	viper.Set(common.PodNamespace, "ns2")
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+
+	err = manager.DeleteRun(ctx, run.UUID)
+	require.NoError(t, err, "DeleteRun must resolve the actual Workflow namespace")
+
+	_, workflowErr := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	assert.True(t, util.IsNotFound(workflowErr),
+		"the Workflow in its actual namespace must be deleted")
+
+	_, runErr := manager.GetRun(run.UUID)
+	assert.True(t, util.IsUserErrorCodeMatch(runErr, codes.NotFound),
+		"the run record must be deleted")
+
+	assert.Zero(t, store.ExecClientFake.GetWorkflowDeleteCountInNamespace("ns2", run.K8SName),
+		"DeleteRun must not delete the decoy Workflow in the API server namespace")
 }

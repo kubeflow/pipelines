@@ -103,6 +103,16 @@ type PipelineVersionList struct {
 }
 
 func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion) (*PipelineVersion, error) {
+	return fromPipelineVersionModel(pipeline, pipelineVersion, template.TemplateOptions{})
+}
+
+// FromStoredPipelineVersionModel converts an archived version using the same
+// compatibility rules as reads from the Kubernetes catalog.
+func FromStoredPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion) (*PipelineVersion, error) {
+	return fromPipelineVersionModel(pipeline, pipelineVersion, template.TemplateOptions{StoredSpec: true})
+}
+
+func fromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.PipelineVersion, opts template.TemplateOptions) (*PipelineVersion, error) {
 	if pipelineVersion.Name == "" {
 		return nil, util.NewInvalidInputError("pipeline version name must not be empty")
 	}
@@ -116,7 +126,7 @@ func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.Pip
 		return nil, err
 	}
 
-	v2Spec, err := template.NewV2SpecTemplate([]byte(string(pipelineVersion.PipelineSpec)), template.TemplateOptions{})
+	v2Spec, err := template.NewV2SpecTemplate([]byte(pipelineVersion.PipelineSpec), opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse the pipeline spec: %w", err)
 	}
@@ -188,6 +198,15 @@ func FromPipelineVersionModel(pipeline model.Pipeline, pipelineVersion model.Pip
 }
 
 func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
+	return p.toModel(template.TemplateOptions{})
+}
+
+// ToStoredModel reads an existing version using the same compatibility rules as SQL-backed versions.
+func (p *PipelineVersion) ToStoredModel() (*model.PipelineVersion, error) {
+	return p.toModel(template.TemplateOptions{StoredSpec: true})
+}
+
+func (p *PipelineVersion) toModel(opts template.TemplateOptions) (*model.PipelineVersion, error) {
 	piplineSpecAndPlatformSpec, err := yaml.Marshal(p.Spec.PipelineSpec.Value)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal pipeline spec to YAML: %w", err)
@@ -207,20 +226,12 @@ func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
 	// This additional parsing filters out platform specs that normally are excluded when the pipeline version is
 	// created through the REST API. This is done rather than modifying the mutating webhook to remove these
 	// platform specs so that GitOps tools don't see a diff from what is in Git and what is on the cluster.
-	v2Spec, err := template.NewV2SpecTemplate(piplineSpecAndPlatformSpec, template.TemplateOptions{})
+	v2Spec, err := template.NewV2SpecTemplate(piplineSpecAndPlatformSpec, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse the pipeline spec: %w", err)
 	}
 
-	pipelineVersionStatus := model.PipelineVersionCreating
-
-	for _, condition := range p.Status.Conditions {
-		if condition.Type == "PipelineVersionStatus" {
-			pipelineVersionStatus = model.PipelineVersionStatus(condition.Reason)
-
-			break
-		}
-	}
+	pipelineVersionStatus := p.effectiveStatus()
 
 	var pipelineID types.UID
 
@@ -232,15 +243,8 @@ func (p *PipelineVersion) ToModel() (*model.PipelineVersion, error) {
 		}
 	}
 
-	versionName := p.Spec.VersionName
-	if versionName == "" {
-		versionName = p.Name
-	}
-
-	displayName := p.Spec.DisplayName
-	if displayName == "" {
-		displayName = versionName
-	}
+	versionName := p.effectiveVersionName()
+	displayName := p.effectiveDisplayName()
 
 	return &model.PipelineVersion{
 		UUID:            string(p.UID),
@@ -312,6 +316,29 @@ func (in *IRSpec) DeepCopyInto(out *IRSpec) {
 	}
 }
 
+func (p *PipelineVersion) effectiveVersionName() string {
+	if p.Spec.VersionName != "" {
+		return p.Spec.VersionName
+	}
+	return p.Name
+}
+
+func (p *PipelineVersion) effectiveDisplayName() string {
+	if p.Spec.DisplayName != "" {
+		return p.Spec.DisplayName
+	}
+	return p.effectiveVersionName()
+}
+
+func (p *PipelineVersion) effectiveStatus() model.PipelineVersionStatus {
+	for _, condition := range p.Status.Conditions {
+		if condition.Type == "PipelineVersionStatus" {
+			return model.PipelineVersionStatus(condition.Reason)
+		}
+	}
+	return model.PipelineVersionCreating
+}
+
 func (p *PipelineVersion) GetField(name string) interface{} {
 	switch name {
 	case "pipeline_versions.UUID":
@@ -319,19 +346,13 @@ func (p *PipelineVersion) GetField(name string) interface{} {
 	case "pipeline_versions.pipeline_version_id":
 		return p.UID
 	case "pipeline_versions.Name":
-		if p.Spec.VersionName != "" {
-			return p.Spec.VersionName
-		}
-		return p.Name
+		return p.effectiveVersionName()
 	case "pipeline_versions.Status":
-		if len(p.Status.Conditions) > 0 {
-			return p.Status.Conditions[0].Reason
-		}
-		return nil
+		return string(p.effectiveStatus())
 	case "pipeline_versions.CreatedAtInSec":
 		return p.CreationTimestamp.Unix()
 	case "pipeline_versions.DisplayName":
-		return p.Spec.DisplayName
+		return p.effectiveDisplayName()
 	case "pipeline_versions.Description":
 		return p.Spec.Description
 	case "pipeline_versions.PipelineSpec":

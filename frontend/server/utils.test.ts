@@ -18,8 +18,10 @@ import * as path from 'path';
 import {
   PreviewStream,
   findFileOnPodVolume,
+  openEntryOfDirectoryHandle,
   openFileWithinRoot,
   parseError,
+  readDirectoryOfHandle,
   resolveFilePathOnVolume,
 } from './utils.js';
 
@@ -329,6 +331,111 @@ describe('utils', () => {
         await outsideFileHandle.close().catch(() => undefined);
         fs.rmSync(rootPath, { recursive: true, force: true });
         fs.rmSync(outsidePath, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('readDirectoryOfHandle', () => {
+    const scratch: string[] = [];
+
+    function makeTempDirectory(): string {
+      const directory = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'kfp-listing-test-')),
+      );
+      scratch.push(directory);
+      return directory;
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      for (const directory of scratch.splice(0)) {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('lists the open directory after its path is made to lead elsewhere', async () => {
+      const rootPath = makeTempDirectory();
+      const outsidePath = makeTempDirectory();
+      fs.writeFileSync(path.join(outsidePath, 'outside-name'), 'outside secret');
+      const directoryPath = path.join(rootPath, 'artifact');
+      fs.mkdirSync(path.join(directoryPath, 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(directoryPath, 'data.csv'), 'a,b');
+
+      const [directory, error] = await openFileWithinRoot(directoryPath, rootPath);
+      expect(error).toBeUndefined();
+      try {
+        fs.renameSync(directoryPath, path.join(rootPath, 'moved'));
+        fs.symlinkSync(outsidePath, directoryPath);
+        expect(fs.readdirSync(directoryPath)).toEqual(['outside-name']);
+
+        const entries = await readDirectoryOfHandle(directory!);
+        expect(
+          entries.map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`).sort(),
+        ).toEqual(['data.csv', 'nested/']);
+      } finally {
+        await directory?.close();
+      }
+    });
+
+    it('opens entries of the open directory, and no link among them', async () => {
+      const rootPath = makeTempDirectory();
+      const outsidePath = makeTempDirectory();
+      fs.writeFileSync(path.join(outsidePath, 'data.csv'), 'outside secret');
+      const directoryPath = path.join(rootPath, 'artifact');
+      fs.mkdirSync(directoryPath);
+      fs.writeFileSync(path.join(directoryPath, 'data.csv'), 'a,b');
+      fs.symlinkSync(path.join(outsidePath, 'data.csv'), path.join(directoryPath, 'link'));
+
+      const [directory, error] = await openFileWithinRoot(directoryPath, rootPath);
+      expect(error).toBeUndefined();
+      try {
+        // The same name now leads to another file by path.
+        fs.renameSync(directoryPath, path.join(rootPath, 'moved'));
+        fs.symlinkSync(outsidePath, directoryPath);
+        expect(fs.readFileSync(path.join(directoryPath, 'data.csv'), 'utf8')).toBe(
+          'outside secret',
+        );
+
+        const entry = await openEntryOfDirectoryHandle(directory!, 'data.csv');
+        try {
+          expect(await entry.readFile({ encoding: 'utf8' })).toBe('a,b');
+        } finally {
+          await entry.close();
+        }
+        await expect(openEntryOfDirectoryHandle(directory!, 'link')).rejects.toMatchObject({
+          code: 'ELOOP',
+        });
+        for (const name of ['', '.', '..', '../moved', 'nested/file']) {
+          await expect(openEntryOfDirectoryHandle(directory!, name), name).rejects.toThrow(
+            /not the name of a directory entry/,
+          );
+        }
+      } finally {
+        await directory?.close();
+      }
+    });
+
+    it('refuses a handle that is not a directory', async () => {
+      const rootPath = makeTempDirectory();
+      fs.writeFileSync(path.join(rootPath, 'file'), 'content');
+      const file = await fs.promises.open(path.join(rootPath, 'file'), fs.constants.O_RDONLY);
+      try {
+        await expect(readDirectoryOfHandle(file)).rejects.toThrow(/not refer to a directory/);
+      } finally {
+        await file.close();
+      }
+    });
+
+    it('refuses to fall back to the path where it cannot name the open directory', async () => {
+      const rootPath = makeTempDirectory();
+      const directory = await fs.promises.open(rootPath, fs.constants.O_RDONLY);
+      const readdir = vi.spyOn(fs.promises, 'readdir');
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('freebsd');
+      try {
+        await expect(readDirectoryOfHandle(directory)).rejects.toThrow(/on freebsd/);
+        expect(readdir).not.toHaveBeenCalled();
+      } finally {
+        await directory.close();
       }
     });
   });

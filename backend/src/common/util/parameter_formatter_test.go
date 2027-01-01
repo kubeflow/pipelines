@@ -15,8 +15,12 @@
 package util
 
 import (
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/lestrrat-go/strftime"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -150,4 +154,147 @@ func TestFormat_DisabledScheduledTime(t *testing.T) {
 	// Strftime scheduledTime should not be substituted when disabled
 	result = formatter.Format("{{$.scheduledTime.strftime('%Y')}}")
 	assert.Equal(t, "{{$.scheduledTime.strftime('%Y')}}", result)
+}
+
+func TestParameterFormatter_Format_SpecialStringBounds(t *testing.T) {
+	formatter := NewSWFParameterFormatter(
+		"some-run-uuid",
+		25, /* scheduled time */
+		26, /* current time */
+		27 /* index */)
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"adjacent", "[[Index]][[Index]]", "2727"},
+		{"ends at the first closing", "[[Index]]]] {{$.currentTime.strftime('%S')}}}}", "27]] 26}}"},
+		{"starts at the first opening", "[[ [[Index]] {{$. {{$.currentTime.strftime('%S')}}", "[[ [[Index]] {{$. {{$.currentTime.strftime('%S')}}"},
+		{"unclosed [[ before a special string", "[[ {{$.currentTime.strftime('%S')}}", "[[ 26"},
+		{"unclosed {{$. before a special string", "{{$. [[Index]]", "{{$. 27"},
+		{"closing without opening", "]] }} [[Index]]", "]] }} 27"},
+		{"does not span lines", "[[Index\n]] {{$.\n}} [[Index]]\n[[Index]]", "[[Index\n]] {{$.\n}} 27\n27"},
+		{"substituted where it stands", "{{$.currentTime.strftime('[[RunUUID]]')}} [[RunUUID]]", "[[RunUUID]] some-run-uuid"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.expected, formatter.Format(test.input))
+		})
+	}
+}
+
+// Mixed, incomplete delimiters must not obscure later valid substitutions.
+func TestParameterFormatter_Format_LargeValue(t *testing.T) {
+	formatter := NewSWFParameterFormatter(
+		"some-run-uuid",
+		25, /* scheduled time */
+		26, /* current time */
+		27 /* index */)
+
+	const repeats = 256
+
+	assert.Equal(t,
+		strings.Repeat("some-run-uuid", repeats),
+		formatter.Format(strings.Repeat("[[RunUUID]]", repeats)))
+	assert.Equal(t,
+		strings.Repeat("{{$.27", repeats),
+		formatter.Format(strings.Repeat("{{$.[[Index]]", repeats)))
+	assert.Equal(t,
+		strings.Repeat("[[26", repeats),
+		formatter.Format(strings.Repeat("[[{{$.currentTime.strftime('%S')}}", repeats)))
+}
+
+func TestParameterFormatter_StrftimeCompatibility(t *testing.T) {
+	formatter := NewSWFParameterFormatter("run", 946684800, 1735787045, 0)
+	for _, tc := range []struct {
+		layout, scheduled, current string
+	}{
+		{"%Y-%m-%dT%H:%M:%S%z", "2000-01-01T00:00:00+0000", "2025-01-02T03:04:05+0000"},
+		{"%s %% %Z", "946684800 % UTC", "1735787045 % UTC"},
+		{"", "", ""},
+		{"report/年度", "report/年度", "report/年度"},
+	} {
+		input := "from={{$.scheduledTime.strftime('" + tc.layout + "')}} to={{$.currentTime.strftime('" + tc.layout + "')}}"
+		assert.Equal(t, "from="+tc.scheduled+" to="+tc.current, formatter.Format(input))
+	}
+	for _, input := range []string{"{{$.scheduledTime.strftime('%Q')}}", "{{$.currentTime.strftime('bad%')}}"} {
+		assert.Equal(t, input+" run", formatter.Format(input+" [[RunUUID]]"))
+	}
+}
+
+func timeParameterLayout(size int) string {
+	return strings.Repeat("metrics-%%/", size) + "%Y-%m-%d/%H-%M-%S"
+}
+
+func TestParameterFormatter_StrftimeAllocations(t *testing.T) {
+	formatter := NewSWFParameterFormatter("run", 946684800, 1735787045, 0)
+	layout := timeParameterLayout(16)
+	for field, epoch := range map[string]int64{"scheduledTime": 946684800, "currentTime": 1735787045} {
+		t.Run(field, func(t *testing.T) {
+			input := "{{$." + field + ".strftime('" + layout + "')}}"
+			when := time.Unix(epoch, 0).UTC()
+			option := strftime.WithUnixSeconds('s')
+			want, err := strftime.Format(layout, when, option)
+			assert.NoError(t, err)
+			assert.Equal(t, want, formatter.Format(input))
+
+			// Compare with direct formatting so this check is independent of CPU speed.
+			direct := testing.AllocsPerRun(50, func() { _, _ = strftime.Format(layout, when, option) })
+			got := testing.AllocsPerRun(50, func() { formatter.Format(input) })
+			// Allow space for extracting the layout and building the parameter.
+			assert.LessOrEqual(t, got, direct+6)
+		})
+	}
+}
+
+func BenchmarkParameterFormatterStrftime(b *testing.B) {
+	formatter := NewRunParameterFormatter("run", 1735787045)
+	for _, size := range []int{1, 4, 16} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			input := "{{$.currentTime.strftime('" + timeParameterLayout(size) + "')}}"
+			b.SetBytes(int64(len(input)))
+			b.ReportAllocs()
+			for b.Loop() {
+				formatter.Format(input)
+			}
+		})
+	}
+}
+
+func TestParameterFormatter_StrftimeDayPadding(t *testing.T) {
+	// Leap day and year end distinguish day of year from day of month.
+	formatter := NewSWFParameterFormatter("run", 1709164800, 1767139200, 0)
+	for _, tc := range []struct {
+		layout, scheduled, current string
+	}{
+		{"report_%e", "report 60", "report365"},
+		{"%Y_%e/%e", "2024 60/29", "2025365/31"},
+		{"_%v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%-v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%#v", " 60-Feb-2024", "365-Dec-2025"},
+		{"_%e_%e", " 60 60", "365365"},
+		{"v2_%e", "v2_29", "v2_31"},
+		{"Jan_%e", "Jan_29", "Jan_31"},
+		{"_%%e", "_%e", "_%e"},
+		{"%%_%e", "% 60", "%365"},
+		{"_%-e", "_29", "_31"},
+		{"__%Y", " 60024", "365025"},
+		{"__%F", " 60024-02-29", "365025-12-31"},
+		{"__%-F", " 60024-02-29", "365025-12-31"},
+		{"__%#F", " 60024-02-29", "365025-12-31"},
+		{"report___%Y_%e", "report_ 60024 60", "report_365025365"},
+		{"_%Y", "_2024", "_2025"},
+		{"_%F", "_2024-02-29", "_2025-12-31"},
+		{"__%-Y", "__2024", "__2025"},
+		{"__%#Y", "__2024", "__2025"},
+		{"v2__%F", "v2__2024-02-29", "v2__2025-12-31"},
+		{"Jan__%Y", "Jan__2024", "Jan__2025"},
+		{"__%%Y", "__%Y", "__%Y"},
+	} {
+		t.Run(tc.layout, func(t *testing.T) {
+			input := "{{$.scheduledTime.strftime('" + tc.layout + "')}}|{{$.currentTime.strftime('" + tc.layout + "')}}"
+			assert.Equal(t, tc.scheduled+"|"+tc.current, formatter.Format(input))
+		})
+	}
 }

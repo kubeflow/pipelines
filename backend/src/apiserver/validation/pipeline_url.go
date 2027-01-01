@@ -16,6 +16,7 @@ package validation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -24,10 +25,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"golang.org/x/net/idna"
+	"google.golang.org/grpc/codes"
 )
 
 // Default allowed domains for pipeline URLs
@@ -114,6 +118,10 @@ func initURLConfig() {
 
 		// Compile domain patterns into regex
 		for _, domain := range allDomains {
+			domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+			if domain == "" {
+				continue
+			}
 			pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(domain), "\\*", ".*") + "$"
 			if re, err := regexp.Compile(pattern); err == nil {
 				allowedDomains = append(allowedDomains, re)
@@ -127,6 +135,11 @@ func initURLConfig() {
 // ValidatePipelineURL validates a pipeline URL is safe to fetch
 // Can be disabled via PIPELINE_URL_VALIDATION_ENABLED=false (for testing purposes only)
 func ValidatePipelineURL(urlStr string) error {
+	return ValidatePipelineURLWithContext(context.Background(), urlStr)
+}
+
+// ValidatePipelineURLWithContext stops DNS validation when the request ends.
+func ValidatePipelineURLWithContext(ctx context.Context, urlStr string) error {
 	// Allow disabling validation
 	if !common.GetBoolConfigWithDefault(common.PipelineURLValidationEnabled, true) {
 		return nil
@@ -136,18 +149,21 @@ func ValidatePipelineURL(urlStr string) error {
 
 	parsed, err := url.ParseRequestURI(urlStr)
 	if err != nil {
-		return util.NewInvalidInputError("invalid URL: %v", err)
+		glog.V(2).Info("Pipeline URL rejected: malformed URL")
+		return util.NewInvalidInputError("invalid URL: specify a valid pipeline URL")
 	}
 
 	// Validate scheme
 	allowHTTP := common.GetBoolConfigWithDefault(common.PipelineURLAllowHTTP, false)
 	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !allowHTTP) {
+		glog.V(2).Info("Pipeline URL rejected: scheme")
 		return util.NewInvalidInputError("URL scheme %q not allowed, use https", parsed.Scheme)
 	}
 
 	// Validate port
 	port := parsed.Port()
 	if port != "" && port != defaultPorts[parsed.Scheme] {
+		glog.V(2).Info("Pipeline URL rejected: port")
 		return util.NewInvalidInputError(
 			"%s requires port %s, got %q",
 			strings.ToUpper(parsed.Scheme),
@@ -156,14 +172,31 @@ func ValidatePipelineURL(urlStr string) error {
 		)
 	}
 
-	// Validate domain against allowlist
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	// Check the same hostname that net/http dials. The transport converts
+	// non-ASCII names using IDNA before it connects.
+	host := parsed.Hostname()
+	if strings.Contains(host, "%") {
+		glog.V(2).Info("Pipeline URL rejected: IPv6 zone")
+		return util.NewInvalidInputError("Pipeline URL host must not contain an IPv6 zone")
+	}
+	for _, c := range host {
+		if c > unicode.MaxASCII {
+			host, err = idna.Lookup.ToASCII(host)
+			if err != nil {
+				glog.V(2).Info("Pipeline URL rejected: invalid hostname")
+				return util.NewInvalidInputError("Invalid pipeline URL host")
+			}
+			break
+		}
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if !isDomainAllowed(host) {
+		glog.V(2).Info("Pipeline URL rejected: domain")
 		return util.NewInvalidInputError("URL domain %q not in allowlist", host)
 	}
 
 	// Resolve DNS and validate IPs are not in blocked ranges
-	if err := validateResolvedIPs(host); err != nil {
+	if err := validateResolvedIPs(ctx, host); err != nil {
 		return err
 	}
 
@@ -181,17 +214,34 @@ func isDomainAllowed(host string) bool {
 
 const dnsLookupTimeout = 5 * time.Second
 
-func validateResolvedIPs(host string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
+func pipelineDNSError(ctx context.Context, err error) error {
+	var dnsErr *net.DNSError
+	isDNS := errors.As(err, &dnsErr)
+	switch {
+	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) || (isDNS && dnsErr.IsTimeout):
+		return util.NewPublicStatusError(codes.DeadlineExceeded, "Pipeline source DNS lookup timed out. Retry later")
+	case ctx.Err() == context.Canceled || errors.Is(err, context.Canceled):
+		return util.NewPublicStatusError(codes.Canceled, "Pipeline source DNS lookup canceled")
+	case isDNS && dnsErr.IsTemporary:
+		return util.NewUnavailableError("Pipeline source DNS lookup is temporarily unavailable. Retry later")
+	default:
+		return util.NewInvalidInputError("Cannot resolve the pipeline source. Check the URL hostname")
+	}
+}
+
+func validateResolvedIPs(ctx context.Context, host string) error {
+	ctx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
 	defer cancel()
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return util.NewInvalidInputError("DNS resolution failed for %q: %v", host, err)
+		glog.V(2).Info("Pipeline URL rejected: DNS resolution")
+		return pipelineDNSError(ctx, err)
 	}
 
 	for _, addr := range addrs {
 		if isBlockedIP(addr.IP) {
+			glog.V(2).Info("Pipeline URL rejected: blocked IP range")
 			return util.NewInvalidInputError("URL resolves to blocked IP range: %v", addr.IP)
 		}
 	}
@@ -213,11 +263,14 @@ func isBlockedIP(ip net.IP) bool {
 	return false
 }
 
+const minimumHTTPTimeout = 1
+
 // SafePipelineHTTPClient creates an HTTP client with timeout and redirect validation.
 // When URL validation is enabled, its custom dialer also enforces IP validation at
 // connection time to prevent DNS rebinding (TOCTOU) attacks.
-const minimumHTTPTimeout = 1
-
+// Redirect validation follows the caller's context. The HTTP client timeout
+// does not cancel CheckRedirect itself, so an active DNS check may continue
+// until the caller cancels or the separate DNS timeout expires.
 func SafePipelineHTTPClient() *http.Client {
 	timeoutSeconds := common.GetIntConfigWithDefault(common.PipelineURLTimeout, 30)
 	if timeoutSeconds < minimumHTTPTimeout {
@@ -240,7 +293,7 @@ func SafePipelineHTTPClient() *http.Client {
 			if len(via) >= 10 {
 				return util.NewInvalidInputError("too many redirects")
 			}
-			return ValidatePipelineURL(req.URL.String())
+			return ValidatePipelineURLWithContext(req.Context(), req.URL.String())
 		},
 	}
 }
@@ -259,7 +312,7 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("DNS resolution failed for %q: %v", host, err)
+		return nil, pipelineDNSError(ctx, err)
 	}
 
 	for _, a := range addrs {
@@ -270,11 +323,17 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 
 	// Connect using the resolved IPs directly
 	var dialer net.Dialer
+	var lastErr error
 	for _, a := range addrs {
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
 		if err == nil {
 			return conn, nil
 		}
+		lastErr = err
 	}
-	return nil, fmt.Errorf("failed to connect to any resolved address for %q", host)
+	// Preserve net.Error so the client can distinguish a dial timeout.
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, errors.New("no addresses resolved for the pipeline source")
 }

@@ -4,12 +4,25 @@ Changelog
 
 ### Upgrade notes
 
+- **Pagination during upgrades** An older server may have kept only one
+  predicate when an artifact list request used different filters for `id`
+  and `artifact_id`. Resending both filters with that page token can now
+  return "page token does not match". Older tokens can also contain rounded
+  integers outside the int64 range. In either case, clear `page_token` and
+  restart the list request with all original filters.
+
 - **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
   as a decimal integer from 1 through 65535. In `config.yaml`, use `5432` or
   quote leading zeros (`"05432"` means 5432 and `"08080"` means 8080). YAML
   decodes unquoted `05432` as octal 2842 before the API server reads it.
   Before upgrading, replace strings such as `"0x1538"` or `"5432.0"` with
   `5432` to avoid startup failure.
+
+- **New pipeline submissions** The API server rejects unknown Kubernetes
+  platform fields and invalid `pipelineInfo.name` values such as `My Pipeline`.
+  Use a name such as `my-pipeline` and remove unsupported fields before
+  submitting a new spec. Existing pipeline versions and recurring runs remain
+  readable, including during namespace export and import.
 
 - **SDK component builds:** When using `pip_index_urls`, supply each
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
@@ -51,6 +64,23 @@ Changelog
   inside nested list/struct parameters and support `[[Index]]`, matching embedded
   workflow scheduling. Review nested values containing literal `[[…]]` or
   `{{$.…}}` before recreating schedules; these sequences may now be substituted.
+
+- **Pipeline uploads** Use POST for `/pipelines/upload` and
+  `/pipelines/upload_version` under both `/apis/v2` and `/apis/v2beta1`.
+  Other methods now return HTTP 405 with `Allow: POST`. The SDK and UI
+  already use POST.
+
+- **Pipeline imports:** Keep the original download URL if you need to
+  fetch the package again. Stored URLs omit credentials, query parameters
+  and fragments. Both creation routes accept filenames in query values
+  (such as `?file=spec.yaml`) and bare queries (such as `?spec.yaml`).
+  The API checks upload permissions before reading the package, so callers
+  without access may receive an authorization error before a format error.
+  Update clients that expect HTTP 400 for upload authorization failures.
+  Missing or invalid credentials return 401, permission denials return 403,
+  and failed authorization checks return 503 when the service is unavailable
+  or 500 for other internal errors. For internationalized download hosts,
+  use [Punycode in the domain allowlist](docs/operator-guides/server-config.md#pipeline-url-domains).
 
 ## 2.18.3 (2026-12-02)
 
