@@ -23,6 +23,7 @@ const states = new WeakMap();
 const counts = new Map();
 const rates = {};
 let requests = 0;
+let artifactRetryAt = 0;
 const quotaSamples = [];
 let omittedSamples = 0;
 
@@ -92,6 +93,16 @@ function rateLimit(headers, state, status) {
   if (!Object.keys(values).length) return;
   const raw = String(get('x-ratelimit-resource') ?? '');
   const resource = resources.has(raw) ? raw : 'other';
+  // Concurrent downloads can have different deadlines. The wrapper needs the
+  // latest one only when the primary artifact GET exhausted GitHub's quota.
+  if (scope === 'artifact_primary' && state.category === 'artifacts' && state.method === 'GET' &&
+      (status === '403' || status === '429') && resource === 'core' &&
+      values.remaining === 0 && values.reset) {
+    const delay = String(get('retry-after') ?? '');
+    if (/^\d{1,10}$/.test(delay)) values.retry_after = Number(delay);
+    const retryAt = values.retry_after ? Math.ceil(Date.now() / 1000) + values.retry_after : 0;
+    artifactRetryAt = Math.max(artifactRetryAt, values.reset, retryAt);
+  }
   if (scope === 'sarif_upload') {
     // Individual response times allow attribution when other jobs share the same quota.
     if (quotaSamples.length < 64) {
@@ -154,6 +165,9 @@ if (scopes.has(scope)) {
       }
       // Synchronous output also survives an action calling process.exit().
       fs.writeSync(1, `${JSON.stringify(summary)}\n`);
+      if (artifactRetryAt && process.env.GITHUB_OUTPUT) {
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, `artifact-retry-at=${artifactRetryAt}\n`);
+      }
     } catch { /* Preserve the action exit status even if output is unavailable. */ }
   });
 }

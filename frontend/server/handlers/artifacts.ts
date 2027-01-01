@@ -17,7 +17,9 @@ import {
   findFileOnPodVolume,
   parseJSONString,
   isAllowedResourceName,
+  openEntryOfDirectoryHandle,
   openFileWithinRoot,
+  readDirectoryOfHandle,
 } from '../utils.js';
 import {
   createArtifactStoreClient,
@@ -36,8 +38,10 @@ import type {
 } from '../artifact-store.js';
 import { isAWSS3Endpoint, isOfficialAWSS3ServiceEndpoint } from '../aws-helper.js';
 import { parseGoBoolean } from '../helpers/provider-options.js';
+import * as path from 'path';
 import * as tar from 'tar-stream';
 import * as zlib from 'zlib';
+import type { FileHandle } from 'fs/promises';
 import type { IncomingMessage } from 'http';
 import { Readable } from 'stream';
 import { pipeline as pipelinePromise } from 'stream/promises';
@@ -77,6 +81,7 @@ import {
 import { applyArtifactPathPolicy, ARTIFACT_PATH_POLICIES } from '../helpers/artifact-path.js';
 import {
   ArtifactSource,
+  FILE_ARTIFACT_BUCKET,
   isArtifactSource,
   isLauncherArtifactSource,
   LauncherArtifactSource,
@@ -1011,6 +1016,18 @@ export function getArtifactsHandler({
           {
             bucket,
             key,
+          },
+          peek,
+        )(req, res);
+        break;
+      case 'file':
+        await getLocalArtifactsHandler(
+          {
+            root: options.artifacts.localRoot,
+            bucket,
+            key: objectKey,
+            download: useParameter || download,
+            contentPreview: contentPreview?.signal,
           },
           peek,
         )(req, res);
@@ -2061,6 +2078,220 @@ function getVolumeArtifactsHandler(options: { bucket: string; key: string }, pee
     } catch (err) {
       console.log(`Failed to open volume: ${err}`);
       sendArtifactError(res, 500, 'Failed to open volume.');
+    }
+  };
+}
+
+/** A file or directory that an archive of the directory above it cannot name. */
+class UnarchivableNameError extends Error {
+  constructor(shownAs: string) {
+    super(
+      `Cannot archive this directory: the name of the entry shown as ${JSON.stringify(shownAs)} ` +
+        'is not valid UTF-8. Rename the entry and download again.',
+    );
+    this.name = 'UnarchivableNameError';
+  }
+}
+
+/**
+ * Presents an open local directory as an artifact store, to download it as an archive.
+ *
+ * Entries are opened relative to handles that passed the containment check, and links are skipped,
+ * so paths changed meanwhile cannot escape.
+ */
+function createLocalDirectoryStore(
+  directory: FileHandle,
+): ArtifactStore & { close(): Promise<void> } {
+  // Handles still to close.
+  const unreleased = new Set<FileHandle>();
+  const listedFiles = new Map<string, { file: FileHandle; size: number }>();
+  const release = async (handle: FileHandle) => {
+    unreleased.delete(handle);
+    await handle.close().catch(() => undefined);
+  };
+
+  async function* walk(
+    parent: FileHandle,
+    prefix: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<{ key: string; size: number }> {
+    const names: string[] = [];
+    for (const entry of await readDirectoryOfHandle(parent)) {
+      // A link may name anything, and devices, sockets and pipes are not content.
+      if (!entry.isFile() && !entry.isDirectory()) {
+        continue;
+      }
+      const name = entry.name.toString();
+      if (!Buffer.from(name).equals(entry.name)) {
+        // The name cannot be archived. Fail rather than omit the entry silently.
+        throw new UnarchivableNameError(`/${prefix}${name}`);
+      }
+      names.push(name);
+    }
+    names.sort();
+    for (const name of names) {
+      signal?.throwIfAborted();
+      let handle: FileHandle;
+      try {
+        handle = await openEntryOfDirectoryHandle(parent, name);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ELOOP') {
+          // Removed, or replaced by a link, since the directory was listed.
+          continue;
+        }
+        throw error;
+      }
+      unreleased.add(handle);
+      const key = `${prefix}${name}`;
+      try {
+        const stat = await handle.stat();
+        if (stat.isDirectory()) {
+          yield* walk(handle, `${key}/`, signal);
+        } else if (stat.isFile()) {
+          listedFiles.set(key, { file: handle, size: stat.size });
+          yield { key, size: stat.size };
+        }
+      } finally {
+        listedFiles.delete(key);
+        // A file that was read belongs to its stream by now.
+        if (unreleased.has(handle)) {
+          await release(handle);
+        }
+      }
+    }
+  }
+
+  return {
+    list: (prefix, options) => walk(directory, prefix, options?.signal),
+    async openRead(key) {
+      const listed = listedFiles.get(key);
+      if (!listed) {
+        throw new Error(`${key} is not the file that was just listed`);
+      }
+      listedFiles.delete(key);
+      unreleased.delete(listed.file);
+      if (listed.size === 0) {
+        await listed.file.close();
+        return Readable.from([]);
+      }
+      // Read exactly the listed size: a growing file would corrupt the archive.
+      return listed.file.createReadStream({ start: 0, end: listed.size - 1, autoClose: true });
+    },
+    async close() {
+      listedFiles.clear();
+      await Promise.all([...unreleased].map(release));
+    },
+  };
+}
+
+/**
+ * Serves file:// artifacts inside the configured root, following links safely. Directories are
+ * listed, or archived for downloads.
+ *
+ * @param options.contentPreview cancellation signal of a preview request. The file is then read
+ * whole, within preview limits.
+ */
+function getLocalArtifactsHandler(
+  options: {
+    root: string | undefined;
+    bucket: string;
+    key: string;
+    download?: boolean;
+    contentPreview?: AbortSignal;
+  },
+  peek: number = 0,
+) {
+  const { root, bucket, key, download = false, contentPreview } = options;
+  return async (req: Request, res: Response) => {
+    if (!root) {
+      sendArtifactError(
+        res,
+        404,
+        'This server does not serve file:// artifacts. Set ARTIFACTS_LOCAL_ROOT to the directory that holds them.',
+      );
+      return;
+    }
+    if (bucket !== FILE_ARTIFACT_BUCKET) {
+      sendArtifactError(res, 400, 'Invalid bucket for a file:// artifact');
+      return;
+    }
+    // The key is the artifact's absolute path without its leading slash.
+    const filePath = path.resolve('/', key);
+    const [fileHandle, containmentError] = await openFileWithinRoot(filePath, root);
+    if (containmentError || !fileHandle) {
+      console.log(`Failed to open local artifact: ${containmentError?.message || 'unknown error'}`);
+      // The same answer whether missing or outside the root, to reveal nothing.
+      if (contentPreview) {
+        throw new ArtifactPreviewError(404, MISSING_PREVIEW_MESSAGE);
+      }
+      sendArtifactError(res, 404, 'Failed to open the artifact file.');
+      return;
+    }
+    if (contentPreview) {
+      // Errors go to the preview handler, which answers them as it does for an object store.
+      let preview: Readable | undefined;
+      try {
+        if (!(await fileHandle.stat()).isFile()) {
+          throw new ArtifactPreviewError(404, MISSING_PREVIEW_MESSAGE);
+        }
+        preview = fileHandle.createReadStream({ autoClose: true });
+      } finally {
+        if (!preview) {
+          await fileHandle.close().catch(() => undefined);
+        }
+      }
+      res.type('application/json').send(await readArtifactPreviewBytes(preview, contentPreview));
+      return;
+    }
+    try {
+      const stat = await fileHandle.stat();
+      if (stat.isDirectory() && download) {
+        const store = createLocalDirectoryStore(fileHandle);
+        try {
+          await streamDirectoryAsTarGz({ bucket, key, store }, res);
+        } catch (error) {
+          if (
+            !(error instanceof ArtifactResponseClosedError) &&
+            !isArtifactRequestCancelled(req, res, error)
+          ) {
+            throw error;
+          }
+        } finally {
+          await store.close();
+        }
+        await fileHandle.close();
+        return;
+      }
+      if (stat.isDirectory()) {
+        // Use the checked handle: the path may lead elsewhere by now.
+        const entries = await readDirectoryOfHandle(fileHandle);
+        await fileHandle.close();
+        const listing = entries
+          .map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`)
+          .sort()
+          .join('\n');
+        res.type('text/plain').send(`This artifact is a directory:\n${filePath}\n\n${listing}\n`);
+        return;
+      }
+      if (!stat.isFile()) {
+        // A pipe, socket or device is not an artifact, and reading one need not end.
+        await fileHandle.close();
+        sendArtifactError(res, 404, 'Failed to open the artifact file.');
+        return;
+      }
+      const stream = fileHandle.createReadStream({ autoClose: true });
+      pipePreviewResponse(stream, res, peek, (error) =>
+        sendArtifactError(res, 500, `Failed to read the artifact file: ${error}`),
+      );
+    } catch (error) {
+      await fileHandle.close().catch(() => undefined);
+      console.log(`Failed to read local artifact: ${error}`);
+      if (error instanceof UnarchivableNameError) {
+        sendArtifactError(res, 422, error.message);
+        return;
+      }
+      sendArtifactError(res, 500, 'Failed to read the artifact file.');
     }
   };
 }

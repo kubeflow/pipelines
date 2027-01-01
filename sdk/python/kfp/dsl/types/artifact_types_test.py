@@ -64,6 +64,18 @@ class ArtifactsTest(unittest.TestCase):
             expected_json = json.load(json_file)
             self.assertEqual(expected_json, metrics.metadata)
 
+    def test_log_confusion_matrix_cell_invalid_column(self):
+        metrics = dsl.ClassificationMetrics()
+        metrics.set_confusion_matrix_categories(['cat', 'dog'])
+        with self.assertRaisesRegex(ValueError, 'Invalid category: bird'):
+            metrics.log_confusion_matrix_cell('cat', 'bird', 1)
+
+    def test_log_confusion_matrix_cell_invalid_row(self):
+        metrics = dsl.ClassificationMetrics()
+        metrics.set_confusion_matrix_categories(['cat', 'dog'])
+        with self.assertRaisesRegex(ValueError, 'Invalid category: bird'):
+            metrics.log_confusion_matrix_cell('bird', 'dog', 1)
+
 
 @contextlib.contextmanager
 def set_temporary_task_root(task_root: str):

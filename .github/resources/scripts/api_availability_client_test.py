@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import redirect_stdout
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -18,6 +19,41 @@ SPEC = importlib.util.spec_from_file_location(
 )
 CLIENT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CLIENT)
+
+
+class ListAvailabilityTest(unittest.TestCase):
+    def test_ready_polls_cover_short_intervals_and_detect_failures(self):
+        now_ms = 0
+        starts = []
+
+        def sleep(seconds):
+            nonlocal now_ms
+            now_ms += round(seconds * 1000)
+
+        def list_pipelines(_):
+            starts.append(now_ms)
+            return 200 if len(starts) <= 8 else 503
+
+        clock = SimpleNamespace(
+            monotonic=lambda: now_ms / 1000,
+            time_ns=lambda: now_ms * 1_000_000,
+            sleep=sleep,
+        )
+        output = io.StringIO()
+        with (
+            mock.patch('builtins.open', mock.mock_open()),
+            mock.patch.object(CLIENT, 'time', clock),
+            mock.patch.object(CLIENT, 'benign_request', list_pipelines),
+            redirect_stdout(output),
+        ):
+            result = CLIENT.run_benign()
+
+        self.assertIn('READY ', output.getvalue())
+        self.assertEqual(result, 1)
+        self.assertIn('post_ready_failures=2 successes=8', output.getvalue())
+        # A 40 ms response could fit between polls after the fifth success.
+        for previous, current in pairwise(starts[4:]):
+            self.assertLess(current - previous, 40)
 
 
 class RecordingConnection:

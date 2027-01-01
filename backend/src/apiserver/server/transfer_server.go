@@ -20,8 +20,10 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/golang/glog"
@@ -36,6 +38,12 @@ type TransferService interface {
 	AuthorizeTransfer(context.Context, string, bool) error
 	ExportTransfer(context.Context, string, transfer.ExportOptions) ([]byte, error)
 	ImportTransfer(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error)
+}
+
+// The API server's ResourceManager can decode directly from the request.
+// Keep the original TransferService contract for byte-only implementations.
+type streamingTransferImporter interface {
+	ImportTransferFrom(context.Context, string, io.Reader, transfer.ImportOptions) (transfer.Summary, error)
 }
 
 // TransferServer serves metadata downloads and uploads through the existing
@@ -76,14 +84,28 @@ func (s *TransferServer) begin(w http.ResponseWriter, r *http.Request, importing
 		writeTransferError(w, http.StatusUnsupportedMediaType, "Send an application/json archive or export request")
 		return nil, false
 	}
+	return ctx, true
+}
+
+// Only one archive may be buffered at a time across all namespaces.
+func (s *TransferServer) acquire(w http.ResponseWriter) bool {
 	select {
 	case s.active <- struct{}{}:
-		return ctx, true
+		return true
 	default:
 		w.Header().Set("Retry-After", "5")
 		writeTransferError(w, http.StatusTooManyRequests, "Another transfer is running on this server. Retry shortly")
-		return nil, false
+		return false
 	}
+}
+
+func transferReadError(w http.ResponseWriter, err error, message string) {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		writeTransferError(w, http.StatusRequestTimeout, "Transfer upload timed out. Retry or choose a smaller completed-history date range")
+		return
+	}
+	writeTransferError(w, http.StatusBadRequest, message)
 }
 
 // Export downloads a namespace archive; the optional time range applies only
@@ -93,17 +115,16 @@ func (s *TransferServer) Export(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer func() { <-s.active }()
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	var options *transfer.ExportOptions
 	if err := decoder.Decode(&options); err != nil || options == nil {
-		writeTransferError(w, http.StatusBadRequest, "Export options must be one JSON object")
+		transferReadError(w, err, "Export options must be one JSON object")
 		return
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
-		writeTransferError(w, http.StatusBadRequest, "Export options must contain exactly one JSON object")
+		transferReadError(w, err, "Export options must contain exactly one JSON object")
 		return
 	}
 	if options.CompletedAfter < 0 || options.CompletedBefore < 0 ||
@@ -111,6 +132,11 @@ func (s *TransferServer) Export(w http.ResponseWriter, r *http.Request) {
 		writeTransferError(w, http.StatusBadRequest, "Choose a completed-history end time after its start time")
 		return
 	}
+	// The small options body must not occupy the archive slot while in flight.
+	if !s.acquire(w) {
+		return
+	}
+	defer func() { <-s.active }()
 	data, err := s.service.ExportTransfer(ctx, r.URL.Query().Get("namespace"), *options)
 	if err != nil {
 		transferServiceError(w, err)
@@ -122,10 +148,43 @@ func (s *TransferServer) Export(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="kfp-transfer.json"`)
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(data); err != nil {
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if err := writeTransferArchive(ctx, w, data); err != nil {
 		glog.Warningf("Transfer download interrupted: %v", err)
 	}
+}
+
+// Keep one archive in memory until the download finishes. Interrupt a blocked
+// write without extending an existing server deadline or timing out the whole download.
+func writeTransferArchive(ctx context.Context, w http.ResponseWriter, data []byte) error {
+	const (
+		chunkSize    = 32 << 10
+		writeTimeout = 2 * time.Minute
+	)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer interruptResponseWrites(ctx, w)()
+	timer := time.AfterFunc(writeTimeout, cancel)
+	defer timer.Stop()
+
+	w.WriteHeader(http.StatusOK)
+	for len(data) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := data[:min(len(data), chunkSize)]
+		n, err := w.Write(chunk)
+		if err != nil {
+			return err
+		}
+		if n != len(chunk) {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+		timer.Reset(writeTimeout)
+	}
+	// Flush buffered bytes while cancellation and the write timeout can still interrupt the socket write.
+	return http.NewResponseController(w).Flush()
 }
 
 // Import validates by default. Publication requires the explicit dry_run=false
@@ -135,7 +194,6 @@ func (s *TransferServer) Import(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer func() { <-s.active }()
 	options := transfer.ImportOptions{DryRun: true, NamePrefix: r.URL.Query().Get("name_prefix")}
 	if raw := r.URL.Query().Get("dry_run"); raw != "" {
 		if raw != "true" && raw != "false" {
@@ -148,23 +206,8 @@ func (s *TransferServer) Import(w http.ResponseWriter, r *http.Request) {
 		writeTransferError(w, http.StatusBadRequest, "Name prefix must contain at most 63 characters")
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxArchiveBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeTransferError(w, http.StatusRequestEntityTooLarge, "Archive exceeds 256 MiB. Export a smaller completed-history date range")
-		} else {
-			writeTransferError(w, http.StatusBadRequest, "Could not read the archive. Upload the complete file and retry")
-		}
-		return
-	}
-	if len(data) == 0 {
-		writeTransferError(w, http.StatusBadRequest, "Select a nonempty transfer archive")
-		return
-	}
-	summary, err := s.service.ImportTransfer(ctx, r.URL.Query().Get("namespace"), data, options)
-	if err != nil {
-		transferServiceError(w, err)
+	summary, ok := s.importArchive(ctx, w, r, options)
+	if !ok {
 		return
 	}
 	summary.DryRun = options.DryRun
@@ -175,6 +218,50 @@ func (s *TransferServer) Import(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(summary); err != nil {
 		glog.Warningf("Transfer response interrupted: %v", err)
 	}
+}
+
+// Only hold the archive slot while reading and processing the archive.
+// A slow client reading the summary can no longer block the next transfer.
+func (s *TransferServer) importArchive(ctx context.Context, w http.ResponseWriter, r *http.Request, options transfer.ImportOptions) (transfer.Summary, bool) {
+	if !s.acquire(w) {
+		return transfer.Summary{}, false
+	}
+	defer func() { <-s.active }()
+	const tooLargeMessage = "Archive exceeds 256 MiB. Export a smaller completed-history date range"
+	if r.ContentLength > s.maxArchiveBytes {
+		writeTransferError(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
+		return transfer.Summary{}, false
+	}
+	body := http.MaxBytesReader(w, r.Body, s.maxArchiveBytes)
+	summary, err := s.readAndImport(ctx, r.URL.Query().Get("namespace"), body, options)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		var readErr *transfer.ArchiveReadError
+		switch {
+		case errors.As(err, &tooLarge):
+			writeTransferError(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
+		case errors.As(err, &readErr):
+			transferReadError(w, err, "Could not read the archive. Upload the complete file and retry")
+		default:
+			transferServiceError(w, err)
+		}
+		return transfer.Summary{}, false
+	}
+	return summary, true
+}
+
+func (s *TransferServer) readAndImport(ctx context.Context, namespace string, body io.Reader, options transfer.ImportOptions) (transfer.Summary, error) {
+	if importer, ok := s.service.(streamingTransferImporter); ok {
+		return importer.ImportTransferFrom(ctx, namespace, body, options)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return transfer.Summary{}, &transfer.ArchiveReadError{Err: err}
+	}
+	if len(data) == 0 {
+		return transfer.Summary{}, util.NewInvalidInputError("Select a nonempty transfer archive")
+	}
+	return s.service.ImportTransfer(ctx, namespace, data, options)
 }
 
 func transferServiceError(w http.ResponseWriter, err error) {

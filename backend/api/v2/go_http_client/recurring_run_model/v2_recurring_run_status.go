@@ -20,6 +20,19 @@ func NewV2RecurringRunStatus(value V2RecurringRunStatus) *V2RecurringRunStatus {
 	return &value
 }
 
+var v2RecurringRunStatusDefault V2RecurringRunStatus
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STATUS_UNSPECIFIED"`), &v2RecurringRunStatusDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m V2RecurringRunStatus) Default() V2RecurringRunStatus {
+	return v2RecurringRunStatusDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated V2RecurringRunStatus.
 func (m V2RecurringRunStatus) Pointer() *V2RecurringRunStatus {
 	return &m

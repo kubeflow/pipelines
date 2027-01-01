@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { type ComponentProps } from 'react';
+import { type ComponentProps, type ReactElement } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import fs from 'node:fs';
 import * as JsYaml from 'js-yaml';
@@ -35,7 +35,8 @@ import {
 import { V2Run, V2RuntimeState } from 'src/apisv2/run';
 import { V2RecurringRun, RecurringRunMode } from 'src/apisv2/recurringrun';
 import { QUERY_PARAMS, RoutePage } from 'src/components/Router';
-import { Apis } from 'src/lib/Apis';
+import { Apis, BuildInfo } from 'src/lib/Apis';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { convertYamlToV2PipelineSpec } from 'src/lib/v2/WorkflowUtils';
 import NewRunV2 from 'src/pages/NewRunV2';
 import { PageProps } from 'src/pages/Page';
@@ -885,6 +886,173 @@ describe('NewRunV2', () => {
         expect(startButton.closest('button')?.disabled).toEqual(true);
       });
     });
+
+    it('enables the start button again when a run with an invalid max concurrent run is made one-off', async () => {
+      renderNewRunV2({ chosenExperiment: DEFAULT_EXPERIMENT });
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '10a' } });
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')).toBeDisabled();
+      });
+
+      fireEvent.click(screen.getByLabelText('One-off'));
+
+      await waitFor(() => {
+        expect(startButton.closest('button')).toBeEnabled();
+      });
+    });
+  });
+
+  describe('on a deployment without recurring runs', () => {
+    const WITHOUT_RECURRING_RUNS: BuildInfo = {
+      capabilities: {
+        recurring_runs: { supported: false, reason: 'Nothing schedules runs here.' },
+      },
+    };
+
+    function withBuildInfo(buildInfo: BuildInfo | undefined, element: ReactElement) {
+      return <BuildInfoContext.Provider value={buildInfo}>{element}</BuildInfoContext.Provider>;
+    }
+
+    async function expectStartCreatesOneOffRun() {
+      const createRunSpy = vi.spyOn(Apis.runServiceApiV2, 'createRun');
+      createRunSpy.mockResolvedValue(API_UI_CREATED_NEW_RUN_DETAILS);
+      const createRecurringRunSpy = vi.spyOn(Apis.recurringRunServiceApi, 'createRecurringRun');
+
+      expect(screen.queryByText('Run trigger')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('One-off')).toBeChecked();
+      expect(screen.getByLabelText('Recurring')).not.toBeChecked();
+      expect(screen.getByLabelText('Recurring')).toBeDisabled();
+      screen.getByText(
+        'Recurring runs are not available on this deployment. Nothing schedules runs here.',
+      );
+      screen.getByLabelText(/^Run name/);
+      expect(updateToolbarSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ pageTitle: 'Start a new run' }),
+      );
+
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')?.disabled).toEqual(false);
+      });
+      fireEvent.click(startButton);
+
+      await waitFor(() => {
+        expect(createRunSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ trigger: undefined, mode: undefined }),
+        );
+      });
+      expect(createRecurringRunSpy).not.toHaveBeenCalled();
+    }
+
+    it('starts a one-off run from a link that asks for a recurring run', async () => {
+      const props = generatePropsNewRun();
+      render(
+        withBuildInfo(
+          WITHOUT_RECURRING_RUNS,
+          buildNewRunV2Element({
+            location: {
+              ...props.location,
+              search: `${props.location.search}&${QUERY_PARAMS.isRecurring}=1`,
+            },
+          }),
+        ),
+      );
+
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run when Recurring was chosen before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      screen.getByText('Run trigger');
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run when an invalid max concurrency was entered before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '10a' } });
+      await waitFor(() => {
+        expect(screen.getByText('Start').closest('button')).toBeDisabled();
+      });
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      // The field that holds the invalid value is gone with the trigger controls.
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run of the selected version when the latest version was asked for before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.click(screen.getByLabelText('Always use the latest pipeline version'));
+      await waitFor(() => {
+        expect(screen.queryByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME)).toBeNull();
+      });
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      expect(
+        screen.queryByLabelText('Always use the latest pipeline version'),
+      ).not.toBeInTheDocument();
+      await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME);
+      expect(document.getElementById('choosePipelineVersionBtn')).toBeEnabled();
+      expect(screen.getByTestId('pipeline-version-input-field')).toBeRequired();
+
+      await expectStartCreatesOneOffRun();
+      expect(Apis.runServiceApiV2.createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pipeline_version_reference: {
+            pipeline_id: ORIGINAL_TEST_PIPELINE_ID,
+            pipeline_version_id: ORIGINAL_TEST_PIPELINE_VERSION_ID,
+          },
+        }),
+      );
+    });
+
+    it('starts a one-off run from a clone of a recurring run, and says why', async () => {
+      const createRunSpy = vi.spyOn(Apis.runServiceApiV2, 'createRun');
+      createRunSpy.mockResolvedValue(API_UI_CREATED_NEW_RUN_DETAILS);
+      const createRecurringRunSpy = vi.spyOn(Apis.recurringRunServiceApi, 'createRecurringRun');
+
+      render(
+        withBuildInfo(
+          WITHOUT_RECURRING_RUNS,
+          buildClonedRunV2Element({
+            existingRecurringRunId: TEST_RECURRING_RUN_ID,
+            existingRecurringRun: API_UI_CREATED_NEW_RECURRING_RUN_DETAILS,
+          }),
+        ),
+      );
+
+      screen.getByText('One-off');
+      screen.getByText(/Recurring runs are not available on this deployment\./);
+      expect(screen.queryByText('Run trigger')).not.toBeInTheDocument();
+
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')?.disabled).toEqual(false);
+      });
+      fireEvent.click(startButton);
+
+      await waitFor(() => {
+        expect(createRunSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runtime_config: {
+              parameters: { intParam: 123 },
+              pipeline_root: 'gs://dummy_pipeline_root',
+            },
+            trigger: undefined,
+          }),
+        );
+      });
+      expect(createRecurringRunSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe('cloning an existing run', () => {
@@ -1215,6 +1383,21 @@ describe('NewRunV2', () => {
       await waitFor(() => {
         expect(screen.queryByDisplayValue(OTHER_TEST_PIPELINE_VERSION_NAME)).toBeNull();
       });
+    });
+
+    it('should show the selected version again when the run is made one-off', async () => {
+      renderNewRunV2();
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.click(screen.getByLabelText('Always use the latest pipeline version'));
+      await waitFor(() => {
+        expect(screen.queryByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME)).toBeNull();
+      });
+
+      fireEvent.click(screen.getByLabelText('One-off'));
+
+      await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME);
+      expect(document.getElementById('choosePipelineVersionBtn')).toBeEnabled();
+      expect(screen.getByTestId('pipeline-version-input-field')).toBeRequired();
     });
 
     it('should submit correct payload with only pipeline_id when checked', async () => {

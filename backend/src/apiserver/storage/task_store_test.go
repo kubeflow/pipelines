@@ -1323,6 +1323,54 @@ func TestHydrateArtifactsForTask_GetAndList(t *testing.T) {
 	}
 }
 
+func TestHydrateArtifactsForTasksSharesLinkedArtifactsWithinSnapshot(t *testing.T) {
+	db, tasks, _ := initializeTaskStore()
+	defer db.Close()
+	artifacts := NewArtifactStore(db, tasks.time, util.NewUUIDGenerator(), tasks.dbDialect)
+	links := NewArtifactTaskStore(db, util.NewUUIDGenerator(), tasks.dbDialect)
+	artifact, err := artifacts.CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"), Metadata: model.JSONData{"note": "shared"},
+	})
+	require.NoError(t, err)
+	tasks.uuid = util.NewUUIDGenerator()
+	var batch []*model.Task
+	for _, name := range []string{"first", "second"} {
+		task, err := tasks.CreateTask(&model.Task{RunUUID: "run-1", Namespace: "ns1", Name: name})
+		require.NoError(t, err)
+		batch = append(batch, task)
+		for _, key := range []string{"b", "a"} {
+			_, err = links.CreateArtifactTask(&model.ArtifactTask{
+				ArtifactID: artifact.UUID, TaskID: task.UUID, RunUUID: task.RunUUID,
+				Type: model.IOType(apiv2.IOType_OUTPUT), ArtifactKey: key,
+			})
+			require.NoError(t, err)
+		}
+	}
+
+	// SQLite accepts all three builders' placeholder and quoting styles.
+	// Also cover legacy nullable artifact types.
+	_, err = db.Exec("UPDATE artifacts SET Type = NULL WHERE UUID = ?", artifact.UUID)
+	require.NoError(t, err)
+	var previous *model.Artifact
+	for _, name := range []string{"sqlite", "mysql", "pgx"} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, hydrateArtifactsForTasks(db, batch, dialect.NewDBDialect(name)))
+			for _, task := range batch {
+				require.Len(t, task.OutputArtifactsHydrated, 2)
+				for index, key := range []string{"a", "b"} {
+					link := task.OutputArtifactsHydrated[index]
+					require.Equal(t, key, link.Key)
+					require.Equal(t, artifact.Metadata, link.Value.Metadata)
+					require.Same(t, batch[0].OutputArtifactsHydrated[0].Value, link.Value)
+				}
+			}
+			current := batch[0].OutputArtifactsHydrated[0].Value
+			require.NotSame(t, previous, current, "a new hydration must read a fresh snapshot")
+			previous = current
+		})
+	}
+}
+
 func TestHydrateArtifactsForTasks_ClearsExistingSlicesAndOrdersByKey(t *testing.T) {
 	db, taskStore, _ := initializeTaskStore()
 	defer db.Close()
@@ -2507,6 +2555,37 @@ func storedRetrySnapshots(t *testing.T, store *TaskStore, taskID string) []taskL
 	return snapshots
 }
 
+func TestGetRetryTaskIDs(t *testing.T) {
+	db, store, _ := initializeTaskStore()
+	defer db.Close()
+	store.uuid = util.NewUUIDGenerator()
+	var want []string
+	for _, tc := range []struct {
+		run   string
+		state apiv2.PipelineTask_TaskState
+		reset bool
+	}{
+		{"run-1", apiv2.PipelineTask_RUNTIME_STATE_UNSPECIFIED, true},
+		{"run-1", apiv2.PipelineTask_FAILED, true},
+		{"run-1", apiv2.PipelineTask_RUNNING, true},
+		{"run-1", apiv2.PipelineTask_SUCCEEDED, false},
+		{"run-1", apiv2.PipelineTask_CACHED, false},
+		{"run-1", apiv2.PipelineTask_SKIPPED, false},
+		{"run-2", apiv2.PipelineTask_FAILED, false},
+	} {
+		task, err := store.CreateTask(&model.Task{
+			Namespace: "ns1", RunUUID: tc.run, Name: tc.state.String(), State: model.TaskStatus(tc.state),
+		})
+		require.NoError(t, err)
+		if tc.reset {
+			want = append(want, task.UUID)
+		}
+	}
+	got, err := store.GetRetryTaskIDs(context.Background(), "run-1")
+	require.NoError(t, err)
+	require.ElementsMatch(t, want, got)
+}
+
 func TestRetryLogHistoryLifecycle(t *testing.T) {
 	db, store, _ := initializeTaskStore()
 	defer db.Close()
@@ -2647,6 +2726,9 @@ func TestRetryLogHistoryProductionDatabases(t *testing.T) {
 			require.NoError(t, err)
 			task, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: "retry-run", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), Pods: createTaskPodsAsJSONSlice(createTaskPod("old", "uid-old", apiv2.PipelineTask_EXECUTOR))})
 			require.NoError(t, err)
+			ids, err := store.GetRetryTaskIDs(context.Background(), "retry-run")
+			require.NoError(t, err)
+			require.Equal(t, []string{task.UUID}, ids)
 			artifacts := NewArtifactStore(db, clock, util.NewFakeUUIDGeneratorOrFatal(testUUID2, nil), d)
 			uri := "s3://test/immutable/executor-logs-0"
 			artifact, err := artifacts.CreateArtifact(&model.Artifact{Namespace: "test", Name: "logs", URI: &uri})
@@ -2742,4 +2824,92 @@ func TestRetryLogHistoryIsolatedFromCurrentReads(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, hit)
 	require.Equal(t, task.UUID, hit.UUID)
+}
+
+func TestGetTasksByIDsAndArtifactsByIDsReturnOwnershipSummaries(t *testing.T) {
+	db, tasks, _ := initializeTaskStore()
+	defer db.Close()
+	task, err := tasks.CreateTask(&model.Task{
+		RunUUID: "run-1", Namespace: "ns1", Name: "task", Fingerprint: "fingerprint",
+		TypeAttrs: model.JSONData{"note": "payload"}, StatusMetadata: model.JSONData{"retries": 1},
+	})
+	require.NoError(t, err)
+	artifacts := NewArtifactStore(db, tasks.time, util.NewUUIDGenerator(), tasks.dbDialect)
+	artifact, err := artifacts.CreateArtifact(&model.Artifact{
+		Namespace: "ns1", Name: "model", URI: strPTR("s3://bucket/model"), Metadata: model.JSONData{"note": "payload"},
+	})
+	require.NoError(t, err)
+
+	taskBatch, err := tasks.GetTasksByIDs([]string{task.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, &model.Task{UUID: task.UUID, Namespace: "ns1", Name: "task", RunUUID: "run-1"}, taskBatch[task.UUID])
+	artifactBatch, err := artifacts.GetArtifactsByIDs([]string{artifact.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, &model.Artifact{UUID: artifact.UUID, Namespace: "ns1", Name: "model"}, artifactBatch[artifact.UUID])
+}
+
+func TestOwnershipSummariesProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			f := newProductionWriteFixture(t, dbs, d, "summary-run")
+			artifact, _, err := f.write(0, "summary-artifact")
+			require.NoError(t, err)
+			tasks := NewTaskStore(dbs[0], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), d)
+			owners, err := tasks.GetTasksByIDs([]string{f.task.UUID, "missing", f.task.UUID})
+			require.NoError(t, err)
+			require.Len(t, owners, 1)
+			require.Equal(t, &model.Task{UUID: f.task.UUID, Name: f.task.Name, Namespace: f.task.Namespace, RunUUID: f.runID}, owners[f.task.UUID])
+
+			store := f.store(1)
+			artifacts, err := store.GetArtifactsByIDs([]string{"missing", artifact.UUID})
+			require.NoError(t, err)
+			require.Len(t, artifacts, 1)
+			require.Equal(t, &model.Artifact{UUID: artifact.UUID, Name: artifact.Name, Namespace: artifact.Namespace}, artifacts[artifact.UUID])
+
+			task, err := tasks.GetTask(f.task.UUID)
+			require.NoError(t, err)
+			require.Len(t, task.OutputArtifactsHydrated, 1)
+			require.Equal(t, artifact.UUID, task.OutputArtifactsHydrated[0].Value.UUID)
+		})
+	}
+}
+
+func TestLinkedArtifactReuseProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			f := newProductionWriteFixture(t, dbs, d, "linked-run")
+			artifact := f.artifact("shared")
+			artifact.Metadata = model.JSONData{"kind": "model"}
+			stored, _, err := f.store(0).CreateArtifactWithTask(artifact, f.link("z"), "shared-output")
+			require.NoError(t, err)
+
+			// A second key links the same artifact. Only its payload is shared.
+			link := f.link("a")
+			link.ArtifactID = stored.UUID
+			_, err = NewArtifactTaskStore(dbs[1], util.NewUUIDGenerator(), d).CreateArtifactTask(link)
+			require.NoError(t, err)
+			clock := util.NewFakeTimeForEpoch()
+			tasks := NewTaskStore(dbs[2], clock, util.NewUUIDGenerator(), d)
+			updated, err := tasks.UpdateTask(&model.Task{UUID: f.task.UUID, State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)})
+			require.NoError(t, err)
+			check := func(task *model.Task) *model.Artifact {
+				t.Helper()
+				links := task.OutputArtifactsHydrated
+				require.Len(t, links, 2)
+				require.Equal(t, "a", links[0].Key)
+				require.Equal(t, "z", links[1].Key)
+				require.Same(t, links[0].Value, links[1].Value)
+				require.Equal(t, stored.UUID, links[0].Value.UUID)
+				require.Equal(t, artifact.Metadata, links[0].Value.Metadata)
+				return links[0].Value
+			}
+			first := check(updated)
+			run, err := NewRunStore(dbs[3], clock, d).GetRun(f.runID, true)
+			require.NoError(t, err)
+			require.Len(t, run.Tasks, 1)
+			require.NotSame(t, first, check(run.Tasks[0]), "independent reads must not share mutable data")
+		})
+	}
 }

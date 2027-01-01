@@ -20,6 +20,19 @@ func NewReconciliationState(value ReconciliationState) *ReconciliationState {
 	return &value
 }
 
+var reconciliationStateDefault ReconciliationState
+
+func init() {
+	if err := json.Unmarshal([]byte(`"STATE_UNSPECIFIED"`), &reconciliationStateDefault); err != nil {
+		panic(err)
+	}
+}
+
+// Default returns the default value for this enum type.
+func (m ReconciliationState) Default() ReconciliationState {
+	return reconciliationStateDefault
+}
+
 // Pointer returns a pointer to a freshly-allocated ReconciliationState.
 func (m ReconciliationState) Pointer() *ReconciliationState {
 	return &m

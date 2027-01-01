@@ -22,6 +22,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
 	"github.com/kubeflow/pipelines/backend/src/v2/compiler/argocompiler"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	goyaml "gopkg.in/yaml.v3"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -196,73 +198,96 @@ func (t *V2Spec) GetTemplateType() TemplateType {
 }
 
 func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
+	return parseTemplate(template, opts, V2)
+}
+
+// The upload factory starts with an unknown format so it can give legacy
+// Argo users migration guidance. Both entry points decode the stream once.
+func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (*V2Spec, error) {
 	v2Spec := &V2Spec{templateOptions: opts}
+	if spec, rest := readJSONPipeline(template); spec != nil {
+		if err := validatePipelineSpec(spec, opts.StoredSpec); err != nil {
+			return nil, err
+		}
+		v2Spec.spec = spec
+		if len(rest) == 0 || bytes.Equal(bytes.TrimSpace(rest), []byte("null")) {
+			return v2Spec, nil
+		}
+		if config, ok := kubernetesPlatformSpecFromJSON(rest); ok {
+			v2Spec.platformSpec = config
+			return v2Spec, nil
+		}
+		// The remaining documents may be YAML. Validate them as a stream
+		// without passing the decoded JSON pipeline through YAML line folding.
+		format = V2
+		template = rest
+	}
 	decoder := goyaml.NewDecoder(bytes.NewReader(template))
 	for {
 		var value map[string]interface{}
-
 		err := decoder.Decode(&value)
-		// Break at end of file
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("unable to decode yaml document: %s", err.Error()))
+			var typeErr *goyaml.TypeError
+			if format == Unknown && errors.As(err, &typeErr) {
+				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "unknown template format")
+			}
+			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "failed to parse pipeline spec YAML: "+err.Error())
 		}
-		if value == nil {
+		if format == Unknown && value["kind"] == "Workflow" {
+			if apiVersion, _ := value["apiVersion"].(string); strings.HasPrefix(apiVersion, "argoproj.io/") {
+				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "legacy Argo Workflow pipelines are no longer supported; rewrite the pipeline with the KFP v2 SDK and upload compiled PipelineSpec IR YAML")
+			}
+		}
+		if spec := parsePipelineSpec(value); spec != nil {
+			if v2Spec.spec != nil {
+				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "multiple pipeline specs provided")
+			}
+			if err := validatePipelineSpec(spec, opts.StoredSpec); err != nil {
+				return nil, err
+			}
+			v2Spec.spec = spec
+			format = V2
 			continue
 		}
+		// yaml.v3 uses interface keys when a mapping includes a non-string key.
+		// Only skip mappings without Kubernetes. Other shapes still need validation.
+		switch platforms := value["platforms"].(type) {
+		case nil:
+			continue
+		case map[string]interface{}:
+			if _, ok := platforms["kubernetes"]; !ok {
+				continue
+			}
+		case map[interface{}]interface{}:
+			if _, ok := platforms["kubernetes"]; !ok {
+				continue
+			}
+		}
+		// Preserve YAML mappings with non-string keys in platform documents.
 		valueBytes, err := goyaml.Marshal(&value)
 		if err != nil {
 			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("unable to marshal this yaml document: %s", err.Error()))
 		}
-		if isPipelineSpec(value) {
-			// Pick out the yaml document with pipeline spec
-			if v2Spec.spec != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "multiple pipeline specs provided")
+		platform, ok := parseKubernetesPlatformSpec(valueBytes)
+		if !ok {
+			if opts.StoredSpec {
+				// Earlier servers ignored platform documents they could not decode.
+				continue
 			}
-			jsonData, err := json.Marshal(value)
-			if err != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("cannot convert v2 pipeline spec to json format: %s", err.Error()))
-			}
-			var spec pipelinespec.PipelineSpec
-			err = protojson.Unmarshal(jsonData, &spec)
-			if err != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("invalid v2 pipeline spec: %s", err.Error()))
-			}
-			if spec.GetSchemaVersion() != SCHEMA_VERSION_2_1_0 {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("KFP only supports schema version 2.1.0, but the pipeline spec has version %s", spec.GetSchemaVersion()))
-			}
-			if spec.GetPipelineInfo().GetName() == "" {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: name is empty")
-			}
-			match, _ := regexp.MatchString("[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*", spec.GetPipelineInfo().GetName())
-			if !match {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: name should consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character")
-			}
-			if spec.GetRoot() == nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: root component is empty")
-			}
-			if err := compiler.ValidateStaticLists(&spec); err != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("invalid v2 pipeline spec: %s", err.Error()))
-			}
-			v2Spec.spec = &spec
-		} else if IsPlatformSpecWithKubernetesConfig(valueBytes) {
-			// Pick out the yaml document with platform spec
+			return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, "invalid platform spec")
+		}
+		if platform != nil {
 			if v2Spec.platformSpec != nil {
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, "multiple platform specs provided")
 			}
-			var platformSpec pipelinespec.PlatformSpec
-			platformSpecJson, err := yaml.YAMLToJSON(valueBytes)
-			if err != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, fmt.Sprintf("cannot convert platform specific configs to json format: %s", err.Error()))
-			}
-			err = protojson.Unmarshal(platformSpecJson, &platformSpec)
-			if err != nil {
-				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPlatformSpec, fmt.Sprintf("cannot unmarshal platform specific configs: %s", err.Error()))
-			}
-			v2Spec.platformSpec = &platformSpec
+			v2Spec.platformSpec = platform
 		}
+	}
+	if format == Unknown {
+		return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "unknown template format")
 	}
 	if v2Spec.spec == nil {
 		return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "no pipeline spec is provided")
@@ -270,35 +295,132 @@ func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
 	return v2Spec, nil
 }
 
+// The inline writer emits compact JSON with an optional platform document.
+// Keep the normal YAML reader for other formats and document orders.
+func readJSONPipeline(data []byte) (*pipelinespec.PipelineSpec, []byte) {
+	data = bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")
+	if len(data) == 0 || data[0] != '{' {
+		return nil, nil
+	}
+	// A literal newline cannot occur within a JSON string. Only consume
+	// a document marker followed by whitespace or the end of the line.
+	pipeline, tail, found := bytes.Cut(data, []byte("\n---"))
+	if !found {
+		return pipelineSpecFromJSON(data), nil
+	}
+	line, rest, _ := bytes.Cut(tail, []byte("\n"))
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	if len(line) > 0 {
+		if line[0] != ' ' && line[0] != '\t' {
+			return nil, nil
+		}
+		line = bytes.TrimLeft(line, " \t")
+		if len(line) > 0 && line[0] != '#' {
+			return nil, nil
+		}
+	}
+	return pipelineSpecFromJSON(pipeline), rest
+}
+
+// OverrideV2PipelineName also writes qualified references into stored specs.
+const pipelineNamePart = `[a-z0-9]([-a-z0-9]*[a-z0-9])?`
+
+// Match the full name while retaining trailing dashes accepted by common.ValidatePipelineName.
+var pipelineNamePattern = regexp.MustCompile(`^((namespace/` + pipelineNamePart + `/)?pipeline/)?(` + pipelineNamePart + `\.)*[a-z0-9][-a-z0-9]*$`)
+
+// The previous unanchored pattern matched any lowercase ASCII letter or digit.
+var storedPipelineNamePattern = regexp.MustCompile(`[a-z0-9]`)
+
+func validatePipelineSpec(spec *pipelinespec.PipelineSpec, stored bool) error {
+	if spec.GetSchemaVersion() != SCHEMA_VERSION_2_1_0 {
+		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("KFP only supports schema version 2.1.0, but the pipeline spec has version %s", spec.GetSchemaVersion()))
+	}
+	namePattern := pipelineNamePattern
+	if stored {
+		namePattern = storedPipelineNamePattern
+	}
+	if !namePattern.MatchString(spec.GetPipelineInfo().GetName()) {
+		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "invalid v2 pipeline spec: pipeline's name must contain only lowercase alphanumeric characters, '-' or '.', and must start with an alphanumeric character")
+	}
+	if err := compiler.ValidateStaticLists(spec); err != nil {
+		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("invalid v2 pipeline spec: %s", err.Error()))
+	}
+	return nil
+}
+
+func parsePipelineSpec(value map[string]interface{}) *pipelinespec.PipelineSpec {
+	if value["root"] == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return pipelineSpecFromJSON(data)
+}
+
+func pipelineSpecFromJSON(data []byte) *pipelinespec.PipelineSpec {
+	var spec pipelinespec.PipelineSpec
+	if protojson.Unmarshal(data, &spec) != nil || spec.GetPipelineInfo().GetName() == "" || spec.GetRoot() == nil {
+		return nil
+	}
+	return &spec
+}
+
 func (t *V2Spec) Bytes() []byte {
 	if t == nil {
 		return nil
 	}
-	bytesSpec, err := protojson.Marshal(t.spec)
+	manifest, err := t.encodeManifest(yaml.JSONToYAML)
 	if err != nil {
-		// this is unexpected, cannot convert proto message to JSON
 		return nil
 	}
-	bytes, err := yaml.JSONToYAML(bytesSpec)
+	return manifest
+}
+
+// EscapeYAMLControls keeps compact JSON readable by older servers that
+// parse stored manifests as YAML. YAML folds U+0085 into a space and
+// rejects DEL, the remaining C1 characters, U+FFFE and U+FFFF.
+func EscapeYAMLControls(data []byte) []byte {
+	// YAML also folds whitespace around U+2028 and U+2029. Check the
+	// leading UTF-8 bytes first to avoid allocating for ordinary specs.
+	if bytes.IndexByte(data, 0x7f) < 0 && bytes.IndexByte(data, 0xc2) < 0 && bytes.IndexByte(data, 0xe2) < 0 && bytes.IndexByte(data, 0xef) < 0 {
+		return data
+	}
+	var out []byte
+	start := 0
+	for i, r := range string(data) {
+		if (r < 0x7f || r > 0x9f) && r != 0x2028 && r != 0x2029 && r != 0xfffe && r != 0xffff {
+			continue
+		}
+		out = append(out, data[start:i]...)
+		out = fmt.Appendf(out, `\u%04x`, r)
+		start = i + utf8.RuneLen(r)
+	}
+	if start == 0 {
+		return data
+	}
+	return append(out, data[start:]...)
+}
+
+func (t *V2Spec) encodeManifest(format func([]byte) ([]byte, error)) ([]byte, error) {
+	encode := func(message proto.Message) ([]byte, error) {
+		data, err := protojson.Marshal(message)
+		if err != nil {
+			return nil, err
+		}
+		return format(data)
+	}
+	manifest, err := encode(t.spec)
+	if err != nil || t.platformSpec == nil {
+		return manifest, err
+	}
+	platform, err := encode(t.platformSpec)
 	if err != nil {
-		// this is unexpected, cannot convert JSON to YAML
-		return nil
+		return nil, err
 	}
-	if t.platformSpec != nil {
-		bytesExecutorConfig, err := protojson.Marshal(t.platformSpec)
-		if err != nil {
-			// this is unexpected, cannot convert proto message to JSON
-			return nil
-		}
-		bytesExecutorConfigYaml, err := yaml.JSONToYAML(bytesExecutorConfig)
-		if err != nil {
-			// this is unexpected, cannot convert JSON to YAML
-			return nil
-		}
-		bytes = append(bytes, []byte("\n---\n")...)
-		bytes = append(bytes, bytesExecutorConfigYaml...)
-	}
-	return bytes
+	manifest = append(manifest, "\n---\n"...)
+	return append(manifest, platform...), nil
 }
 
 func (t *V2Spec) IsV2() bool {
@@ -330,7 +452,9 @@ func (t *V2Spec) ParametersJSON() (string, error) {
 	return "[]", nil
 }
 
-func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (util.ExecutionSpec, error) {
+// PipelineJob returns the pipeline spec with macros expanded and inputs
+// validated, for any engine to execute.
+func (t *V2Spec) PipelineJob(modelRun *model.Run, options RunWorkflowOptions) (*pipelinespec.PipelineJob, error) {
 	bytes, err := protojson.Marshal(t.spec)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to marshal pipeline spec to json")
@@ -371,6 +495,14 @@ func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (u
 	}
 	if err = t.validatePipelineJobInputs(job); err != nil {
 		return nil, util.Wrap(err, "invalid pipeline job inputs")
+	}
+	return job, nil
+}
+
+func (t *V2Spec) RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (util.ExecutionSpec, error) {
+	job, err := t.PipelineJob(modelRun, options)
+	if err != nil {
+		return nil, err
 	}
 	// Pick out Kubernetes platform configs
 	var kubernetesSpec *pipelinespec.SinglePlatformSpec
@@ -427,17 +559,32 @@ func (t *V2Spec) IsCacheDisabled() bool {
 }
 
 func IsPlatformSpecWithKubernetesConfig(template []byte) bool {
-	var platformSpec pipelinespec.PlatformSpec
-	templateJson, err := yaml.YAMLToJSON(template)
-	if err != nil {
-		return false
+	config, _ := parseKubernetesPlatformSpec(template)
+	return config != nil
+}
+
+func parseKubernetesPlatformSpec(data []byte) (*pipelinespec.PlatformSpec, bool) {
+	if !json.Valid(data) {
+		var err error
+		data, err = yaml.YAMLToJSON(data)
+		if err != nil {
+			return nil, false
+		}
 	}
-	err = protojson.Unmarshal(templateJson, &platformSpec)
-	if err != nil {
-		return false
+	return kubernetesPlatformSpecFromJSON(data)
+}
+
+// A valid platform document without Kubernetes configuration is ignored.
+// Only a decoding failure calls for a retry through the YAML reader.
+func kubernetesPlatformSpecFromJSON(data []byte) (*pipelinespec.PlatformSpec, bool) {
+	var spec pipelinespec.PlatformSpec
+	if protojson.Unmarshal(data, &spec) != nil {
+		return nil, false
 	}
-	_, ok := platformSpec.Platforms["kubernetes"]
-	return ok
+	if _, ok := spec.Platforms["kubernetes"]; !ok {
+		return nil, true
+	}
+	return &spec, true
 }
 
 func (t *V2Spec) validatePipelineJobInputs(job *pipelinespec.PipelineJob) error {

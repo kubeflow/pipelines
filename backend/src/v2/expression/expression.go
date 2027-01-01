@@ -17,11 +17,13 @@ package expression
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker/decls"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/common/types/traits"
 	"github.com/google/cel-go/interpreter/functions"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -119,10 +121,23 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 		}
 	}
 	resultVal, err := structpb.NewValue(raw)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
+	if err == nil {
+		return resultVal, nil
 	}
-	return resultVal, nil
+	// structpb.NewValue rejects lists and maps that hold CEL values, e.g. the
+	// results of map() and filter(), so let CEL convert those. Results that
+	// already convert keep the path above, and so keep their encoding.
+	switch result.(type) {
+	case traits.Lister, traits.Mapper:
+		native, convErr := result.ConvertToNative(reflect.TypeOf(&structpb.Value{}))
+		if convErr != nil {
+			return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", convErr)
+		}
+		if value, ok := native.(*structpb.Value); ok {
+			return value, nil
+		}
+	}
+	return nil, fmt.Errorf("failed to convert result to protobuf.Value: %w", err)
 }
 
 // Condition evaluates condition expression against executor input, it returns

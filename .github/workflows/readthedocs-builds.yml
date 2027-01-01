@@ -68,7 +68,7 @@ jobs:
       - name: Setup Python with uv
         uses: ./.github/actions/setup-python
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: Install protobuf dependencies & generate proto files
         uses: ./.github/actions/protobuf

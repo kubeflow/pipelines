@@ -109,6 +109,9 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 	var pipelines []model.Pipeline
 	var versions []model.PipelineVersion
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, transferOperationError(err, "Cannot export the namespace")
+		}
 		rows, _, next, err := r.pipelineStore.ListPipelines(filter, opts)
 		if err != nil {
 			return nil, nil, err
@@ -143,6 +146,9 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 				return nil, nil, err
 			}
 			for {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, transferOperationError(err, "Cannot export the namespace")
+				}
 				vrows, _, vn, err := r.pipelineStore.ListPipelineVersions(p.UUID, vo)
 				if err != nil {
 					return nil, nil, err
@@ -192,31 +198,27 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 }
 
 func (r *ResourceManager) ImportTransfer(ctx context.Context, namespace string, archive []byte, opts transfer.ImportOptions) (transfer.Summary, error) {
+	return r.ImportTransferFrom(ctx, namespace, bytes.NewReader(archive), opts)
+}
+
+// ImportTransferFrom reads the archive directly from the upload stream.
+func (r *ResourceManager) ImportTransferFrom(ctx context.Context, namespace string, archive io.Reader, opts transfer.ImportOptions) (transfer.Summary, error) {
 	empty := transfer.Summary{}
 	if namespace == "" && common.IsMultiUserMode() {
 		return empty, util.NewInvalidInputError("A namespace is required")
 	}
-	if len(archive) > transfer.MaxArchiveBytes {
-		return empty, util.NewInvalidInputError("Archive exceeds 256 MiB")
+	b, err := history.DecodeNamespaceFrom(ctx, archive)
+	if err != nil {
+		return empty, err
 	}
-	var b history.NamespaceBundle
-	decoder := json.NewDecoder(bytes.NewReader(archive))
-	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&b); err != nil {
-		return empty, util.NewInvalidInputErrorWithDetails(err, "Invalid transfer archive")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return empty, util.NewInvalidInputError("Archive must contain exactly one JSON object")
-	}
-	if err := history.ValidateNamespace(&b, namespace, transferRuntimeNamespace(namespace)); err != nil {
+	if err := history.ValidateNamespace(b, namespace, transferRuntimeNamespace(namespace)); err != nil {
 		return empty, util.NewInvalidInputError("Invalid transfer archive: %v", err)
 	}
 	db, err := r.transferDB()
 	if err != nil {
 		return empty, err
 	}
-	plan, err := history.PrepareTransfer(ctx, db, &b, opts)
+	plan, err := history.PrepareTransfer(ctx, db, b, opts)
 	if err != nil {
 		return empty, transferOperationError(err, "Cannot prepare the transfer")
 	}
@@ -264,6 +266,7 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 	if !plan.ExternalCatalog {
 		return nil
 	}
+	store := r.pipelineStore.(*storage.PipelineStoreKubernetes)
 	b := plan.Bundle
 	for i := range b.Pipelines {
 		p := b.Pipelines[i]
@@ -313,7 +316,7 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 				break
 			}
 		}
-		if _, err := kubernetesmodel.FromPipelineVersionModel(parentModel, v); err != nil {
+		if _, err := kubernetesmodel.FromStoredPipelineVersionModel(parentModel, v); err != nil {
 			return util.NewInvalidInputErrorWithDetails(err, "Pipeline version cannot be represented in the destination Kubernetes catalog")
 		}
 		// During preview a new parent has no CR yet; its version cannot collide.
@@ -348,14 +351,13 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 		}
 		v.Tags = tagsWithReceipt(v.Tags, receipt)
 		v.UUID = "" // The destination API server assigns the Kubernetes UID.
-		created, err := r.pipelineStore.CreatePipelineVersion(&v)
+		created, err := store.CreateTransferPipelineVersion(&v)
 		if err != nil {
 			return err
 		}
 		plan.ReplaceID("version", receipt.TargetID, created.UUID)
 	}
 	if apply {
-		store := r.pipelineStore.(*storage.PipelineStoreKubernetes)
 		for _, p := range b.Pipelines {
 			receipt := plan.Receipt("pipeline", p.UUID)
 			if p.DefaultVersionId != "" && !plan.Existing[receipt.Key] {
@@ -369,11 +371,12 @@ func (r *ResourceManager) stageTransferCatalog(plan *history.TransferPlan, apply
 }
 
 func sameTransferSpec(a, b model.LargeText) bool {
-	x, err := template.NewV2SpecTemplate([]byte(a), template.TemplateOptions{})
+	opts := template.TemplateOptions{StoredSpec: true}
+	x, err := template.NewV2SpecTemplate([]byte(a), opts)
 	if err != nil {
 		return false
 	}
-	y, err := template.NewV2SpecTemplate([]byte(b), template.TemplateOptions{})
+	y, err := template.NewV2SpecTemplate([]byte(b), opts)
 	if err != nil {
 		return false
 	}
@@ -404,7 +407,9 @@ func (r *ResourceManager) transferScheduleWorkflow(ctx context.Context, plan *hi
 	}
 	validationJob.PipelineId = ""
 	validationJob.PipelineVersionId = ""
-	prepared, err := r.prepareJobWorkflow(ctx, &validationJob)
+	// Without IDs, the name would also trigger a destination catalog lookup.
+	validationJob.PipelineName = ""
+	prepared, err := r.prepareJobWorkflow(ctx, &validationJob, true)
 	if err != nil {
 		return nil, err
 	}

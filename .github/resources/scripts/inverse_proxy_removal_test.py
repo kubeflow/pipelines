@@ -12,15 +12,69 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import os
+import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
+import argo_manifest_artifacts as argo
 import arm64_smoke
+import sync_argo_versions as pins
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def stage_manifests(root: Path) -> None:
+    """Use one checksummed Argo module for every render in this test."""
+    for name in ('go.mod', 'go.sum'):
+        shutil.copyfile(ROOT / name, root / name)
+    module, version = pins._module_metadata((root / 'go.mod').read_text())
+    if version != pins._read_version(ROOT / pins.VERSION_PATH):
+        raise ValueError('Argo manifest and module versions must match')
+    if not pins._has_module_sums(
+        (root / 'go.sum').read_text(), module, version
+    ):
+        raise ValueError('Missing pinned Argo module checksums in go.sum')
+    output = subprocess.check_output(
+        [
+            'go',
+            'mod',
+            'download',
+            '-json',
+            f'-modfile={root / "go.mod"}',
+            f'{module}@{version}',
+        ],
+        cwd=ROOT,
+        env={**os.environ, 'GOWORK': 'off'},
+        timeout=120,
+    )
+    source = Path(json.loads(output)['Dir'])
+    for tree in ('manifests/kustomize', 'test/manifests/dev'):
+        shutil.copytree(ROOT / tree, root / tree)
+
+    vendor = root / pins.MANIFEST_ROOT / '.ci-argo'
+    paths = {}
+    for path in argo.UPSTREAM_PATHS:
+        shutil.copytree(source / path, vendor / path)
+        paths[f'{argo.UPSTREAM}/{path}?ref={version}'] = vendor / path
+    for relative, expected in pins.MANIFEST_REFS:
+        manifest = root / relative
+        config = yaml.safe_load(manifest.read_text())
+        resources = config['resources']
+        count = 0
+        for index, resource in enumerate(resources):
+            url = re.sub(r'&timeout=[0-9]+s$', '', resource)
+            if url in paths:
+                resources[index] = os.path.relpath(paths[url], manifest.parent)
+                count += 1
+        if count != expected:
+            raise ValueError(f'Check pinned Argo resources in {relative}')
+        manifest.write_text(yaml.safe_dump(config, sort_keys=False))
 
 
 class PublicationTests(unittest.TestCase):
@@ -58,6 +112,8 @@ class PublicationTests(unittest.TestCase):
 )
 class ManifestTests(unittest.TestCase):
     def test_former_consumers_retain_kfp_without_bundled_inverse_proxy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stage_manifests(root)
         removed = {
             ('Deployment', 'proxy-agent'),
             ('ConfigMap', 'inverse-proxy-config'),
@@ -75,12 +131,13 @@ class ManifestTests(unittest.TestCase):
         ):
             with self.subTest(overlay=overlay):
                 result = subprocess.run(
-                    ['kubectl', 'kustomize', str(ROOT / overlay)],
+                    ['kubectl', 'kustomize', str(root / overlay)],
+                    env={**os.environ, 'GIT_ALLOW_PROTOCOL': ''},
                     capture_output=True,
                     text=True,
-                    check=True,
                     timeout=120,
                 )
+                self.assertEqual(result.returncode, 0, result.stderr)
                 resources = list(yaml.safe_load_all(result.stdout))
                 identities = {
                     (item['kind'], item['metadata']['name'])
