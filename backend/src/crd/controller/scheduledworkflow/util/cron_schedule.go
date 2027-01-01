@@ -28,6 +28,24 @@ import (
 // For more information check: https://stackoverflow.com/questions/25065055/what-is-the-maximum-time-time-in-go
 var maxTime = time.Unix(1<<63-62135596801, 999999999)
 
+// ParseCron validates cron expressions for both recurring run creation and scheduling.
+func ParseCron(expression string) (cron.Schedule, error) {
+	schedule, err := cron.Parse(expression)
+	if err != nil {
+		return nil, err
+	}
+	// robfig/cron accepts a list of only separators, leaving its field mask empty.
+	// Check the masks before asking for an activation. @every has no field masks.
+	if spec, ok := schedule.(*cron.SpecSchedule); ok {
+		for i, mask := range [...]uint64{spec.Second, spec.Minute, spec.Hour, spec.Dom, spec.Month, spec.Dow} {
+			if mask == 0 {
+				return nil, wraperror.Errorf("empty cron field %d. Specify a value or '*' for this field", i+1)
+			}
+		}
+	}
+	return schedule, nil
+}
+
 // CronSchedule is a type to help manipulate CronSchedule objects.
 type CronSchedule struct {
 	*swfapi.CronSchedule
@@ -81,9 +99,9 @@ func (s *CronSchedule) getNextScheduledTime(lastJobTime time.Time, location *tim
 }
 
 func (s *CronSchedule) getNextScheduledTimeImp(lastJobTime time.Time, catchup bool, nowTime time.Time, location *time.Location) time.Time {
-	schedule, err := cron.Parse(s.Cron)
+	schedule, err := ParseCron(s.Cron)
 	if err != nil {
-		// This should never happen, validation should have caught this at resource creation.
+		// Existing schedules and directly created resources may skip API validation.
 		log.Errorf("%+v", wraperror.Errorf(
 			"Found invalid schedule (%v): %v", s.Cron, err))
 		return maxTime.In(location)

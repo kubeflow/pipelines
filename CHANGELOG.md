@@ -39,6 +39,20 @@ Changelog
   integers outside the int64 range. In either case, clear `page_token` and
   restart the list request with all original filters.
 
+- **Recurring-run cron fields** The API now rejects cron fields containing
+  only commas. The ScheduledWorkflow controller skips affected schedules
+  and logs "Found invalid schedule".
+
+  An empty day-of-month or day-of-week field could trigger runs only when
+  the other day field specified days without `*` or `?`. Check the run
+  history before upgrading.
+
+  - If the schedule fired, recreate it with `*` in the empty field to keep
+    the same times. For example, `0 0 12 1 * ,` becomes `0 0 12 1 * *` and
+    still runs at noon on the first of each month.
+  - If it never fired, confirm the intended schedule before recreating it.
+    Changing `0 0 12 , * *` to `0 0 12 * * *` would start a daily run at noon.
+
 - **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
   as a decimal integer from 1 through 65535. In `config.yaml`, use `5432` or
   quote leading zeros (`"05432"` means 5432 and `"08080"` means 8080). YAML
