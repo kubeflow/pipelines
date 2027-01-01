@@ -90,21 +90,21 @@ You can use the `kfp dsl compile` command to compile pipelines or components def
   ```shell
   kfp dsl compile --py [PATH_TO_INPUT_PYTHON] --output [PATH_TO_OUTPUT_YAML] --function [PIPELINE_NAME]
   ```
-  
+
   For example:
-  
+
   ```shell
   kfp dsl compile --py path/to/pipeline.py --output path/to/output.yaml
   ```
-  
+
   To compile a single pipeline or component from a Python file containing multiple pipeline or component definitions, use the `--function` argument.
-  
+
   For example:
-  
+
   ```shell
   kfp dsl compile --py path/to/pipeline.py --output path/to/output.yaml --function my_pipeline
   ```
-  
+
   ```shell
   kfp dsl compile --py path/to/pipeline.py --output path/to/output.yaml --function my_component
   ```
@@ -116,7 +116,7 @@ You can use the `kfp dsl compile` command to compile pipelines or components def
   ```
 
   For example:
-  
+
   ```shell
   kfp dsl compile --py path/to/pipeline.py --output path/to/output.yaml --pipeline-parameters '{"param1": 2.0, "param2": "my_val"}'
   ```
