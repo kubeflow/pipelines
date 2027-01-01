@@ -178,11 +178,18 @@ func TestNamespaceTransferReleasedReceiptLayout(t *testing.T) {
 	for _, width := range []string{"36", "64"} {
 		t.Run(width, func(t *testing.T) {
 			dest := externalDatabase(t, "mysql", dsn)
+			var version string
+			require.NoError(t, dest.Raw("SELECT VERSION()").Row().Scan(&version))
+			constraint := " NOT NULL"
+			if strings.Contains(strings.ToLower(version), "mariadb") {
+				// MariaDB 10.11 does not allow NOT NULL on a generated column.
+				constraint = ""
+			}
 			require.NoError(t, dest.Exec(`ALTER TABLE transfer_receipts MODIFY Source VARCHAR(`+width+`) NOT NULL,
 				ADD COLUMN NamePrefix VARCHAR(128) NOT NULL,
 				ADD COLUMN LocalNote VARCHAR(16) NULL,
 				ADD COLUMN LocalClass INT NOT NULL DEFAULT 0,
-				ADD COLUMN LocalKindWidth INT GENERATED ALWAYS AS (CHAR_LENGTH(Kind)) STORED NOT NULL`).Error)
+				ADD COLUMN LocalKindWidth INT GENERATED ALWAYS AS (CHAR_LENGTH(Kind)) STORED`+constraint).Error)
 			if width == "36" {
 				b := namespaceFixture(t, database(t))
 				b.Source = strings.Repeat("a", 37)
@@ -195,7 +202,7 @@ func TestNamespaceTransferReleasedReceiptLayout(t *testing.T) {
 			require.NoError(t, dest.Table("transfer_receipts").Distinct("NamePrefix").Pluck("NamePrefix", &prefixes).Error)
 			require.Equal(t, []string{"old-"}, prefixes)
 			var unexpected int64
-			require.NoError(t, dest.Table("transfer_receipts").Where("LocalNote IS NOT NULL OR LocalClass <> 0 OR LocalKindWidth <> CHAR_LENGTH(Kind)").Count(&unexpected).Error)
+			require.NoError(t, dest.Table("transfer_receipts").Where("LocalNote IS NOT NULL OR LocalClass <> 0 OR LocalKindWidth IS NULL OR LocalKindWidth <> CHAR_LENGTH(Kind)").Count(&unexpected).Error)
 			require.Zero(t, unexpected)
 			if width == "64" {
 				b := namespaceFixture(t, database(t))

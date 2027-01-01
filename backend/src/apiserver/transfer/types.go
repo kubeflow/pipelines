@@ -15,6 +15,14 @@
 // Package transfer defines the self-service namespace transfer contract.
 package transfer
 
+import "io"
+
+// Archive is a validated transfer snapshot with a known encoded size.
+type Archive interface {
+	io.WriterTo
+	Size() int64
+}
+
 // MaxArchiveBytes bounds metadata archives; artifact files are never included.
 const MaxArchiveBytes = 256 << 20
 

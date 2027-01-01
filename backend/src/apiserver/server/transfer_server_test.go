@@ -386,7 +386,7 @@ func TestTransferExportFinalFlush(t *testing.T) {
 				}
 				w := &stalledTransferFlusher{&stalledResponseWriter{httptest.NewRecorder(), make(chan struct{})}}
 				start := time.Now()
-				err := writeTransferArchive(ctx, w, []byte("{}"))
+				err := writeTransferArchive(ctx, w, strings.NewReader("{}"))
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.Equal(t, tc.wantElapsed, time.Since(start))
 				require.Equal(t, "{}", w.Body.String())

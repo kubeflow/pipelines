@@ -6,7 +6,6 @@ package resource
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -53,7 +52,24 @@ func transferRuntimeNamespace(namespace string) string {
 	}
 	return common.GetPodNamespace()
 }
+
+// ExportTransfer retains the byte-slice API for callers that need the entire archive.
 func (r *ResourceManager) ExportTransfer(ctx context.Context, namespace string, opts transfer.ExportOptions) ([]byte, error) {
+	archive, err := r.PrepareTransferExport(ctx, namespace, opts)
+	if err != nil {
+		return nil, err
+	}
+	var data bytes.Buffer
+	data.Grow(int(archive.Size()))
+	if _, err := archive.WriteTo(&data); err != nil {
+		return nil, util.NewInternalServerError(err, "Cannot encode the transfer archive")
+	}
+	return data.Bytes(), nil
+}
+
+// PrepareTransferExport validates and sizes one consistent snapshot before
+// the HTTP handler commits the download headers.
+func (r *ResourceManager) PrepareTransferExport(ctx context.Context, namespace string, opts transfer.ExportOptions) (transfer.Archive, error) {
 	if namespace == "" && common.IsMultiUserMode() {
 		return nil, util.NewInvalidInputError("A namespace is required")
 	}
@@ -70,15 +86,16 @@ func (r *ResourceManager) ExportTransfer(ctx context.Context, namespace string, 
 		return nil, transferOperationError(err, "Cannot export the namespace")
 	}
 	history.SortTransfer(b)
-	data, err := json.Marshal(b)
+	archive, err := history.PrepareNamespaceArchive(ctx, b)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Cannot encode the transfer archive")
 	}
-	if len(data) > transfer.MaxArchiveBytes {
+	if archive.Size() > transfer.MaxArchiveBytes {
 		return nil, util.NewInvalidInputError("Archive exceeds 256 MiB; narrow the completion time window")
 	}
-	return data, nil
+	return archive, nil
 }
+
 func (r *ResourceManager) exportTransferCatalog(ctx context.Context, namespace string, budget *transfer.ExportBudget) ([]model.Pipeline, []model.PipelineVersion, error) {
 	if store, ok := r.pipelineStore.(*storage.PipelineStoreKubernetes); ok {
 		return r.exportTransferKubernetesCatalog(ctx, store, namespace, budget)

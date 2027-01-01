@@ -332,7 +332,7 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 			job.NoCatchup = true
 			value = job
 		}
-		checksum, err := digest([]any{opts.NamePrefix, value})
+		checksum, err := transferDigest(ctx, opts.NamePrefix, value)
 		if err != nil {
 			return "", err
 		}
@@ -410,7 +410,7 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 	for i := range b.Entries {
 		e := &b.Entries[i]
 		sortEntry(e)
-		id, err := add("run", e.Run.UUID, *e)
+		id, err := add("run", e.Run.UUID, e)
 		if err != nil {
 			return nil, err
 		}
