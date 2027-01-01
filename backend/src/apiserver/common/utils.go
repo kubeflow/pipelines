@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/reflect/protoregistry"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -149,6 +150,9 @@ func CustomMarshaler() *runtime.JSONPb {
 			// We want to allow the api server to error on
 			// invalid fields
 			DiscardUnknown: false,
+			// Typed status details are response data. Request bodies must not
+			// resolve arbitrary Any values from the process-wide registry.
+			Resolver: new(protoregistry.Types),
 		},
 	}
 }

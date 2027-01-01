@@ -1828,28 +1828,25 @@ func mergeParameters(old, new model.JSONSlice) (model.JSONSlice, error) {
 	if err != nil {
 		return nil, err
 	}
-	mergedParams := map[string]*apiv2.PipelineTask_InputOutputs_IOParameter{}
-	for _, p := range oldParams {
+	// Keep the original JSON so fields from a newer API server survive the rewrite.
+	mergedParams := map[string]interface{}{}
+	for i, p := range oldParams {
 		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
-		mergedParams[key] = p
+		mergedParams[key] = old[i]
 	}
-	for _, p := range newParams {
+	for i, p := range newParams {
 		key, err := util.TaskParameterMergeKey(p)
 		if err != nil {
 			return nil, err
 		}
-		mergedParams[key] = p
+		mergedParams[key] = new[i]
 	}
-	paramsSlice := make([]*apiv2.PipelineTask_InputOutputs_IOParameter, 0, len(mergedParams))
+	parameters := make(model.JSONSlice, 0, len(mergedParams))
 	for _, p := range mergedParams {
-		paramsSlice = append(paramsSlice, p)
-	}
-	parameters, err := model.ProtoSliceToJSONSlice(paramsSlice)
-	if err != nil {
-		return nil, err
+		parameters = append(parameters, p)
 	}
 	return parameters, nil
 }

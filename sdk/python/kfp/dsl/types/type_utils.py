@@ -514,7 +514,7 @@ def validate_schema_version(schema_version: str) -> None:
 
 def validate_schema_title(schema_title: str) -> None:
     split_schema_title = schema_title.split('.')
-    if len(split_schema_title) != 2:
+    if len(split_schema_title) != 2 or not split_schema_title[1]:
         raise TypeError(
             f'Artifact schema_title must have both a namespace and a name, separated by a `.`. Got: {schema_title}'
         )

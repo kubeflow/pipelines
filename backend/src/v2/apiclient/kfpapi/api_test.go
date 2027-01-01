@@ -973,6 +973,16 @@ func TestTaskWritesOmitOutputOnlyArtifacts(t *testing.T) {
 	want := proto.CloneOf(task)
 	links := []*gc.PipelineTask_InputOutputs_IOArtifact{{Artifacts: []*gc.Artifact{{Uri: proto.String("s3://bucket/model")}}}}
 	task.Inputs.Artifacts, task.Outputs.Artifacts = links, links
+	// taskForWrite copies these messages field by field. A new proto field
+	// needs a value here so the round trips below catch an omitted copy.
+	for _, message := range []proto.Message{task, task.Inputs, task.Outputs} {
+		value := message.ProtoReflect()
+		fields := value.Descriptor().Fields()
+		for i := 0; i < fields.Len(); i++ {
+			field := fields.Get(i)
+			require.True(t, value.Has(field), "populate %s in the task write fixture", field.FullName())
+		}
+	}
 	original := proto.CloneOf(task)
 	t.Run("create", func(t *testing.T) {
 		req := &gc.CreateTaskRequest{RunId: "run", Task: task}
