@@ -87,7 +87,7 @@ func kubernetesPlatformOps(ctx context.Context, clientManager client_manager.Cli
 		if statusMetadata == nil {
 			statusMetadata = &apiV2.PipelineTask_StatusMetadata{}
 		}
-		statusMetadata.CustomProperties = stringMapToStructValues(pluginStartResult.CustomProperties)
+		statusMetadata.CustomProperties = mergePluginCustomProperties(statusMetadata.CustomProperties, pluginStartResult.CustomProperties)
 		taskToCreate.StatusMetadata = statusMetadata
 	}
 

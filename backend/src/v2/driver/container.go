@@ -342,7 +342,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 			if statusMetadata == nil {
 				statusMetadata = &apiV2.PipelineTask_StatusMetadata{}
 			}
-			statusMetadata.CustomProperties = stringMapToStructValues(pluginStartResult.CustomProperties)
+			statusMetadata.CustomProperties = mergePluginCustomProperties(statusMetadata.CustomProperties, pluginStartResult.CustomProperties)
 			taskToCreate.StatusMetadata = statusMetadata
 		}
 	}

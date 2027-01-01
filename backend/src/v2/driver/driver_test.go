@@ -2654,3 +2654,61 @@ func Test_initPodSpecPatch_keepsUserEnvOrder(t *testing.T) {
 		{Name: "A", Value: "x"},
 	}, userEnv)
 }
+
+func TestMergePluginCustomProperties(t *testing.T) {
+	t.Run("nil and empty maps return nil", func(t *testing.T) {
+		assert.Nil(t, mergePluginCustomProperties(nil, nil))
+		assert.Nil(t, mergePluginCustomProperties(map[string]*structpb.Value{}, map[string]string{}))
+	})
+
+	t.Run("preserves existing properties, updates incoming, does not mutate existing", func(t *testing.T) {
+		existing := map[string]*structpb.Value{
+			"existing_key":          structpb.NewStringValue("keep"),
+			"plugins.mlflow.run_id": structpb.NewStringValue("old-run"),
+		}
+		incoming := map[string]string{
+			"plugins.mlflow.run_id": "new-run",
+			"new_plugin_key":        "added",
+		}
+
+		merged := mergePluginCustomProperties(existing, incoming)
+		assert.Equal(t, "keep", merged["existing_key"].GetStringValue())
+		assert.Equal(t, "new-run", merged["plugins.mlflow.run_id"].GetStringValue())
+		assert.Equal(t, "added", merged["new_plugin_key"].GetStringValue())
+
+		// Verify existing map was not mutated.
+		assert.Equal(t, "old-run", existing["plugins.mlflow.run_id"].GetStringValue())
+		_, hasNew := existing["new_plugin_key"]
+		assert.False(t, hasNew)
+	})
+}
+
+func TestInheritParentCustomProperties(t *testing.T) {
+	t.Run("nil and empty maps return nil", func(t *testing.T) {
+		assert.Nil(t, inheritParentCustomProperties(nil, nil))
+		assert.Nil(t, inheritParentCustomProperties(map[string]*structpb.Value{}, map[string]*structpb.Value{}))
+	})
+
+	t.Run("inherits missing parent keys, child wins on conflicts, neither source mutated", func(t *testing.T) {
+		existing := map[string]*structpb.Value{
+			"child_only": structpb.NewStringValue("child-val"),
+			"shared":     structpb.NewStringValue("child-wins"),
+		}
+		parent := map[string]*structpb.Value{
+			"plugins.mlflow.run_id": structpb.NewStringValue("parent-run"),
+			"shared":                structpb.NewStringValue("parent-loses"),
+		}
+
+		merged := inheritParentCustomProperties(existing, parent)
+		assert.Equal(t, "child-val", merged["child_only"].GetStringValue())
+		assert.Equal(t, "child-wins", merged["shared"].GetStringValue())
+		assert.Equal(t, "parent-run", merged["plugins.mlflow.run_id"].GetStringValue())
+
+		// Verify neither source map was mutated.
+		_, childHasParentKey := existing["plugins.mlflow.run_id"]
+		assert.False(t, childHasParentKey)
+		_, parentHasChildKey := parent["child_only"]
+		assert.False(t, parentHasChildKey)
+		assert.Equal(t, "parent-loses", parent["shared"].GetStringValue())
+	})
+}

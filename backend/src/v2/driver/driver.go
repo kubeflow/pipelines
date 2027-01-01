@@ -71,6 +71,45 @@ func stringMapToStructValues(properties map[string]string) map[string]*structpb.
 	return values
 }
 
+// mergePluginCustomProperties returns a new map containing a shallow copy of
+// existing plus all entries from incoming, without mutating existing.
+//
+// Exact upstream reserved-key protection (for PR #14622's DriverRetry*Key,
+// DriverCheckpointKey, and DriverCachedOutputsKey constants) will be integrated
+// separately once those constants are on main.
+func mergePluginCustomProperties(existing map[string]*structpb.Value, incoming map[string]string) map[string]*structpb.Value {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	merged := make(map[string]*structpb.Value, len(existing)+len(incoming))
+	for key, value := range existing {
+		merged[key] = value
+	}
+	for key, value := range incoming {
+		merged[key] = structpb.NewStringValue(value)
+	}
+	return merged
+}
+
+// inheritParentCustomProperties returns a new map containing a shallow copy of
+// existing plus entries from parent for keys not already present in existing
+// (child-wins semantics), without mutating either source map.
+func inheritParentCustomProperties(existing, parent map[string]*structpb.Value) map[string]*structpb.Value {
+	if len(existing) == 0 && len(parent) == 0 {
+		return nil
+	}
+	merged := make(map[string]*structpb.Value, len(existing)+len(parent))
+	for key, value := range existing {
+		merged[key] = value
+	}
+	for key, value := range parent {
+		if _, exists := merged[key]; !exists {
+			merged[key] = value
+		}
+	}
+	return merged
+}
+
 func structValuesToStringMap(properties map[string]*structpb.Value) map[string]string {
 	if len(properties) == 0 {
 		return nil

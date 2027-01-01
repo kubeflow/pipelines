@@ -233,7 +233,7 @@ func DAG(ctx context.Context, opts common.Options, clientManager client_manager.
 			if statusMetadata == nil {
 				statusMetadata = &gc.PipelineTask_StatusMetadata{}
 			}
-			statusMetadata.CustomProperties = stringMapToStructValues(pluginStartResult.CustomProperties)
+			statusMetadata.CustomProperties = mergePluginCustomProperties(statusMetadata.CustomProperties, pluginStartResult.CustomProperties)
 			taskToCreate.StatusMetadata = statusMetadata
 		}
 	} else if parentProperties := opts.ParentTask.GetStatusMetadata().GetCustomProperties(); len(parentProperties) > 0 {
@@ -241,11 +241,7 @@ func DAG(ctx context.Context, opts common.Options, clientManager client_manager.
 		if statusMetadata == nil {
 			statusMetadata = &gc.PipelineTask_StatusMetadata{}
 		}
-		clonedProperties := make(map[string]*structpb.Value, len(parentProperties))
-		for key, value := range parentProperties {
-			clonedProperties[key] = value
-		}
-		statusMetadata.CustomProperties = clonedProperties
+		statusMetadata.CustomProperties = inheritParentCustomProperties(statusMetadata.CustomProperties, parentProperties)
 		taskToCreate.StatusMetadata = statusMetadata
 	}
 	defer func() {
