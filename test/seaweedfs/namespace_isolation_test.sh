@@ -1,5 +1,7 @@
 #!/bin/bash
-set -euxo pipefail
+# The helper reads disposable credentials. Never trace assignments or argv.
+set +x
+set -euo pipefail
 
 echo "SeaweedFS Security Test - Namespace Isolation + KServe HeadBucket Check"
 
@@ -19,36 +21,34 @@ CREDENTIAL_TIMEOUT_SECONDS="${CREDENTIAL_TIMEOUT_SECONDS:-300}"
 CREDENTIAL_POLL_INTERVAL_SECONDS="${CREDENTIAL_POLL_INTERVAL_SECONDS:-5}"
 
 port_forward_pid=""
+declare -A created_profiles=()
 cleanup() {
     [ -n "$port_forward_pid" ] && kill "$port_forward_pid" 2>/dev/null || true
     rm -rf "$PYTHON_ENVIRONMENT"
-    kubectl delete profile test-profile-1 test-profile-2 --ignore-not-found
+    if (( ${#created_profiles[@]} )); then
+        kubectl delete profile "${!created_profiles[@]}" --ignore-not-found --timeout=180s
+    fi
 }
-create_profiles() {
-    kubectl apply -f - <<EOF
+
+create_profile() {
+    local name=$1 owner=$2 existing
+    existing=$(kubectl get namespace "$name" --ignore-not-found -o name)
+    if [[ -n "$existing" ]]; then
+        echo "Error: refusing to reuse namespace $name"
+        return 1
+    fi
+    kubectl create -f - <<EOF
 apiVersion: kubeflow.org/v1
 kind: Profile
 metadata:
-  name: test-profile-1
+  name: $name
 spec:
   owner:
     kind: User
-    name: test-user-1@example.com
----
-apiVersion: kubeflow.org/v1
-kind: Profile
-metadata:
-  name: test-profile-2
-spec:
-  owner:
-    kind: User
-    name: test-user-2@example.com
+    name: $owner
 EOF
-    for _ in {1..6}; do
-        kubectl get namespace test-profile-1 test-profile-2 >/dev/null 2>&1 && return 0
-        sleep 10
-    done
-    echo "Error: namespaces not created"; exit 1
+    created_profiles["$name"]=1
+    kubectl wait --for=create "namespace/$name" --timeout=120s
 }
 
 credential_diagnostics() {
@@ -97,6 +97,60 @@ wait_for_credentials() {
         -c profile-controller --tail=200 2>&1 || true
     kubectl get events -n kubeflow --sort-by=.lastTimestamp 2>&1 | tail -100 || true
     return 1
+}
+
+# Compare the persisted access key ID with IAM metadata inside the controller.
+# Never copy admin credentials out of the pod or try the retired key.
+wait_for_only_key() {
+    local namespace=$1 expected=$2 deadline=$((SECONDS + CREDENTIAL_TIMEOUT_SECONDS))
+    while (( SECONDS < deadline )); do
+        if printf '%s' "$expected" | kubectl exec -i -n kubeflow --request-timeout=20s \
+            deployment/kubeflow-pipelines-profile-controller -c profile-controller -- \
+            python -c '
+import base64
+import sys
+
+sys.path.insert(0, "/hooks")
+from sync import iam
+
+name = sys.argv[1]
+expected = base64.b64decode(sys.stdin.read(), validate=True).decode("ascii")
+page = iam.list_access_keys(UserName=name)
+keys = page["AccessKeyMetadata"]
+ok = (not page.get("IsTruncated") and len(keys) == 1
+      and keys[0]["UserName"] == name and keys[0]["Status"] == "Active"
+      and keys[0]["AccessKeyId"] == expected)
+sys.exit(0 if ok else 1)
+' "$namespace"; then
+            return 0
+        fi
+        sleep "$CREDENTIAL_POLL_INTERVAL_SECONDS"
+    done
+    echo "Error: IAM did not converge to the single active key in the $namespace Secret"
+    return 1
+}
+
+verify_profile_recreation() {
+    local name=test-profile-1 old_uid new_uid old_key new_key
+    old_uid=$(kubectl get namespace "$name" -o jsonpath='{.metadata.uid}')
+    old_key=$(kubectl get secret -n "$name" "$SECRET" -o jsonpath='{.data.accesskey}')
+    [[ -n "$old_uid" && -n "$old_key" ]] || return 1
+    wait_for_only_key "$name" "$old_key"
+
+    kubectl delete profile "$name" --timeout=180s
+    unset 'created_profiles[$name]'
+    kubectl wait --for=delete "namespace/$name" --timeout=180s
+    create_profile "$name" test-user-1@example.com
+    wait_for_credentials "$name"
+
+    new_uid=$(kubectl get namespace "$name" -o jsonpath='{.metadata.uid}')
+    new_key=$(kubectl get secret -n "$name" "$SECRET" -o jsonpath='{.data.accesskey}')
+    if [[ -z "$new_uid" || "$new_uid" == "$old_uid" || -z "$new_key" || "$new_key" == "$old_key" ]]; then
+        echo "Error: expected a new namespace UID and a new storage key"
+        return 1
+    fi
+    wait_for_only_key "$name" "$new_key"
+    echo "PASS: recreated namespace has a new UID and only its replacement key remains active in IAM"
 }
 
 # Run the helper as the given namespace.
@@ -161,7 +215,8 @@ main() {
     "${PYTHON[@]}" -c "import boto3" || { echo "Error: boto3 cannot be imported"; exit 1; }
     trap cleanup EXIT
 
-    create_profiles
+    create_profile test-profile-1 test-user-1@example.com
+    create_profile test-profile-2 test-user-2@example.com
     echo "Waiting for profile controller to create credentials..."
     wait_for_credentials test-profile-1 test-profile-2
     start_port_forward
@@ -217,6 +272,14 @@ main() {
         test-profile-2 list --prefix ""
     check "flat no-prefix list (no delimiter)" deny \
         test-profile-2 list --no-prefix
+
+    verify_profile_recreation
+    check "recreated profile upload" allow \
+        test-profile-1 upload --key "private-artifacts/test-profile-1/new.txt" --content "after recreation"
+    check "recreated profile download" allow \
+        test-profile-1 download --key "private-artifacts/test-profile-1/new.txt"
+    check "unrelated profile still reads its own artifact" allow \
+        test-profile-2 download --key "private-artifacts/test-profile-2/test-file.txt"
 
     if [ "$failures" -eq 0 ]; then
         echo "ALL PASS: HeadBucket works, own access works, top-level browse works, deep/flat cross-namespace listing is blocked"

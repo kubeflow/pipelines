@@ -70,6 +70,23 @@ Changelog
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
   IPv6 with a port. The CLI rejects malformed entries before writing build files.
 
+- **Breaking change for bundled SeaweedFS profiles.** Before upgrading,
+  move workloads that use extra keys for a profile's storage user to a
+  separate storage user. Once the controller confirms that the key in
+  the profile's `mlpipeline-minio-artifact` Secret is active, it removes
+  all other keys for that user, including manually created keys. This
+  retires credentials left behind when a namespace is recreated under
+  the same name. Cleanup also applies to existing profiles.
+
+  If you delete that Secret to rotate the key, also restart the profile's
+  artifact proxy when it is enabled. The proxy reads the key only at startup:
+  `kubectl rollout restart deployment/ml-pipeline-ui-artifact -n <profile>`.
+
+  Choose a profile name other than `kubeflow-admin`, which is reserved
+  for the bundled storage administrator. The controller leaves existing
+  administrator keys alone. Custom storage endpoints are excluded from
+  key cleanup.
+
 - **Artifact compatibility reset (3.0 development):** matching native Artifact
   records permit existing custom roots without a mandatory namespace prefix.
   HTTP proxy mode again uses namespace receivers and their local credentials;
