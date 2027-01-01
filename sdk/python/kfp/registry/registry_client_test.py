@@ -456,6 +456,49 @@ class RegistryClientTest(parameterized.TestCase):
             ],
         )
 
+    @parameterized.parameters(
+        ('list_packages', (), {}, {}),
+        ('list_packages', (), {'packages': []}, []),
+        ('list_versions', ('pack',), {}, {}),
+        ('list_versions', ('pack',), {'versions': []}, []),
+        ('list_tags', ('pack',), {}, {}),
+        ('list_tags', ('pack',), {'tags': []}, []),
+    )
+    @mock.patch('requests.get', autospec=True)
+    def test_list_empty_response(
+        self, method, args, response, expected, mock_get
+    ):
+        mock_get.return_value.json.return_value = response
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+
+        self.assertEqual(getattr(client, method)(*args), expected)
+
+    @parameterized.parameters(
+        ('list_packages', (), 'packages'),
+        ('list_versions', ('pack',), 'versions'),
+        ('list_tags', ('pack',), 'tags'),
+    )
+    @mock.patch('requests.get', autospec=True)
+    def test_list_raises_on_later_page_error(self, method, args, key, mock_get):
+        first_page = mock.Mock(
+            json=mock.Mock(
+                return_value={
+                    key: [{'name': 'a'}],
+                    'nextPageToken': 't2',
+                }
+            )
+        )
+        second_page = mock.Mock()
+        second_page.raise_for_status.side_effect = requests.HTTPError(
+            '503 Server Error'
+        )
+        mock_get.side_effect = [first_page, second_page]
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+
+        with self.assertRaises(requests.HTTPError):
+            getattr(client, method)(*args)
+        self.assertEqual(mock_get.call_count, 2)
+
     @mock.patch('requests.delete', autospec=True)
     def test_delete_tag(self, mock_delete):
         host = _DEFAULT_HOST

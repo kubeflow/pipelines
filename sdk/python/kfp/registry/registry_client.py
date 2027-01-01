@@ -342,17 +342,20 @@ class RegistryClient:
             key: The response field that holds the items.
 
         Returns:
-            The items from all pages.
+            The items from all pages, or {} if no page had the key.
         """
         items = []
+        found_key = False
         page_url = url
         while True:
             response_json = self._request(request_url=page_url).json()
-            items.extend(response_json.get(key, []))
+            if key in response_json:
+                found_key = True
+                items.extend(response_json[key])
             page_token = response_json.get('nextPageToken')
             if not page_token:
-                # An empty result has always been returned as {}.
-                return items or {}
+                # A response without the key has always been returned as {}.
+                return items if found_key else {}
             separator = '&' if '?' in url else '?'
             query = urllib.parse.urlencode({'pageToken': page_token})
             page_url = f'{url}{separator}{query}'
