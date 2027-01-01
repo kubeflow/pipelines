@@ -47,7 +47,13 @@ func Serve(ctx context.Context, address, tokenPath string) error {
 func serveHTTP(ctx context.Context, cancel context.CancelFunc, listener net.Listener, handler http.Handler, drain func(context.Context) error, grace time.Duration) error {
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/template.execute", handler)
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Match Argo's 30-second executor RPC deadline, including body reads
+		// during HTTP cleanup. Detached driver work has its own lifetime.
+		ReadTimeout: 30 * time.Second,
+	}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	var serveErr error
