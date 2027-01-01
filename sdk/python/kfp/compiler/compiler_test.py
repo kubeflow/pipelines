@@ -10638,6 +10638,77 @@ class TestContainerParameterOverrides(parameterized.TestCase):
         assert isinstance(process, graph_component.GraphComponent)
         self.pipeline = process
 
+    def test_signature_default_checked_unless_overridden(self) -> None:
+        @dsl.pipeline
+        def with_default(items: list = {}):  # type: ignore[assignment]
+            self.pipeline(items=items, config={})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            for parameters in (None, {'items': None}):
+                with (
+                    self.subTest(parameters=parameters),
+                    self.assertRaisesRegex(
+                        type_utils.InconsistentTypeException,
+                        "Pipeline parameter 'items': got STRUCT, expected LIST",
+                    ),
+                ):
+                    compiler.Compiler().compile(
+                        with_default, path, pipeline_parameters=parameters
+                    )
+                self.assertFalse(os.path.exists(path))
+
+            compiler.Compiler().compile(
+                with_default, path, pipeline_parameters={'items': []}
+            )
+            inputs = components.load_component_from_file(
+                path
+            ).component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs['items'].default, [])
+
+    def test_signature_default_warns_at_caller(self) -> None:
+        @dsl.pipeline
+        def with_default(config: dict = []):  # type: ignore[assignment]
+            self.pipeline(items=[], config=config)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertWarnsRegex(
+                type_utils.InconsistentTypeWarning,
+                "Pipeline parameter 'config': got LIST, expected STRUCT",
+            ) as warning:
+                compiler.Compiler().compile(
+                    with_default, path, type_check=False
+                )
+            self.assertEqual(warning.filename, __file__)
+            self.assertTrue(os.path.exists(path))
+
+    @parameterized.parameters(
+        ('items', [{'red'}]),
+        ('config', {'colors': [('red',)]}),
+    )
+    def test_nested_serialization_error_names_parameter(
+        self, name: str, value: object
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            for enabled in (True, False):
+                with (
+                    self.subTest(type_check=enabled),
+                    self.assertRaisesRegex(
+                        ValueError,
+                        f"Pipeline parameter '{name}': Value must be",
+                    ),
+                ):
+                    compiler.Compiler().compile(
+                        self.pipeline,
+                        path,
+                        pipeline_parameters={name: value},
+                        type_check=enabled,
+                    )
+                self.assertFalse(os.path.exists(path))
+
     def test_override_uses_call_local_type_check(self) -> None:
         # Simulate another compile changing the shared flag before validation.
         other_mode = type_utils.TypeCheckManager(enable=False)
@@ -10680,7 +10751,7 @@ class TestContainerParameterOverrides(parameterized.TestCase):
             path = os.path.join(tmpdir, 'pipeline.yaml')
             with self.assertRaisesRegex(
                 type_utils.InconsistentTypeException,
-                f'{name}.*{actual}.*{expected}',
+                f"Pipeline parameter '{name}': got {actual}, expected {expected}",
             ):
                 compiler.Compiler().compile(
                     self.pipeline, path, pipeline_parameters={name: value}
@@ -10702,8 +10773,8 @@ class TestContainerParameterOverrides(parameterized.TestCase):
             with (
                 self.assertWarnsRegex(
                     type_utils.InconsistentTypeWarning,
-                    f'{name}.*{actual}.*{expected}',
-                ),
+                    f"Pipeline parameter '{name}': got {actual}, expected {expected}",
+                ) as warning,
                 self.assertRaisesRegex(ValueError, f'Value must be .*{actual}'),
             ):
                 compiler.Compiler().compile(
@@ -10712,6 +10783,7 @@ class TestContainerParameterOverrides(parameterized.TestCase):
                     pipeline_parameters={name: value},
                     type_check=False,
                 )
+            self.assertEqual(warning.filename, __file__)
             self.assertFalse(os.path.exists(path))
 
     @parameterized.parameters(
@@ -10729,13 +10801,14 @@ class TestContainerParameterOverrides(parameterized.TestCase):
             path = os.path.join(tmpdir, 'pipeline.yaml')
             with self.assertWarnsRegex(
                 type_utils.InconsistentTypeWarning, f'{name}.*{expected}'
-            ):
+            ) as warning:
                 compiler.Compiler().compile(
                     self.pipeline,
                     path,
                     pipeline_parameters={name: value},
                     type_check=False,
                 )
+            self.assertEqual(warning.filename, __file__)
             loaded = components.load_component_from_file(path)
             inputs = loaded.component_spec.inputs
             assert inputs is not None

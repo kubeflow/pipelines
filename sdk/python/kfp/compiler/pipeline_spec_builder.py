@@ -1200,14 +1200,16 @@ def _fill_in_component_input_default_value(
         component_spec.input_definitions.parameters[
             input_name
         ].default_value.bool_value = default_value
-    elif pipeline_spec_pb2.ParameterType.STRUCT == parameter_type:
+    elif parameter_type in (type_utils.STRUCT, type_utils.LIST):
+        try:
+            value = to_protobuf_value(default_value)
+        except ValueError as error:
+            raise ValueError(
+                f'Pipeline parameter {input_name!r}: {error}'
+            ) from error
         component_spec.input_definitions.parameters[
             input_name
-        ].default_value.CopyFrom(to_protobuf_value(default_value))
-    elif pipeline_spec_pb2.ParameterType.LIST == parameter_type:
-        component_spec.input_definitions.parameters[
-            input_name
-        ].default_value.CopyFrom(to_protobuf_value(default_value))
+        ].default_value.CopyFrom(value)
 
 
 def build_component_spec_for_group(
@@ -1757,39 +1759,35 @@ def build_task_spec_for_group(
     return pipeline_task_spec
 
 
-def _verify_container_override(
+def _verify_container_default(
     input_name: str, input_value: Any, parameter_type: int, type_check: bool
 ) -> None:
-    """Check the outer type without altering the serialized value."""
-    expected = {type_utils.LIST: 'List', type_utils.STRUCT: 'Dict'}.get(
+    """Check the effective default without converting its contents."""
+    expected = {type_utils.LIST: list, type_utils.STRUCT: dict}.get(
         parameter_type
     )
     if expected is None or input_value is None:
         return
 
     # Match the serializer's isinstance checks, including bool before int.
-    # The verifier only needs the exact builtin type, not the contents.
     for builtin in (bool, str, int, float, dict, list):
         if isinstance(input_value, builtin):
-            input_value = builtin()
+            if builtin is expected:
+                return
+            actual = type_utils.get_parameter_type_name(builtin)
             break
     else:
-        message = (
-            f'Pipeline parameter {input_name!r}: got {type(input_value).__name__}, '
-            f'expected {type_utils.get_parameter_type_name(expected)}. '
-            f'Pass a {expected.lower()} instead.'
-        )
-        if type_check:
-            raise type_utils.InconsistentTypeException(message)
-        warnings.warn(message, type_utils.InconsistentTypeWarning, stacklevel=2)
-        return
+        actual = type(input_value).__name__
 
-    type_utils.verify_type_compatibility(
-        given_value=input_value,
-        expected_spec=structures.InputSpec(type=expected),
-        error_message_prefix=f'Pipeline parameter {input_name!r}: ',
-        raise_on_error=type_check,
+    message = (
+        f'Pipeline parameter {input_name!r}: got {actual}, '
+        f'expected {type_utils.get_parameter_type_name(expected)}. '
+        f'Pass a {expected.__name__} instead.'
     )
+    if type_check:
+        raise type_utils.InconsistentTypeException(message)
+    # Point past the builder and Compiler.compile to its caller.
+    warnings.warn(message, type_utils.InconsistentTypeWarning, stacklevel=4)
 
 
 def modify_pipeline_spec_with_override(
@@ -1798,6 +1796,7 @@ def modify_pipeline_spec_with_override(
     pipeline_parameters: Optional[Mapping[str, Any]],
     pipeline_display_name: Optional[str] = None,
     type_check: bool = True,
+    pipeline_inputs: Optional[Mapping[str, structures.InputSpec]] = None,
 ) -> pipeline_spec_pb2.PipelineSpec:
     """Modifies the PipelineSpec using arguments passed to the Compiler.compile
     method.
@@ -1807,13 +1806,14 @@ def modify_pipeline_spec_with_override(
         pipeline_name (Optional[str]): Name of the pipeline. Overrides component name.
         pipeline_parameters (Optional[Mapping[str, Any]]): Pipeline parameters. Overrides component input default values.
         pipeline_display_name (Optional[str]): Display Name of the pipeline. Overrides default which is pipeline name
-        type_check: Whether to raise on incompatible container overrides.
+        type_check: Whether to raise on incompatible container defaults.
+        pipeline_inputs: Input definitions with their original Python defaults.
 
     Returns:
         The modified PipelineSpec copy.
     Raises:
         type_utils.InconsistentTypeException: If type checking is enabled and
-            an override does not match a list or dictionary input.
+            a default or override does not match a list or dictionary input.
         ValueError: If a parameter is unknown, violates a Literal constraint,
             or cannot be serialized.
         NotImplementedError: If an artifact input is overridden.
@@ -1827,14 +1827,12 @@ def modify_pipeline_spec_with_override(
     if pipeline_display_name is not None:
         pipeline_spec.pipeline_info.display_name = pipeline_display_name
 
-    # Verify that pipeline_parameters contains only input names
-    # that match the pipeline inputs definition.
-    for input_name, input_value in (pipeline_parameters or {}).items():
-        if input_name in pipeline_spec.root.input_definitions.parameters:
-            param_spec = pipeline_spec.root.input_definitions.parameters[
-                input_name
-            ]
-            _verify_container_override(
+    parameters = pipeline_spec.root.input_definitions.parameters
+    overrides = pipeline_parameters or {}
+    for input_name, input_value in overrides.items():
+        if input_name in parameters:
+            param_spec = parameters[input_name]
+            _verify_container_default(
                 input_name, input_value, param_spec.parameter_type, type_check
             )
 
@@ -1873,6 +1871,14 @@ def modify_pipeline_spec_with_override(
         else:
             raise ValueError(
                 f'Pipeline parameter {input_name} does not match any known pipeline input.'
+            )
+
+    # None leaves the signature default in place. Check only defaults that
+    # survive the overrides, in declaration order.
+    for name, spec in (pipeline_inputs or {}).items():
+        if name in parameters and overrides.get(name) is None:
+            _verify_container_default(
+                name, spec.default, parameters[name].parameter_type, type_check
             )
 
     return pipeline_spec

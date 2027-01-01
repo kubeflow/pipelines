@@ -152,11 +152,14 @@
   dictionary outputs as artifacts. Tasks cached by an older SDK run once
   to populate the new cache. Existing files remain available for rollback.
 
-* By default, `Compiler.compile` and `kfp dsl compile` now reject overrides
-  that do not match a list or dictionary input, including JSON-encoded
-  strings, numbers and booleans. Pass a list or dictionary directly.
+* By default, `Compiler.compile` and `kfp dsl compile` now reject signature
+  defaults and overrides that do not match a list or dictionary input,
+  including JSON-encoded strings, numbers and booleans. A non-`None`
+  override replaces the declared default before validation.
   For example, use `{"items": ["a"]}` instead of `{"items": "[\"a\"]"}`.
-  Handling of `None` is unchanged.
+  With `type_check=False`, serializable mismatches warn at the call site.
+  Unsupported nested values still raise `ValueError`, now naming the parameter
+  ([#16872](https://github.com/kubeflow/pipelines/pull/16872)).
 
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
