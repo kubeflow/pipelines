@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -201,6 +202,10 @@ func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
 	return parseTemplate(template, opts, V2)
 }
 
+// Shell commands in ordinary specifications often contain both "&&" and "*".
+// Look for the start of an anchor name before attempting the alias optimization.
+var yamlAnchorPattern = regexp.MustCompile(`&[a-zA-Z0-9_-]`)
+
 // The upload factory starts with an unknown format so it can give legacy
 // Argo users migration guidance. Both entry points decode the stream once.
 func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (*V2Spec, error) {
@@ -222,6 +227,7 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 		format = V2
 		template = rest
 	}
+	mayHaveAliases := bytes.IndexByte(template, '*') >= 0 && yamlAnchorPattern.Match(template)
 	decoder := goyaml.NewDecoder(bytes.NewReader(template))
 	for {
 		var value map[string]interface{}
@@ -241,7 +247,7 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "legacy Argo Workflow pipelines are no longer supported; rewrite the pipeline with the KFP v2 SDK and upload compiled PipelineSpec IR YAML")
 			}
 		}
-		if spec := parsePipelineSpec(value); spec != nil {
+		if spec := parsePipelineSpec(value, mayHaveAliases); spec != nil {
 			if v2Spec.spec != nil {
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "multiple pipeline specs provided")
 			}
@@ -348,15 +354,46 @@ func validatePipelineSpec(spec *pipelinespec.PipelineSpec, stored bool) error {
 	return nil
 }
 
-func parsePipelineSpec(value map[string]interface{}) *pipelinespec.PipelineSpec {
+func parsePipelineSpec(value map[string]interface{}, mayHaveAliases bool) *pipelinespec.PipelineSpec {
 	if value["root"] == nil {
 		return nil
+	}
+	var deployment *structpb.Struct
+	if mayHaveAliases {
+		value, deployment = splitYAMLDeployment(value)
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil
 	}
-	return pipelineSpecFromJSON(data)
+	spec := pipelineSpecFromJSON(data)
+	if spec != nil && deployment != nil {
+		spec.DeploymentSpec = deployment
+	}
+	return spec
+}
+
+// An executor may occur many times through YAML aliases. Convert the untyped
+// deployment directly, while protojson still validates all typed fields. Leave
+// duplicate spellings and unsupported YAML values to the original decoder.
+func splitYAMLDeployment(value map[string]any) (map[string]any, *structpb.Struct) {
+	key := "deploymentSpec"
+	if _, ok := value[key]; !ok {
+		key = "deployment_spec"
+	} else if _, duplicate := value["deployment_spec"]; duplicate {
+		return value, nil
+	}
+	fields, ok := value[key].(map[string]any)
+	if !ok {
+		return value, nil
+	}
+	deployment := YAMLMapToStruct(fields)
+	if deployment == nil {
+		return value, nil
+	}
+	typed := maps.Clone(value)
+	delete(typed, key)
+	return typed, deployment
 }
 
 func pipelineSpecFromJSON(data []byte) *pipelinespec.PipelineSpec {
