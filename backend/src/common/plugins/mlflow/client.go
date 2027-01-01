@@ -48,6 +48,12 @@ const (
 	// request for the same KFP run ID.
 	CreateRequestTagKey = "mlflow.kfp.createRequestId"
 
+	// TaskLogicalKeyTagKey stores the canonical KFP logical task key (matching
+	// TaskStore's idx_tasks_logical_key) so CreateRunWithTaskIdentity can
+	// recover an existing nested run across sequential driver restarts without
+	// reusing CreateRequestTagKey.
+	TaskLogicalKeyTagKey = "mlflow.kfp.taskLogicalKey"
+
 	// MaxIdempotentAttempts bounds the retries for any idempotent MLflow call
 	// (reads, set/last-write-wins writes, and the dedup-protected creates). The
 	// MLflow operation context budget is sized to this many per-call timeouts so
@@ -380,6 +386,150 @@ func (c *Client) CreateRun(ctx context.Context, experimentID, runName string, ta
 	return "", fmt.Errorf("CreateRun in experiment %q failed after %d attempts: %w", experimentID, MaxIdempotentAttempts, lastErr)
 }
 
+// CreateRunWithTaskIdentity creates or recovers a nested MLflow run identified
+// by (experimentID, parentRunID, taskLogicalKey).
+//
+// Before issuing POST /runs/create, it performs a pre-create SearchRuns lookup
+// scoped to experimentID, ParentRunTagKey, and TaskLogicalKeyTagKey:
+//   - 0 matches: proceeds to create with a fresh CreateRequestTagKey per call.
+//   - 1 match:   returns the existing run ID without modifying its status
+//     (preserving RUNNING, FINISHED, FAILED, and KILLED runs as-is).
+//   - >1 matches or inconclusive search: fails closed without creating a run.
+//
+// Limitations: MLflow tags are non-unique searchable metadata, so concurrent
+// replays for the same task identity or MLflow search-indexing lag can still
+// produce duplicate runs. This method does not provide distributed locking.
+func (c *Client) CreateRunWithTaskIdentity(
+	ctx context.Context,
+	experimentID, runName, parentRunID, taskLogicalKey string,
+	tags []Tag,
+) (string, error) {
+	if experimentID == "" || parentRunID == "" || taskLogicalKey == "" {
+		return "", fmt.Errorf("experimentID, parentRunID, and taskLogicalKey are required")
+	}
+
+	existing, err := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+	if err != nil {
+		return "", err
+	}
+	if existing != "" {
+		return existing, nil
+	}
+
+	requestID := uuid.NewString()
+	callTags := make([]Tag, 0, len(tags)+4)
+	for _, t := range tags {
+		if t.Key == ParentRunTagKey || t.Key == TaskLogicalKeyTagKey || t.Key == IdempotencyTagKey || t.Key == CreateRequestTagKey {
+			continue
+		}
+		callTags = append(callTags, t)
+	}
+	callTags = append(callTags,
+		Tag{Key: ParentRunTagKey, Value: parentRunID},
+		Tag{Key: TaskLogicalKeyTagKey, Value: taskLogicalKey},
+		Tag{Key: IdempotencyTagKey, Value: taskLogicalKey},
+		Tag{Key: CreateRequestTagKey, Value: requestID},
+	)
+
+	recoverRun := func(createErr error) (string, error) {
+		recovered, searchErr := c.findRunByTaskIdentity(ctx, experimentID, parentRunID, taskLogicalKey)
+		if searchErr != nil {
+			if createErr == nil {
+				return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup could not confirm the run's state: %w", experimentID, searchErr)
+			}
+			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed and task identity lookup could not confirm the run's state (create error: %w; search error: %w)", experimentID, createErr, searchErr)
+		}
+		return recovered, nil
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < MaxIdempotentAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		runID, err := c.createRunOnce(ctx, experimentID, runName, callTags)
+		if err == nil {
+			if runID != "" {
+				return runID, nil
+			}
+			// A 2xx create response with an empty run.info.run_id (e.g. {} or null)
+			// is an uncertain outcome: recover via a single identity lookup and
+			// never issue another create.
+			recovered, recErr := recoverRun(nil)
+			if recErr != nil {
+				return "", recErr
+			}
+			if recovered != "" {
+				return recovered, nil
+			}
+			return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q received empty run_id and task identity lookup found no matching run", experimentID)
+		}
+		if !isRetryableTransientError(err) {
+			var readErr *responseBodyReadError
+			var parseErr *createRunParseError
+			if (errors.As(err, &readErr) && strings.HasSuffix(readErr.path, pathRunsCreate)) || errors.As(err, &parseErr) {
+				recovered, recErr := recoverRun(err)
+				if recErr != nil {
+					return "", recErr
+				}
+				if recovered != "" {
+					return recovered, nil
+				}
+			}
+			return "", err
+		}
+		lastErr = err
+		recovered, recErr := recoverRun(lastErr)
+		if recErr != nil {
+			return "", recErr
+		}
+		if recovered != "" {
+			return recovered, nil
+		}
+		if attempt < MaxIdempotentAttempts-1 {
+			if !sleepWithContext(ctx, idempotentRetryBackoff(attempt)) {
+				return "", ctx.Err()
+			}
+		}
+	}
+	return "", fmt.Errorf("CreateRunWithTaskIdentity in experiment %q failed after %d attempts: %w", experimentID, MaxIdempotentAttempts, lastErr)
+}
+
+// findRunByTaskIdentity searches for runs in experimentID carrying both
+// ParentRunTagKey and TaskLogicalKeyTagKey. It requests up to 2 results so it
+// can distinguish 0 (absent), 1 (reusable), and >1 (ambiguous -> fail closed).
+func (c *Client) findRunByTaskIdentity(ctx context.Context, experimentID, parentRunID, taskLogicalKey string) (string, error) {
+	filter := fmt.Sprintf("tags.`%s` = '%s' AND tags.`%s` = '%s'",
+		ParentRunTagKey, strings.ReplaceAll(parentRunID, "'", "''"),
+		TaskLogicalKeyTagKey, strings.ReplaceAll(taskLogicalKey, "'", "''"))
+	resp, searchErr := c.SearchRuns(ctx, []string{experimentID}, filter, 2, "")
+	if searchErr != nil {
+		return "", fmt.Errorf("task identity search failed in experiment %q: %w", experimentID, searchErr)
+	}
+	if resp.NextPageToken != "" {
+		return "", fmt.Errorf("task identity search returned incomplete page (non-empty next_page_token) for parent %q and logical key %q in experiment %q; failing closed", parentRunID, taskLogicalKey, experimentID)
+	}
+	switch len(resp.Runs) {
+	case 0:
+		return "", nil
+	case 1:
+		var run struct {
+			Info struct {
+				RunID string `json:"run_id"`
+			} `json:"info"`
+		}
+		if err := json.Unmarshal(resp.Runs[0], &run); err != nil {
+			return "", fmt.Errorf("failed to parse searched run: %w", err)
+		}
+		if run.Info.RunID == "" {
+			return "", fmt.Errorf("task identity search matched a run with empty run_id in experiment %q", experimentID)
+		}
+		return run.Info.RunID, nil
+	default:
+		return "", fmt.Errorf("task identity search matched %d runs for parent %q and logical key %q in experiment %q; failing closed", len(resp.Runs), parentRunID, taskLogicalKey, experimentID)
+	}
+}
+
 func (c *Client) createRunOnce(ctx context.Context, experimentID, runName string, tags []Tag) (string, error) {
 	body := map[string]interface{}{
 		"experiment_id": experimentID,
@@ -405,7 +555,7 @@ func (c *Client) createRunOnce(ctx context.Context, experimentID, runName string
 		} `json:"run"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("failed to parse CreateRun response: %w", err)
+		return "", &createRunParseError{err: err}
 	}
 	return result.Run.Info.RunID, nil
 }
@@ -596,6 +746,9 @@ func (c *Client) SearchRuns(ctx context.Context, experimentIDs []string, filter 
 	if err != nil {
 		return nil, err
 	}
+	if bytes.Equal(bytes.TrimSpace(respBody), []byte("null")) {
+		return nil, fmt.Errorf("failed to parse SearchRuns response: top-level JSON null")
+	}
 	var result SearchRunsResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse SearchRuns response: %w", err)
@@ -610,6 +763,37 @@ func (c *Client) LogBatch(ctx context.Context, request LogBatchRequest) error {
 		return err
 	}
 	return nil
+}
+
+// responseBodyReadError records a failure while reading an HTTP response body
+// after the request was sent, so CreateRunWithTaskIdentity can distinguish an
+// uncertain POST /runs/create outcome without string matching.
+type responseBodyReadError struct {
+	path string
+	err  error
+}
+
+func (e *responseBodyReadError) Error() string {
+	return fmt.Sprintf("failed to read response body from %s: %v", e.path, e.err)
+}
+
+func (e *responseBodyReadError) Unwrap() error {
+	return e.err
+}
+
+// createRunParseError records a failure to parse a 2xx POST /runs/create
+// response body so CreateRunWithTaskIdentity can treat it as an uncertain
+// outcome and recover by identity without issuing another create.
+type createRunParseError struct {
+	err error
+}
+
+func (e *createRunParseError) Error() string {
+	return fmt.Sprintf("failed to parse CreateRun response: %v", e.err)
+}
+
+func (e *createRunParseError) Unwrap() error {
+	return e.err
 }
 
 // APIError represents an error response from the MLflow REST API.
@@ -684,7 +868,7 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body from %s: %w", req.URL.Path, err)
+		return nil, &responseBodyReadError{path: req.URL.Path, err: err}
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {

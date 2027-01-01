@@ -72,3 +72,17 @@ func TestRuntimeStatusJSONLegacyEmptyAndInvalid(t *testing.T) {
 	require.Equal(t, codes.Unknown, status.Code(restored.Error))
 	require.Equal(t, "plain error", status.Convert(restored.Error).Message())
 }
+
+func TestRuntimeStatusJSONReadsNewerHistory(t *testing.T) {
+	// During rollback a newer server may already have stored extra status fields.
+	data := `[{"State":"RUNNING","UpdateTimeInSec":10,"Progress":{"fraction":0.5}},
+		{"State":"FAILED","UpdateTimeInSec":20,"Error":{"code":13,"message":"worker stopped"},"Attempt":2}]`
+	var history []RuntimeStatus
+	require.NoError(t, json.Unmarshal([]byte(data), &history))
+	require.Len(t, history, 2)
+	require.Equal(t, RuntimeStatus{State: RuntimeStateRunning, UpdateTimeInSec: 10}, history[0])
+	require.Equal(t, RuntimeStateFailed, history[1].State)
+	require.Equal(t, int64(20), history[1].UpdateTimeInSec)
+	require.Equal(t, codes.Internal, status.Code(history[1].Error))
+	require.Equal(t, "worker stopped", status.Convert(history[1].Error).Message())
+}

@@ -27,6 +27,7 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // LegacyTask holds KFP-owned fields from the pre-migration tasks table.
@@ -210,12 +211,16 @@ func mergeLegacy(task *model.Task, source LegacyTask, execution *pb.Execution) e
 		if err := json.Unmarshal([]byte(source.StateHistory), &history); err != nil {
 			return fmt.Errorf("decode KFP state history: %w", err)
 		}
-		newStatus := func() *apiv2.PipelineTask_TaskStatus { return &apiv2.PipelineTask_TaskStatus{} }
 		for i, entry := range history {
 			if entry == nil {
 				return fmt.Errorf("decode KFP state history: entry %d is null", i)
 			}
-			if _, err := model.JSONSliceToProtoSlice(history[i:i+1], newStatus); err != nil {
+			// Unknown fields mean another history format, so keep this check strict.
+			raw, err := json.Marshal(entry)
+			if err == nil {
+				err = protojson.Unmarshal(raw, &apiv2.PipelineTask_TaskStatus{})
+			}
+			if err != nil {
 				return fmt.Errorf("decode KFP state history: entry %d is not a native task status", i)
 			}
 		}

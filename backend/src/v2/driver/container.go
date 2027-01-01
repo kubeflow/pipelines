@@ -328,7 +328,9 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		dispatcher = plugins.NoOpDispatcher{}
 	}
 	applyParentPluginCustomProperties(dispatcher, opts.ParentTask)
-	taskPluginInfo := &plugins.TaskInfo{Name: opts.TaskName}
+	// nil: the driver has no live manual retry generation yet (#14622 wires it),
+	// so the MLflow handler must not scope a nested run to an attempt identity.
+	taskPluginInfo := taskInfoFromPipelineTask(taskToCreate, opts.DriverType, nil)
 	pluginStarted := false
 	pluginStartResult, dispatchErr := dispatcher.OnTaskStart(ctx, taskPluginInfo)
 	if dispatchErr != nil {
@@ -596,7 +598,10 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 	if driverErr != nil {
 		return execution, fmt.Errorf("JSON marshaling pod spec patch: %w", driverErr)
 	}
-	execution.PodSpecPatch = string(podSpecPatchBytes)
+	// Argo processes the patch as a template before decoding the JSON.
+	// Adjacent opening braces can only occur in JSON strings. Escape both
+	// so the launcher receives the original text, including KFP placeholders.
+	execution.PodSpecPatch = strings.ReplaceAll(string(podSpecPatchBytes), "{{", `\u007b\u007b`)
 	return execution, nil
 }
 

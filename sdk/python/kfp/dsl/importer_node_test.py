@@ -277,3 +277,22 @@ class TestImporterSupportsDynamicMetadata(unittest.TestCase):
             .parameter_expression_selector,
             'parseJson(string_value)["key"]',
         )
+
+
+class TestImporterArtifactValidation(unittest.TestCase):
+    def test_importer_rejects_empty_schema_name(self):
+
+        class ArtifactWithEmptySchemaName(dsl.Artifact):
+            schema_title = 'system.'
+
+        with self.assertRaisesRegex(
+            TypeError,
+            r'Artifact schema_title must have both a namespace and a name',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                dsl.importer(
+                    artifact_uri='gs://example-bucket/artifact',
+                    artifact_class=ArtifactWithEmptySchemaName,
+                )

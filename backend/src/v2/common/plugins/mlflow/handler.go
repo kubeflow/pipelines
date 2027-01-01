@@ -2,14 +2,20 @@
 package mlflow
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/golang/glog"
+	"github.com/google/uuid"
 	commonplugins "github.com/kubeflow/pipelines/backend/src/common/plugins"
 	commonmlflow "github.com/kubeflow/pipelines/backend/src/common/plugins/mlflow"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -67,10 +73,51 @@ func (h *MLflowHandler) OnTaskStart(ctx context.Context, taskInfo *plugins.TaskI
 		return nil, fmt.Errorf("MLflow request context and client must be non-nil")
 	}
 
-	parentRunTag := commonmlflow.Tag{Key: commonmlflow.ParentRunTagKey, Value: h.runtimeCfg.ParentRunID}
-	nestedRunID, err := requestCtx.Client.CreateRun(ctx, h.runtimeCfg.ExperimentID, taskInfo.Name, []commonmlflow.Tag{parentRunTag})
+	logicalKey, keyErr := util.TaskLogicalKey(
+		taskInfo.RunID,
+		taskInfo.ParentTaskID,
+		taskInfo.ScopePath,
+		taskInfo.Name,
+		int32(taskInfo.TaskType),
+		taskInfo.IterationIndex,
+	)
+	if keyErr != nil {
+		return nil, fmt.Errorf("failed to derive task logical key: %w", keyErr)
+	}
+
+	var nestedRunID string
+	if logicalKey != nil && *logicalKey != "" && taskInfo.HasDriverRetryGeneration() {
+		nestedRunIdentityKey, idErr := deriveNestedRunIdentityKey(*logicalKey, *taskInfo.DriverRetryGeneration, taskInfo.DriverType)
+		if idErr != nil {
+			return nil, fmt.Errorf("failed to derive MLflow nested run identity key: %w", idErr)
+		}
+		nestedRunID, err = requestCtx.Client.CreateRunWithTaskIdentity(
+			ctx,
+			h.runtimeCfg.ExperimentID,
+			taskInfo.Name,
+			h.runtimeCfg.ParentRunID,
+			nestedRunIdentityKey,
+			nil,
+		)
+	} else {
+		// No attempt identity to scope recovery to: the task has no canonical
+		// logical key, or the driver cannot report a manual retry generation
+		// yet (#14622). Creating one run per invocation is the pre-#16886
+		// behavior, and it keeps a manual retry from adopting the failed
+		// attempt's nested run. Identity recovery starts once the driver
+		// reports the generation. Passing a fresh IdempotencyTagKey opts into
+		// Client.CreateRun's existing same-process transient recovery.
+		tags := []commonmlflow.Tag{
+			{Key: commonmlflow.ParentRunTagKey, Value: h.runtimeCfg.ParentRunID},
+			{Key: commonmlflow.IdempotencyTagKey, Value: uuid.NewString()},
+		}
+		nestedRunID, err = requestCtx.Client.CreateRun(ctx, h.runtimeCfg.ExperimentID, taskInfo.Name, tags)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to create task-level MLflow run: %v", err)
+		return nil, fmt.Errorf("failed to create task-level MLflow run: %w", err)
+	}
+	if nestedRunID == "" {
+		return nil, fmt.Errorf("failed to create task-level MLflow run: server returned empty run_id")
 	}
 	h.nestedRunID = nestedRunID
 	return &MLflowStartResult{RunID: nestedRunID}, nil
@@ -214,6 +261,36 @@ func (h *MLflowHandler) ApplyCustomProperties(props map[string]string) error {
 		h.nestedRunID = runID
 	}
 	return nil
+}
+
+// nestedRunIdentityVersion versions the MLflow nested-run identity digest
+// encoding independently of TaskStore's TaskLogicalKey (idx_tasks_logical_key).
+const nestedRunIdentityVersion = "v1"
+
+// deriveNestedRunIdentityKey computes a deterministic, versioned SHA-256 hex
+// digest for MLflow nested-run recovery from:
+//   - version prefix ("v1")
+//   - canonical util.TaskLogicalKey (runID, parentTaskID, scopePath, name, taskType, iterationIndex)
+//   - DriverRetryGeneration (int64, advances on manual retry, constant on automatic retry/replay)
+//   - DriverType (string, e.g. "ROOT_DAG", "DAG", "CONTAINER")
+//
+// DriverRetryAttempt is intentionally excluded so automatic retries within the
+// same manual-retry generation reuse the same nested MLflow run.
+func deriveNestedRunIdentityKey(taskLogicalKey string, driverRetryGeneration int64, driverType string) (string, error) {
+	var buf bytes.Buffer
+	for _, s := range []string{nestedRunIdentityVersion, taskLogicalKey, driverType} {
+		if err := binary.Write(&buf, binary.BigEndian, uint32(len(s))); err != nil {
+			return "", err
+		}
+		if _, err := buf.WriteString(s); err != nil {
+			return "", err
+		}
+	}
+	if err := binary.Write(&buf, binary.BigEndian, driverRetryGeneration); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // mapToMetrics converts a map of string to float64 into a slice of MLflow Metric structs.

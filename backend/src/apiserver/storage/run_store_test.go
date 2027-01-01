@@ -1263,10 +1263,10 @@ func TestTerminateRun_EmptyStateHistory(t *testing.T) {
 func TestRunStateHistory_StoredErrorIsReadable(t *testing.T) {
 	db, _, runStore := initializeRunStore()
 	defer db.Close()
-	// Written by earlier versions for a state history entry carrying an error.
+	// A rollback can leave both a legacy empty error and newer status fields in one history.
 	_, err := db.Exec(
 		"UPDATE run_details SET StateHistory = ? WHERE UUID = ?",
-		`[{"State":"FAILED","Error":{}},{"UpdateTimeInSec":1,"State":"RUNNING"}]`, "1")
+		`[{"State":"FAILED","Error":{}},{"UpdateTimeInSec":1,"State":"RUNNING","Attempt":2}]`, "1")
 	require.NoError(t, err)
 	expectedStateHistory := []*model.RuntimeStatus{
 		{State: model.RuntimeStateFailed},

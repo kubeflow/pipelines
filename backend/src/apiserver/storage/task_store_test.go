@@ -1888,6 +1888,16 @@ func TestMergeParameters_NoOverlap(t *testing.T) {
 	assert.True(t, keys["param2"])
 }
 
+func TestMergeParameters_KeepsFieldsFromNewerServer(t *testing.T) {
+	kept := map[string]interface{}{"parameterKey": "kept", "type": "OUTPUT", "value": "a", "futureField": "b"}
+	replaced := map[string]interface{}{"parameterKey": "replaced", "type": "OUTPUT", "value": "old"}
+	update := map[string]interface{}{"parameterKey": "replaced", "type": "OUTPUT", "value": "new"}
+
+	result, err := mergeParameters(model.JSONSlice{kept, replaced}, model.JSONSlice{update})
+	require.NoError(t, err)
+	require.ElementsMatch(t, model.JSONSlice{kept, update}, result)
+}
+
 func TestMergeParameters_WithProducer_NoIteration(t *testing.T) {
 	// Create parameters with producer but no iteration
 	val1, _ := structpb.NewValue("value-from-task1")
@@ -2912,4 +2922,30 @@ func TestLinkedArtifactReuseProductionDatabases(t *testing.T) {
 			require.NotSame(t, first, check(run.Tasks[0]), "independent reads must not share mutable data")
 		})
 	}
+}
+
+func TestTaskLogicalKey_MalformedIterationIndex(t *testing.T) {
+	t.Run("missing scope path returns nil key without parsing iteration index", func(t *testing.T) {
+		key, err := taskLogicalKey(&model.Task{
+			RunUUID:   "run-1",
+			ScopePath: "",
+			Name:      "train",
+			Type:      1,
+			TypeAttrs: model.JSONData{"iterationIndex": "not-an-int"},
+		})
+		require.NoError(t, err)
+		assert.Nil(t, key)
+	})
+
+	t.Run("complete identity returns parse error for malformed iteration index", func(t *testing.T) {
+		key, err := taskLogicalKey(&model.Task{
+			RunUUID:   "run-1",
+			ScopePath: "root.train",
+			Name:      "train",
+			Type:      1,
+			TypeAttrs: model.JSONData{"iterationIndex": "not-an-int"},
+		})
+		require.Error(t, err)
+		assert.Nil(t, key)
+	})
 }
