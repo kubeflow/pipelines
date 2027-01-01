@@ -143,7 +143,7 @@ def parse_parameters(parameters: Optional[str]) -> Dict:
     '--pipeline-parameters',
     type=str,
     default=None,
-    help='The pipeline or component input parameters in JSON dict format.',
+    help='The pipeline or component input parameters as a JSON object.',
 )
 @click.option(
     '--disable-type-check',
