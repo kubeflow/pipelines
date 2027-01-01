@@ -2913,3 +2913,29 @@ func TestLinkedArtifactReuseProductionDatabases(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskLogicalKey_MalformedIterationIndex(t *testing.T) {
+	t.Run("missing scope path returns nil key without parsing iteration index", func(t *testing.T) {
+		key, err := taskLogicalKey(&model.Task{
+			RunUUID:   "run-1",
+			ScopePath: "",
+			Name:      "train",
+			Type:      1,
+			TypeAttrs: model.JSONData{"iterationIndex": "not-an-int"},
+		})
+		require.NoError(t, err)
+		assert.Nil(t, key)
+	})
+
+	t.Run("complete identity returns parse error for malformed iteration index", func(t *testing.T) {
+		key, err := taskLogicalKey(&model.Task{
+			RunUUID:   "run-1",
+			ScopePath: "root.train",
+			Name:      "train",
+			Type:      1,
+			TypeAttrs: model.JSONData{"iterationIndex": "not-an-int"},
+		})
+		require.Error(t, err)
+		assert.Nil(t, key)
+	})
+}

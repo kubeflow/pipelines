@@ -17,11 +17,13 @@ package mlflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -501,6 +503,248 @@ func TestCreateRun_NoIdempotencyTag_CreatedOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "run-once", runID)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "without an idempotency tag the run is created exactly once")
+}
+
+func TestCreateRunWithTaskIdentity_PreCreateHitReusesRunWithoutCreating(t *testing.T) {
+	for _, status := range []string{"RUNNING", "FINISHED", "FAILED", "KILLED"} {
+		t.Run(status, func(t *testing.T) {
+			var createCalls int32
+			var updateCalls int32
+			var searchExpIDs []string
+			var searchFilter string
+			var searchMaxResults int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case pathRunsSearch:
+					var body struct {
+						ExperimentIDs []string `json:"experiment_ids"`
+						Filter        string   `json:"filter"`
+						MaxResults    int      `json:"max_results"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					searchExpIDs = body.ExperimentIDs
+					searchFilter = body.Filter
+					searchMaxResults = body.MaxResults
+					_, _ = fmt.Fprintf(w, `{"runs":[{"info":{"run_id":"existing-run","status":%q}}]}`, status)
+				case pathRunsCreate:
+					atomic.AddInt32(&createCalls, 1)
+					w.WriteHeader(http.StatusInternalServerError)
+				case pathRunsUpdate:
+					atomic.AddInt32(&updateCalls, 1)
+					w.WriteHeader(http.StatusInternalServerError)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c := newTestClient(t, server.URL)
+			runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", nil)
+			require.NoError(t, err)
+			assert.Equal(t, "existing-run", runID)
+			assert.Equal(t, int32(0), atomic.LoadInt32(&createCalls))
+			assert.Equal(t, int32(0), atomic.LoadInt32(&updateCalls), "must not change existing run status")
+			assert.Equal(t, []string{"exp-1"}, searchExpIDs)
+			assert.Equal(t, 2, searchMaxResults)
+			parsed := make(map[string]string)
+			for _, cond := range tagCondition.FindAllStringSubmatch(searchFilter, -1) {
+				parsed[cond[1]] = cond[2]
+			}
+			assert.Equal(t, map[string]string{
+				ParentRunTagKey:      "parent-1",
+				TaskLogicalKeyTagKey: "logical-key-1",
+			}, parsed)
+		})
+	}
+}
+
+func TestCreateRunWithTaskIdentity_MultipleMatchesFailsClosed(t *testing.T) {
+	var createCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1"}},{"info":{"run_id":"r2"}}]}`))
+		case pathRunsCreate:
+			atomic.AddInt32(&createCalls, 1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "matched 2 runs")
+	assert.Empty(t, runID)
+	assert.Equal(t, int32(0), atomic.LoadInt32(&createCalls))
+}
+
+func TestCreateRunWithTaskIdentity_InconclusivePreCreateSearchFailsClosed(t *testing.T) {
+	var createCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			w.WriteHeader(http.StatusBadRequest)
+		case pathRunsCreate:
+			atomic.AddInt32(&createCalls, 1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "task identity search failed")
+	assert.Empty(t, runID)
+	assert.Equal(t, int32(0), atomic.LoadInt32(&createCalls))
+}
+
+func TestCreateRunWithTaskIdentity_ConfirmedAbsentCreatesWithFreshRequestID(t *testing.T) {
+	var mu sync.Mutex
+	var createdTags []map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			_, _ = w.Write([]byte(`{"runs":[]}`))
+		case pathRunsCreate:
+			var body struct {
+				Tags []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"tags"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tags := make(map[string]string, len(body.Tags))
+			for _, tag := range body.Tags {
+				tags[tag.Key] = tag.Value
+			}
+			mu.Lock()
+			createdTags = append(createdTags, tags)
+			id := fmt.Sprintf("run-%d", len(createdTags))
+			mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"run":{"info":{"run_id":%q}}}`, id)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	callerTags := []Tag{{Key: "custom", Value: "v1"}}
+	r1, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", callerTags)
+	require.NoError(t, err)
+	r2, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", callerTags)
+	require.NoError(t, err)
+	assert.Equal(t, "run-1", r1)
+	assert.Equal(t, "run-2", r2)
+	assert.Len(t, callerTags, 1, "must not mutate caller tags")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, createdTags, 2)
+	for _, tags := range createdTags {
+		assert.Equal(t, "v1", tags["custom"])
+		assert.Equal(t, "parent-1", tags[ParentRunTagKey])
+		assert.Equal(t, "logical-key-1", tags[TaskLogicalKeyTagKey])
+		assert.Equal(t, "logical-key-1", tags[IdempotencyTagKey])
+		assert.NotEmpty(t, tags[CreateRequestTagKey])
+	}
+	assert.NotEqual(t, createdTags[0][CreateRequestTagKey], createdTags[1][CreateRequestTagKey])
+}
+
+func TestCreateRunWithTaskIdentity_TransientCreateRecoversByTaskIdentity(t *testing.T) {
+	restore := idempotentRetryInitialBackoff
+	idempotentRetryInitialBackoff = time.Millisecond
+	defer func() { idempotentRetryInitialBackoff = restore }()
+
+	var mu sync.Mutex
+	var committed bool
+	createCalls := 0
+	searchCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			mu.Lock()
+			searchCalls++
+			found := committed
+			mu.Unlock()
+			if found {
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"recovered-run","status":"RUNNING"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"runs":[]}`))
+		case pathRunsCreate:
+			mu.Lock()
+			createCalls++
+			committed = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "recovered-run", runID)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, createCalls)
+	assert.Equal(t, 2, searchCalls)
+}
+
+func TestCreateRunWithTaskIdentity_NextPageTokenFailsClosed(t *testing.T) {
+	var createCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1","status":"RUNNING"}}],"next_page_token":"page-2"}`))
+		case pathRunsCreate:
+			atomic.AddInt32(&createCalls, 1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent-1", "logical-key-1", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "next_page_token")
+	assert.Empty(t, runID)
+	assert.Equal(t, int32(0), atomic.LoadInt32(&createCalls))
+}
+
+func TestCreateRunWithTaskIdentity_EscapesSingleQuotesInFilter(t *testing.T) {
+	var capturedFilter string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathRunsSearch:
+			var body struct {
+				Filter string `json:"filter"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedFilter = body.Filter
+			_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"existing-run","status":"RUNNING"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestClient(t, server.URL)
+	runID, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "task", "parent'1", "key'1", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "existing-run", runID)
+	assert.Equal(t, "tags.`mlflow.parentRunId` = 'parent''1' AND tags.`mlflow.kfp.taskLogicalKey` = 'key''1'", capturedFilter)
 }
 
 func TestCreateRun_Success(t *testing.T) {
@@ -1119,4 +1363,298 @@ func TestGetExperimentByName_RetriesClientTimeoutWithFreshRequest(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, "77", exp.ID)
 	assert.GreaterOrEqual(t, atomic.LoadInt32(&calls), int32(2), "the per-call timeout must be retried with a fresh request")
+}
+
+func TestSearchRuns_NullResponseFailsClosed(t *testing.T) {
+	for _, body := range []string{"null", "  null\n"} {
+		t.Run(strings.TrimSpace(body), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			resp, err := c.SearchRuns(context.Background(), []string{"exp-1"}, "tags.`k` = 'v'", 2, "")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "top-level JSON null")
+			assert.Nil(t, resp)
+		})
+	}
+}
+
+func TestCreateRunWithTaskIdentity_BodyReadErrorRecoversCommittedRun(t *testing.T) {
+	tests := []struct {
+		name          string
+		secondSearch  func(w http.ResponseWriter)
+		wantRunID     string
+		wantErrSubstr string
+		wantReadErr   bool
+	}{
+		{
+			name: "recovers committed run",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-committed-1","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-committed-1",
+		},
+		{
+			name: "recovery search failure wraps original error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error_code":"INVALID_PARAMETER_VALUE","message":"bad filter"}`))
+			},
+			wantErrSubstr: "task identity lookup could not confirm",
+			wantReadErr:   true,
+		},
+		{
+			name: "no match returns original body-read error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[]}`))
+			},
+			wantErrSubstr: "failed to read response body",
+			wantReadErr:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var createCalls, searchCalls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/search":
+					n := atomic.AddInt32(&searchCalls, 1)
+					if n == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"runs":[]}`))
+						return
+					}
+					tc.secondSearch(w)
+				case "/api/2.0/mlflow/runs/create":
+					atomic.AddInt32(&createCalls, 1)
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+						return
+					}
+					conn, buf, err := hj.Hijack()
+					if err != nil {
+						return
+					}
+					_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"run\":{\"info\":{\"run_id\":\"nested-comm")
+					_ = buf.Flush()
+					_ = conn.Close()
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			got, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "train", "parent-1", "logical-key-1", nil)
+			assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "must not issue a second create request")
+			assert.Equal(t, int32(2), atomic.LoadInt32(&searchCalls), "must perform pre-create and recovery searches")
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				if tc.wantReadErr {
+					var readErr *responseBodyReadError
+					assert.ErrorAs(t, err, &readErr)
+				}
+				assert.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantRunID, got)
+			}
+		})
+	}
+}
+
+func TestCreateRunWithTaskIdentity_EmptyRunIDResponseRecoversOrFailsClosed(t *testing.T) {
+	tests := []struct {
+		name          string
+		createBody    string
+		secondSearch  func(w http.ResponseWriter)
+		wantRunID     string
+		wantErrSubstr string
+	}{
+		{
+			name:       "empty object with one matching run recovers ID",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-recovered-1","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-recovered-1",
+		},
+		{
+			name:       "null body with one matching run recovers ID",
+			createBody: `null`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-recovered-2","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-recovered-2",
+		},
+		{
+			name:       "empty object with no matching run returns error",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[]}`))
+			},
+			wantErrSubstr: "received empty run_id and task identity lookup found no matching run",
+		},
+		{
+			name:       "null body with ambiguous matches returns error",
+			createBody: `null`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1"}},{"info":{"run_id":"r2"}}]}`))
+			},
+			wantErrSubstr: "matched 2 runs",
+		},
+		{
+			name:       "search failure after empty run_id returns error",
+			createBody: `{}`,
+			secondSearch: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error_code":"INVALID_PARAMETER_VALUE","message":"bad filter"}`))
+			},
+			wantErrSubstr: "task identity lookup could not confirm the run's state",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var createCalls, searchCalls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/search":
+					n := atomic.AddInt32(&searchCalls, 1)
+					if n == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"runs":[]}`))
+						return
+					}
+					tc.secondSearch(w)
+				case "/api/2.0/mlflow/runs/create":
+					atomic.AddInt32(&createCalls, 1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.createBody))
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			got, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "train", "parent-1", "logical-key-1", nil)
+			assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "must not issue a second create request")
+			assert.Equal(t, int32(2), atomic.LoadInt32(&searchCalls), "must perform pre-create and recovery searches")
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				assert.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantRunID, got)
+			}
+		})
+	}
+}
+
+func TestCreateRunWithTaskIdentity_InvalidJSONCreateResponseRecoversOrFailsClosed(t *testing.T) {
+	tests := []struct {
+		name          string
+		secondSearch  func(w http.ResponseWriter)
+		wantRunID     string
+		wantErrSubstr string
+	}{
+		{
+			name: "invalid JSON with one matching run recovers ID",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"nested-recovered-json-1","status":"RUNNING"}}]}`))
+			},
+			wantRunID: "nested-recovered-json-1",
+		},
+		{
+			name: "invalid JSON with no matching run returns parse error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[]}`))
+			},
+			wantErrSubstr: "failed to parse CreateRun response",
+		},
+		{
+			name: "invalid JSON with ambiguous matches returns error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"runs":[{"info":{"run_id":"r1"}},{"info":{"run_id":"r2"}}]}`))
+			},
+			wantErrSubstr: "matched 2 runs",
+		},
+		{
+			name: "invalid JSON with search failure returns wrapped error",
+			secondSearch: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error_code":"INVALID_PARAMETER_VALUE","message":"bad filter"}`))
+			},
+			wantErrSubstr: "task identity lookup could not confirm the run's state",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var createCalls, searchCalls int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/2.0/mlflow/runs/search":
+					n := atomic.AddInt32(&searchCalls, 1)
+					if n == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"runs":[]}`))
+						return
+					}
+					tc.secondSearch(w)
+				case "/api/2.0/mlflow/runs/create":
+					atomic.AddInt32(&createCalls, 1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{not-valid-json`))
+				default:
+					http.Error(w, "unexpected path", http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			c, err := NewClient(Config{Endpoint: server.URL})
+			require.NoError(t, err)
+
+			got, err := c.CreateRunWithTaskIdentity(context.Background(), "exp-1", "train", "parent-1", "logical-key-1", nil)
+			assert.Equal(t, int32(1), atomic.LoadInt32(&createCalls), "must not issue a second create request")
+			assert.Equal(t, int32(2), atomic.LoadInt32(&searchCalls), "must perform pre-create and recovery searches")
+			if tc.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrSubstr)
+				var parseErr *createRunParseError
+				assert.ErrorAs(t, err, &parseErr)
+				assert.Empty(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantRunID, got)
+			}
+		})
+	}
 }
