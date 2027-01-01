@@ -17,6 +17,7 @@ package util
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,32 @@ const (
 	minute = 60 * second
 	hour   = 60 * minute
 )
+
+func TestParseCronRejectsEmptyFields(t *testing.T) {
+	for i := range 6 {
+		fields := []string{"0", "0", "12", "*", "*", "*"}
+		fields[i] = ","
+		_, err := ParseCron(strings.Join(fields, " "))
+		assert.ErrorContains(t, err, fmt.Sprintf("empty cron field %d", i+1))
+	}
+}
+
+func TestParseCronPreservesSchedules(t *testing.T) {
+	for _, expression := range []string{"1 * * * *", "0 15,45 9 * JAN MON-FRI", "@daily", "@every 90m"} {
+		want, err := cron.Parse(expression)
+		assert.NoError(t, err, expression)
+		got, err := ParseCron(expression)
+		assert.NoError(t, err, expression)
+		assert.Equal(t, want, got, expression)
+	}
+}
+
+func TestCronSchedule_EmptyCronField(t *testing.T) {
+	schedule := NewCronSchedule(&swfapi.CronSchedule{Cron: "0 0 12 1 * ,"})
+	start := time.Unix(0, 0).UTC()
+	assert.Equal(t, maxTime.UTC(), schedule.GetNextScheduledTime(nil, start, time.UTC))
+	assert.Equal(t, maxTime.UTC(), schedule.GetNextScheduledTimeNoCatchup(nil, start, start, time.UTC))
+}
 
 func TestCronSchedule_getNextScheduledTime_Cron_StartDate_EndDate(t *testing.T) {
 	// First job.
