@@ -670,6 +670,8 @@ class TestValidateBundledArtifactType(parameterized.TestCase):
             {'type_': 'system.Artifact@0.0.1'},
             {'type_': 'system.Dataset@2.0.1'},
             {'type_': 'google.Model@2.0.0'},
+            {'type_': 'system.Dataset@0.0.1'},
+            {'type_': 'google.Model@0.0.1'},
         ]
     )
     def test_valid(self, type_: str):
@@ -699,6 +701,8 @@ class TestValidateBundledArtifactType(parameterized.TestCase):
             {'type_': 'google@0.0.1'},
             {'type_': 'other@0.0.1'},
             {'type_': 'Artifact@0.0.1'},
+            {'type_': 'system.@0.0.1'},
+            {'type_': 'google.@0.0.1'},
         ]
     )
     def test_one_part_schema_title(self, type_: str):
