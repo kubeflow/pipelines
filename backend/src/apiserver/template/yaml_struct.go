@@ -29,7 +29,7 @@ func pipelineYAMLMap[K comparable](fields map[K]any, depth int) *structpb.Struct
 		if !ok || !utf8.ValidString(key) {
 			return nil
 		}
-		field := pipelineYAMLValue(v, depth-1)
+		field := pipelineYAMLValue[K](v, depth-1)
 		if field == nil {
 			return nil
 		}
@@ -38,19 +38,20 @@ func pipelineYAMLMap[K comparable](fields map[K]any, depth int) *structpb.Struct
 	return result
 }
 
-func pipelineYAMLValue(value any, depth int) *structpb.Value {
+func pipelineYAMLValue[K comparable](value any, depth int) *structpb.Value {
 	if depth <= 0 {
 		return nil
 	}
 	switch v := value.(type) {
-	case map[string]any:
-		fields := pipelineYAMLMap(v, depth-1)
-		if fields == nil {
+	case map[string]any, map[any]any:
+		// Uploads decode into string-keyed maps. A tagged key can produce
+		// map[any]any even when the key decodes to a string. Leave those maps
+		// to encoding/json. Stored YAML uses map[any]any throughout.
+		nested, ok := v.(map[K]any)
+		if !ok {
 			return nil
 		}
-		return structpb.NewStructValue(fields)
-	case map[any]any:
-		fields := pipelineYAMLMap(v, depth-1)
+		fields := pipelineYAMLMap(nested, depth-1)
 		if fields == nil {
 			return nil
 		}
@@ -61,7 +62,7 @@ func pipelineYAMLValue(value any, depth int) *structpb.Value {
 		}
 		values := make([]*structpb.Value, len(v))
 		for i, elem := range v {
-			values[i] = pipelineYAMLValue(elem, depth-2)
+			values[i] = pipelineYAMLValue[K](elem, depth-2)
 			if values[i] == nil {
 				return nil
 			}

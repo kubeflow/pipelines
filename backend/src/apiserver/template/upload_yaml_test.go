@@ -16,8 +16,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const uploadHeader = "schemaVersion: 2.1.0\npipelineInfo: {name: demo}\nroot: {}\n"
-
 func sharedExecutorYAML(references int) []byte {
 	var doc strings.Builder
 	doc.WriteString(uploadHeader + "deploymentSpec:\n  executors:\n    train: &task\n      container:\n        image: example/image\n        args: [\"")
@@ -64,6 +62,8 @@ func TestUploadYAMLDeploymentCompatibility(t *testing.T) {
 		{"numeric values", "deploymentSpec: {a: &ref [9007199254740993, 18446744073709551615, -1, 0.25, -0.0], b: *ref}"},
 		{"time", "deploymentSpec: {a: &ref 2020-03-11, b: *ref}"},
 		{"non-string key", "deploymentSpec: {a: &ref {1: first, false: second}, b: *ref}"},
+		{"tagged key", taggedKeyDeployment},
+		{"tagged key inside list", taggedKeyListDeployment},
 		{"not finite", "deploymentSpec: {a: &ref .inf, b: *ref}"},
 		{"nan", "deploymentSpec: {a: &ref .nan, b: *ref}"},
 		{"duplicate names", "deploymentSpec: &ref {a: text}\ndeployment_spec: *ref"},

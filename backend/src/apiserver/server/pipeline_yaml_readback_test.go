@@ -65,6 +65,14 @@ func TestStoredPipelineYAMLAllocations(t *testing.T) {
 	}
 }
 
+func TestStoredPipelineYAMLTaggedKey(t *testing.T) {
+	const doc = "deploymentSpec: {a: &x [{!!binary a2V5: value}], b: *x}\n"
+	got, err := anchoredPipelineSpec(doc)
+	require.NoError(t, err)
+	require.NotNil(t, got, "stored YAML should still convert interface-keyed maps directly")
+	require.True(t, proto.Equal(legacyYAMLStruct(t, doc), got))
+}
+
 func TestStoredPipelineYAMLCompatibility(t *testing.T) {
 	for _, doc := range []string{
 		storedPipelineYAML(3),
