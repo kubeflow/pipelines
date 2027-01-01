@@ -19,6 +19,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from typing import List
 from unittest import mock
 
@@ -462,6 +463,19 @@ def my_pipeline(count: int = 5) -> None:
                 self.assertIn('--pipeline-parameters', result.output)
                 self.assertIn('JSON object', result.output)
                 self.assertFalse(os.path.exists(output_file))
+
+    def test_non_object_pipeline_parameters_preserve_existing_output(
+        self,
+    ) -> None:
+        output_file = Path(self.temp_dir.name, 'pipeline.yaml')
+        original = b'previous: output\n'
+        output_file.write_bytes(original)
+        args = self.pipeline_parameter_args(str(output_file))
+
+        result = self.invoke([*args, 'null'])
+
+        self.assertEqual(output_file.read_bytes(), original)
+        self.assertEqual(result.exit_code, 2, result.output)
 
     def test_compile_with_caching_flag_enabled(self):
         temp_pipeline = self.create_pipeline_file()
