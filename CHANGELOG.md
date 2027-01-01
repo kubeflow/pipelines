@@ -4,6 +4,34 @@ Changelog
 
 ### Upgrade notes
 
+- **Breaking change for HTTP clients that reuse API responses.** The JSON
+  gateway now returns HTTP 400 for requests containing typed protobuf error
+  details (entries in `error.details` with an `@type`). For example,
+  `POST /apis/v2/runs` and `POST /apis/v2beta1/runs` previously accepted a
+  run copied from a response with these details. Both routes now reject the
+  request before creating a run.
+
+  Error details describe a previous failure. Run creation does not use them,
+  yet the gateway would look up and decode any protobuf type the client named
+  in those details. Rejecting them avoids unnecessary decoding against the
+  server’s full type registry.
+
+  **Before upgrading**, build each run request from input fields. If you
+  start from a response, drop output fields including `error`, `state_history`
+  and `tasks`. Removing only the top-level `error.details` can still leave
+  typed details in `state_history[].error.details` or
+  `tasks[].state_history[].error.details`.
+
+  This rule applies to all HTTP JSON writes, including task creation,
+  updates and batch updates. When writing task history, keep the states,
+  timestamps, `error.code` and `error.message`. Omit typed entries from
+  each `state_history[].error.details` list. The same rule applies to
+  `error.details` in pipelines, pipeline versions and recurring runs.
+
+  Responses can still include typed details. Ordinary `@type` keys in a
+  pipeline specification, runtime parameters and plugin inputs remain
+  valid. The gRPC API is unchanged.
+
 - **Pagination during upgrades** An older server may have kept only one
   predicate when an artifact list request used different filters for `id`
   and `artifact_id`. Resending both filters with that page token can now
