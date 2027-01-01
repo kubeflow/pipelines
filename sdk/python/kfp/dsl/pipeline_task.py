@@ -311,8 +311,8 @@ def _validate_static_value(value: Any, method_name: str) -> None:
         value, pipeline_channel.PipelineChannel
     ) or pipeline_channel.extract_pipeline_channels_from_any(value):
         raise ValueError(
-            f'{method_name} only supports static values, but got {str(value)!r}, '
-            'which references a pipeline parameter, loop item or task output. '
+            f'{method_name} only supports static values, but the value '
+            'references a pipeline parameter, loop item or task output. '
             'Pass dynamic values to the component as inputs instead.'
         )
 

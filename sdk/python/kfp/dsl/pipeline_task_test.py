@@ -523,6 +523,28 @@ class PipelineTaskTest(parameterized.TestCase):
                                 make_value(stage, item, upstream.output),
                             )
 
+    def test_set_env_variable_rejects_oneof(self):
+
+        @dsl.component
+        def emit() -> str:
+            return 'x'
+
+        @dsl.component
+        def show():
+            pass
+
+        with self.assertRaisesRegex(
+                ValueError, 'set_env_variable only supports static values'):
+
+            @dsl.pipeline
+            def my_pipeline(stage: str = 'dev'):
+                with dsl.If(stage == 'dev'):
+                    first = emit()
+                with dsl.Else():
+                    second = emit()
+                show().set_env_variable(
+                    'TARGET', dsl.OneOf(first.output, second.output))
+
     def test_set_env_variable_keeps_static_values(self):
 
         @dsl.component
