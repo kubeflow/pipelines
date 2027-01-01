@@ -156,6 +156,36 @@ func TestReportWorkflow(t *testing.T) {
 	assert.NotNil(t, run)
 }
 
+func TestReportWorkflow_ResourceQuantities(t *testing.T) {
+	for name, multiUser := range map[string]bool{"single user": false, "authorized multi user": true} {
+		t.Run(name, func(t *testing.T) {
+			defer viper.Set(common.MultiUserMode, viper.Get(common.MultiUserMode))
+			viper.Set(common.MultiUserMode, multiUser)
+			ctx := t.Context()
+			if multiUser {
+				ctx = userContext()
+			}
+			clients, manager, run := initWithOneTimeRun(t)
+			defer clients.Close()
+			server := NewReportServer(manager)
+			live, err := clients.ExecClient().Execution(run.Namespace).Get(ctx, run.K8SName, metav1.GetOptions{})
+			require.NoError(t, err)
+			meta, err := json.Marshal(live.ExecutionObjectMeta())
+			require.NoError(t, err)
+			report := func(cpu string) error {
+				manifest := `{"metadata":` + string(meta) + `,"spec":{"templates":[{"container":{
+					"resources":{"requests":{"cpu":"` + cpu + `","memory":"1.5Gi"}}
+				}}]}}`
+				_, err := server.ReportWorkflow(ctx, &api.ReportWorkflowRequest{Workflow: manifest})
+				return err
+			}
+			err = report("invalid")
+			require.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), "got %v", err)
+			require.NoError(t, report("1e-12"))
+		})
+	}
+}
+
 func TestReportWorkflow_DoesNotPersistTasksFromStalePreTerminationSnapshot(t *testing.T) {
 	clientManager, resourceManager, run := initWithOneTimeRun(t)
 	defer clientManager.Close()

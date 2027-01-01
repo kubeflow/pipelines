@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/golang/glog"
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	applyv1 "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type FakePodClient struct{}
@@ -48,6 +50,11 @@ func (FakePodClient) UpdateStatus(context.Context, *corev1.Pod, v1.UpdateOptions
 
 func (FakePodClient) Delete(ctx context.Context, name string, options v1.DeleteOptions) error {
 	return nil
+}
+
+func (FakePodClient) DeleteWithResult(context.Context, string, v1.DeleteOptions) (v1.APIResult, error) {
+	status := &v1.Status{Status: v1.StatusSuccess, Code: http.StatusOK}
+	return k8stesting.FakeAPIResult{Obj: status, Code: http.StatusOK}, nil
 }
 
 func (FakePodClient) DeleteCollection(ctx context.Context, options v1.DeleteOptions, listOptions v1.ListOptions) error {
@@ -100,6 +107,10 @@ func (FakePodClient) UpdateResize(ctx context.Context, podName string, pod *core
 	return nil, nil
 }
 
+func (c FakePodClient) UpdateDynamic(ctx context.Context, _ string, pod *corev1.Pod, opts v1.UpdateOptions) (*corev1.Pod, error) {
+	return c.Update(ctx, pod, opts)
+}
+
 type FakeBadPodClient struct {
 	FakePodClient
 }
@@ -117,4 +128,9 @@ func (c FakePodClientWithPod) Get(ctx context.Context, name string, options v1.G
 
 func (FakeBadPodClient) Delete(ctx context.Context, name string, options v1.DeleteOptions) error {
 	return errors.New("failed to delete pod")
+}
+
+func (c FakeBadPodClient) DeleteWithResult(ctx context.Context, name string, options v1.DeleteOptions) (v1.APIResult, error) {
+	err := c.Delete(ctx, name, options)
+	return k8stesting.FakeAPIResult{Err: err}, err
 }

@@ -15,6 +15,7 @@
 package argocompiler_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -339,6 +340,25 @@ func TestGetWorkspacePVC(t *testing.T) {
 
 func stringPtr(s string) *string {
 	return &s
+}
+
+func TestGetWorkspacePVC_EquivalentDecimalScales(t *testing.T) {
+	// Moving the decimal point and compensating in the exponent must not
+	// change the requested size or make a valid workspace fail to compile.
+	zeros := strings.Repeat("0", 256)
+	opts := &argocompiler.Options{DefaultWorkspace: &k8score.PersistentVolumeClaimSpec{
+		AccessModes: []k8score.PersistentVolumeAccessMode{k8score.ReadWriteOnce},
+	}}
+	for _, size := range []string{"1.5G", "0." + zeros + "15e266", "15" + zeros + "e-248"} {
+		pvc, err := argocompiler.GetWorkspacePVC(&pipelinespec.WorkspaceConfig{Size: size}, opts)
+		if err != nil {
+			t.Fatalf("GetWorkspacePVC(%q): %v", size, err)
+		}
+		got := pvc.Spec.Resources.Requests.Storage()
+		if !got.Equal(resource.MustParse("1500M")) {
+			t.Errorf("GetWorkspacePVC(%q) requested %s, want 1500M", size, got)
+		}
+	}
 }
 
 func TestGetWorkspacePVC_EdgeCases(t *testing.T) {
