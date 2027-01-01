@@ -15,6 +15,8 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +40,22 @@ type TransferService interface {
 	AuthorizeTransfer(context.Context, string, bool) error
 	ExportTransfer(context.Context, string, transfer.ExportOptions) ([]byte, error)
 	ImportTransfer(context.Context, string, []byte, transfer.ImportOptions) (transfer.Summary, error)
+}
+
+// A prepared export supports Content-Length and validation before streaming.
+type streamingTransferExporter interface {
+	PrepareTransferExport(context.Context, string, transfer.ExportOptions) (transfer.Archive, error)
+}
+
+func (s *TransferServer) exportArchive(ctx context.Context, namespace string, options transfer.ExportOptions) (transfer.Archive, error) {
+	if exporter, ok := s.service.(streamingTransferExporter); ok {
+		return exporter.PrepareTransferExport(ctx, namespace, options)
+	}
+	data, err := s.service.ExportTransfer(ctx, namespace, options)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(data), nil
 }
 
 // The API server's ResourceManager can decode directly from the request.
@@ -137,54 +155,74 @@ func (s *TransferServer) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.active }()
-	data, err := s.service.ExportTransfer(ctx, r.URL.Query().Get("namespace"), *options)
+	archive, err := s.exportArchive(ctx, r.URL.Query().Get("namespace"), *options)
 	if err != nil {
 		transferServiceError(w, err)
 		return
 	}
-	if int64(len(data)) > s.maxArchiveBytes {
+	if archive.Size() > s.maxArchiveBytes {
 		writeTransferError(w, http.StatusRequestEntityTooLarge, "Metadata exceeds the archive limit. Export a smaller completed-history date range")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="kfp-transfer.json"`)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	if err := writeTransferArchive(ctx, w, data); err != nil {
+	w.Header().Set("Content-Length", strconv.FormatInt(archive.Size(), 10))
+	if err := writeTransferArchive(ctx, w, archive); err != nil {
 		glog.Warningf("Transfer download interrupted: %v", err)
 	}
 }
 
-// Keep one archive in memory until the download finishes. Interrupt a blocked
-// write without extending an existing server deadline or timing out the whole download.
-func writeTransferArchive(ctx context.Context, w http.ResponseWriter, data []byte) error {
-	const (
-		chunkSize    = 32 << 10
-		writeTimeout = 2 * time.Minute
-	)
+// Keep the write timeout active through the final flush. Progress renews the
+// timeout without extending a shorter deadline already set by the server.
+func writeTransferArchive(ctx context.Context, w http.ResponseWriter, archive io.WriterTo) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer interruptResponseWrites(ctx, w)()
-	timer := time.AfterFunc(writeTimeout, cancel)
+	timer := time.AfterFunc(transferWriteTimeout, cancel)
 	defer timer.Stop()
-
 	w.WriteHeader(http.StatusOK)
+	// Coalesce small writes from the JSON encoder. Large records still pass
+	// through downloadWriter in chunks so cancellation can interrupt a write.
+	buffer := bufio.NewWriterSize(&downloadWriter{ctx: ctx, dst: w, timer: timer}, transferChunkSize)
+	if _, err := archive.WriteTo(buffer); err != nil {
+		return err
+	}
+	if err := buffer.Flush(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w).Flush()
+}
+
+const (
+	transferChunkSize    = 32 << 10
+	transferWriteTimeout = 2 * time.Minute
+)
+
+type downloadWriter struct {
+	ctx   context.Context
+	dst   io.Writer
+	timer *time.Timer
+}
+
+func (w *downloadWriter) Write(data []byte) (int, error) {
+	written := 0
 	for len(data) > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
+		if err := w.ctx.Err(); err != nil {
+			return written, err
 		}
-		chunk := data[:min(len(data), chunkSize)]
-		n, err := w.Write(chunk)
+		chunk := data[:min(len(data), transferChunkSize)]
+		n, err := w.dst.Write(chunk)
+		written += n
 		if err != nil {
-			return err
+			return written, err
 		}
 		if n != len(chunk) {
-			return io.ErrShortWrite
+			return written, io.ErrShortWrite
 		}
 		data = data[n:]
-		timer.Reset(writeTimeout)
+		w.timer.Reset(transferWriteTimeout)
 	}
-	// Flush buffered bytes while cancellation and the write timeout can still interrupt the socket write.
-	return http.NewResponseController(w).Flush()
+	return written, nil
 }
 
 // Import validates by default. Publication requires the explicit dry_run=false
