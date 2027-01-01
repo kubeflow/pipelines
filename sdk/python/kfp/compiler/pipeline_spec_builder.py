@@ -1767,10 +1767,15 @@ def _verify_container_override(
     if expected is None or input_value is None:
         return
 
-    # The verifier cannot infer a parameter type for tuples.
-    if isinstance(input_value, tuple):
+    # Match the serializer's isinstance checks, including bool before int.
+    # The verifier only needs the exact builtin type, not the contents.
+    for builtin in (bool, str, int, float, dict, list):
+        if isinstance(input_value, builtin):
+            input_value = builtin()
+            break
+    else:
         message = (
-            f'Pipeline parameter {input_name!r}: got a tuple, '
+            f'Pipeline parameter {input_name!r}: got {type(input_value).__name__}, '
             f'expected {type_utils.get_parameter_type_name(expected)}. '
             f'Pass a {expected.lower()} instead.'
         )
@@ -1778,13 +1783,6 @@ def _verify_container_override(
             raise type_utils.InconsistentTypeException(message)
         warnings.warn(message, type_utils.InconsistentTypeWarning, stacklevel=2)
         return
-
-    # Match the serializer's isinstance checks, including bool before int.
-    # The verifier only needs the exact builtin type, not the contents.
-    for builtin in (bool, str, int, float, dict, list):
-        if isinstance(input_value, builtin):
-            input_value = builtin()
-            break
 
     type_utils.verify_type_compatibility(
         given_value=input_value,
@@ -1814,7 +1812,11 @@ def modify_pipeline_spec_with_override(
     Returns:
         The modified PipelineSpec copy.
     Raises:
-        ValueError: If a parameter is passed to the compiler that is not a component input.
+        type_utils.InconsistentTypeException: If type checking is enabled and
+            an override does not match a list or dictionary input.
+        ValueError: If a parameter is unknown, violates a Literal constraint,
+            or cannot be serialized.
+        NotImplementedError: If an artifact input is overridden.
     """
     pipeline_spec_new = pipeline_spec_pb2.PipelineSpec()
     pipeline_spec_new.CopyFrom(pipeline_spec)
