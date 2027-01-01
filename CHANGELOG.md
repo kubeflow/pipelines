@@ -35,12 +35,18 @@ Changelog
   assumed. See [compatibility and remaining limits](frontend/README.md#multi-user-artifact-ownership).
 
 
-- **Argo variables in component text:** Command arguments and environment
-  values now reach the component as written. Argo previously replaced variables
-  such as `{{workflow.name}}` and `{{pod.name}}` in that text. If a component
-  relied on this, pass `dsl.PIPELINE_JOB_RESOURCE_NAME_PLACEHOLDER` as a
-  component input for the workflow name, and read the `KFP_POD_NAME`
-  environment variable for the pod name. KFP placeholders are unaffected.
+- **Argo variables in pod spec patches** Argo no longer substitutes variables
+  anywhere in the driver-generated `podSpecPatch`. Text such as
+  `{{workflow.name}}` stays literal in component images, commands, arguments,
+  environment values and Kubernetes settings such as PVC claim names and
+  node selectors. This can leave an invalid image reference or a claim name
+  that matches no PVC.
+
+  Pass the value through a component or pipeline input where the field
+  supports it. Otherwise, specify a concrete value. To use the workflow name
+  in component code, pass `dsl.PIPELINE_JOB_RESOURCE_NAME_PLACEHOLDER` as a
+  component input. For the pod name, read the `KFP_POD_NAME` environment
+  variable. KFP placeholders still work.
 
 - **Run retention:** required indexes are now prepared automatically in the
   background when retention is enabled; no ordinary manual SQL step is needed.
