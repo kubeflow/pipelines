@@ -129,6 +129,7 @@ func TestMigrationRejectsUnreadableLegacyTaskHistory(t *testing.T) {
 		{name: "scalar", history: "[1]", skip: true},
 		{name: "null entry", history: "[null]", skip: true},
 		{name: "invalid timestamp", history: `[{"updateTime":"invalid","state":"FAILED"}]`, skip: true},
+		{name: "unknown field", history: `[{"state":"FAILED","attempt":2}]`, skip: true},
 		{name: "invalid outer object", history: "{}", skip: true},
 		{name: "null history", history: "null"},
 		{name: "empty history", history: "[]"},

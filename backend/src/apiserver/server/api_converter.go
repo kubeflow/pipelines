@@ -1614,7 +1614,7 @@ func jsonToPluginsOutput(jsonStr *string) (map[string]*apiv2.PluginOutput, error
 	result := make(map[string]*apiv2.PluginOutput, len(raw))
 	for k, v := range raw {
 		po := &apiv2.PluginOutput{}
-		if err := protojson.Unmarshal(v, po); err != nil {
+		if err := model.UnmarshalStoredProto(v, po); err != nil {
 			return nil, fmt.Errorf("unmarshal plugins_output[%q]: %w", k, err)
 		}
 		result[k] = po

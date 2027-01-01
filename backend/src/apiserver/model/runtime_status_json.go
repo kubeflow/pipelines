@@ -37,16 +37,16 @@ func (s RuntimeStatus) MarshalJSON() ([]byte, error) {
 // into an error interface, while preserving RPC codes, messages and details.
 func (s *RuntimeStatus) UnmarshalJSON(data []byte) error {
 	var value runtimeStatusJSON
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&value); err != nil {
+	// Rollbacks must read history written by a newer API server. Allow extra
+	// status fields, but keep the nested RPC error validation strict.
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
 	result := RuntimeStatus{UpdateTimeInSec: value.UpdateTimeInSec, State: value.State}
 	raw := bytes.TrimSpace(value.Error)
 	if len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
 		rpc := &statuspb.Status{}
-		decoder = json.NewDecoder(bytes.NewReader(raw))
+		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(rpc); err != nil {
 			// Also accept the standard protobuf JSON representation of known Any types.

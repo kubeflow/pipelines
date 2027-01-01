@@ -333,6 +333,13 @@ func ProtoMessageToJSONData(msg proto.Message) (JSONData, error) {
 	return m, nil
 }
 
+// UnmarshalStoredProto decodes protobuf JSON read from the database. Rollbacks
+// must read rows written by a newer API server, so unknown fields are ignored.
+// Do not use it to validate requests.
+func UnmarshalStoredProto(data []byte, msg proto.Message) error {
+	return protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(data, msg)
+}
+
 // JSONSliceToProtoSlice converts a JSONSlice (i.e., []interface{}) into a slice
 // of protobuf messages. Provide a constructor for T so we can allocate a new
 // concrete message for each element.
@@ -352,7 +359,7 @@ func JSONSliceToProtoSlice[T proto.Message](in JSONSlice, newT func() T) ([]T, e
 			return nil, err
 		}
 		msg := newT()
-		if err := protojson.Unmarshal(b, msg); err != nil {
+		if err := UnmarshalStoredProto(b, msg); err != nil {
 			return nil, err
 		}
 		out = append(out, msg)
@@ -372,7 +379,7 @@ func JSONDataToProtoMessage[T proto.Message](data JSONData, newT func() T) (T, e
 		return zero, err
 	}
 	msg := newT()
-	if err := protojson.Unmarshal(b, msg); err != nil {
+	if err := UnmarshalStoredProto(b, msg); err != nil {
 		return zero, err
 	}
 	return msg, nil
