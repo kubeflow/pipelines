@@ -507,6 +507,84 @@ class PipelineTaskTest(parameterized.TestCase):
         task.set_env_variable('env_name', 'env_value')
         self.assertEqual({'env_name': 'env_value'}, task.container_spec.env)
 
+    def test_set_env_variable_rejects_pipeline_channels(self):
+
+        @dsl.component
+        def emit() -> str:
+            return 'x'
+
+        @dsl.component
+        def show():
+            pass
+
+        cases = {
+            'direct': lambda stage, item, out: stage,
+            'direct loop item': lambda stage, item, out: item,
+            'direct task output': lambda stage, item, out: out,
+            'parameter': lambda stage, item, out: f'env-{stage}',
+            'loop item': lambda stage, item, out: f'env-{item}',
+            'task output': lambda stage, item, out: f'env-{out}',
+        }
+        for case, make_value in cases.items():
+            with self.subTest(case):
+                with self.assertRaisesRegex(
+                    ValueError, 'set_env_variable only supports static values'
+                ):
+
+                    @dsl.pipeline
+                    def my_pipeline(stage: str = 'dev'):
+                        upstream = emit()
+                        with dsl.ParallelFor(['a', 'b']) as item:
+                            show().set_env_variable(
+                                'TARGET',
+                                make_value(stage, item, upstream.output),
+                            )
+
+    def test_set_env_variable_rejects_oneof(self):
+
+        @dsl.component
+        def emit() -> str:
+            return 'x'
+
+        @dsl.component
+        def show():
+            pass
+
+        with self.assertRaisesRegex(
+            ValueError, 'set_env_variable only supports static values'
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(stage: str = 'dev'):
+                with dsl.If(stage == 'dev'):
+                    first = emit()
+                with dsl.Else():
+                    second = emit()
+                show().set_env_variable(
+                    'TARGET', dsl.OneOf(first.output, second.output)
+                )
+
+    def test_set_env_variable_keeps_static_values(self):
+
+        @dsl.component
+        def show():
+            pass
+
+        for value in ['', 'env-{{literal}}']:
+            with self.subTest(value=value):
+
+                @dsl.pipeline
+                def my_pipeline():
+                    show().set_env_variable('TARGET', value)
+
+                executors = my_pipeline.pipeline_spec.deployment_spec[
+                    'executors'
+                ]
+                env = executors['exec-show']['container']['env'][0]
+                self.assertEqual('TARGET', env['name'])
+                # An empty value is omitted from the compiled spec.
+                self.assertEqual(value, dict(env).get('value', ''))
+
     def test_set_debug_pause_after_only(self):
         task = pipeline_task.PipelineTask(
             component_spec=structures.ComponentSpec.from_yaml_documents(

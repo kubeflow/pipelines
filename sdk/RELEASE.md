@@ -68,6 +68,9 @@
 
 ## Breaking changes
 
+* `PipelineTask.set_env_variable` no longer accepts f-strings containing pipeline
+  parameters, loop items or task outputs. Pass these as component inputs instead.
+
 * Python components that use a pip index now validate `pip_trusted_hosts`
   before writing a Dockerfile or component spec. Pass a list of hostname or IP
   address strings. Replace trusted-host URLs with just the host and optional
@@ -139,6 +142,10 @@
 ## Bug fixes and other changes
 
 * `RegistryClient.list_packages`, `list_versions` and `list_tags` now return the items from every page instead of only the first one.
+
+* `PipelineTask.set_env_variable` now raises a `ValueError` for pipeline
+  parameters, loop items and task outputs, including inside f-strings, instead
+  of writing a raw channel placeholder into the compiled spec.
 
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
