@@ -37,7 +37,16 @@ def get_artifact_iterator_items(
 
     artifact_name = items_spec.input_artifact
     items = None
-    if '-' in artifact_name:
+    binding = (
+        task_spec.inputs.artifacts[artifact_name]
+        if artifact_name in task_spec.inputs.artifacts
+        else None
+    )
+    if binding is not None and binding.component_input_artifact:
+        # Follow the loop's binding to the parent input it was given, e.g.
+        # 'pipelinechannel--models' -> 'models' in a nested pipeline (#16331).
+        items = io_store.get_parent_input(binding.component_input_artifact)
+    elif '-' in artifact_name:
         actual_name = artifact_name.replace('pipelinechannel--', '')
         parts = actual_name.rsplit('-', 1)
         if len(parts) == 2:
