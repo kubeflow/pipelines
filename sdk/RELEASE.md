@@ -68,6 +68,9 @@
 
 ## Breaking changes
 
+* `PipelineTask.set_env_variable` no longer accepts f-strings containing pipeline
+  parameters, loop items or task outputs. Pass these as component inputs instead.
+
 * Python components that use a pip index now validate `pip_trusted_hosts`
   before writing a Dockerfile or component spec. Pass a list of hostname or IP
   address strings. Replace trusted-host URLs with just the host and optional
