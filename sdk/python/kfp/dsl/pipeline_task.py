@@ -310,8 +310,13 @@ def _validate_static_value(value: Any, method_name: str) -> None:
     if isinstance(
         value, pipeline_channel.PipelineChannel
     ) or pipeline_channel.extract_pipeline_channels_from_any(value):
+        value_desc = (
+            type(value).__name__
+            if isinstance(value, pipeline_channel.PipelineChannel)
+            else repr(value)
+        )
         raise ValueError(
-            f'{method_name} only supports static values, but got {str(value)!r}, '
+            f'{method_name} only supports static values, but got {value_desc}, '
             'which references a pipeline parameter, loop item or task output. '
             'Pass a static value instead.'
         )

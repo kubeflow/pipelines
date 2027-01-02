@@ -658,10 +658,25 @@ class PipelineTaskTest(parameterized.TestCase):
                                 make_name(stage, item, upstream.output)
                             )
 
+        with self.subTest('direct OneOf'):
+            with self.assertRaisesRegex(
+                ValueError, 'set_display_name only supports static values'
+            ):
+
+                @dsl.pipeline
+                def oneof_pipeline(flag: bool = True):
+                    with dsl.If(flag == True):
+                        a = emit()
+                    with dsl.Else():
+                        b = emit()
+                    show().set_display_name(dsl.OneOf(a.output, b.output))
+
     def test_set_display_name_keeps_static_values(self):
-        from kfp import compiler
         import tempfile
+
         import yaml
+
+        from kfp import compiler
 
         @dsl.component
         def show():
