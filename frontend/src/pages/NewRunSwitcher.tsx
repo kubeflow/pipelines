@@ -104,6 +104,7 @@ function NewRunSwitcher(props: PageProps) {
     enabled: !!pipelineIdFromPipeline,
     staleTime: Infinity,
     gcTime: 0,
+    placeholderData: (previousData) => previousData,
   });
 
   const pipelineId = pipelineIdFromPipeline || pipelineIdFromRunOrRecurringRun;
@@ -125,6 +126,7 @@ function NewRunSwitcher(props: PageProps) {
     enabled: !!pipelineId && !!pipelineVersionId,
     staleTime: Infinity,
     gcTime: 0,
+    placeholderData: (previousData) => previousData,
   });
   const pipelineSpecInVersion = pipelineVersion?.pipeline_spec;
   const templateStrFromSpec = pipelineSpecInVersion ? JsYaml.dump(pipelineSpecInVersion) : '';
@@ -144,6 +146,7 @@ function NewRunSwitcher(props: PageProps) {
     },
     enabled: !!experimentId,
     staleTime: Infinity,
+    placeholderData: (previousData) => previousData,
   });
 
   if (hasConflictingCloneSources) {
@@ -173,36 +176,42 @@ function NewRunSwitcher(props: PageProps) {
 
   const templateString = pipelineManifest ?? templateStrFromSpec;
 
-  if (
+  const isLoading =
     v2RunIsFetching ||
     recurringRunIsFetching ||
     pipelineIsFetching ||
     pipelineVersionIsFetching ||
-    experimentIsFetching
-  ) {
-    return (
-      <div style={{ textAlign: 'center', paddingTop: 40 }}>
-        <CircularProgress />
-        <div>Currently loading pipeline information</div>
-      </div>
-    );
-  }
+    experimentIsFetching;
+  // Keep the previous query data as placeholder data while a new selection loads.
+  // This keeps NewRunV2 mounted and preserves its local form state.
+
+  const loadingIndicator = (
+    <div style={{ textAlign: 'center', paddingTop: 40 }}>
+      <CircularProgress />
+      <div>Currently loading pipeline information</div>
+    </div>
+  );
 
   return (
-    <NewRunV2
-      {...props}
-      namespace={namespace}
-      existingRunId={existingRunId}
-      existingRun={v2Run}
-      existingRecurringRunId={originalRecurringRunId}
-      existingRecurringRun={recurringRun}
-      existingPipeline={pipeline}
-      handlePipelineIdChange={setPipelineIdFromPipeline}
-      existingPipelineVersion={pipelineVersion}
-      handlePipelineVersionIdChange={setPipelineVersionIdParam}
-      templateString={templateString}
-      chosenExperiment={experiment}
-    />
+    <>
+      {isLoading && loadingIndicator}
+      <div style={{ display: isLoading ? 'none' : undefined }}>
+        <NewRunV2
+          {...props}
+          namespace={namespace}
+          existingRunId={existingRunId}
+          existingRun={v2Run}
+          existingRecurringRunId={originalRecurringRunId}
+          existingRecurringRun={recurringRun}
+          existingPipeline={pipeline}
+          handlePipelineIdChange={setPipelineIdFromPipeline}
+          existingPipelineVersion={pipelineVersion}
+          handlePipelineVersionIdChange={setPipelineVersionIdParam}
+          templateString={templateString}
+          chosenExperiment={experiment}
+        />
+      </div>
+    </>
   );
 }
 

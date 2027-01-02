@@ -103,6 +103,42 @@ describe('Router', () => {
     await waitFor(() => expect(screen.getByTestId('page-title')).toHaveTextContent(''));
   });
 
+  it('preserves New Run form state when replace navigation changes its query', async () => {
+    let mountCount = 0;
+    const StatefulPage = () => {
+      const [selection, setSelection] = useState('initial');
+      useEffect(() => {
+        mountCount++;
+      }, []);
+      return <button onClick={() => setSelection('edited')}>{selection}</button>;
+    };
+    const router = createMemoryRouter(
+      [
+        {
+          path: '*',
+          element: <Router configs={[{ path: RoutePage.NEW_RUN, Component: StatefulPage }]} />,
+        },
+      ],
+      { initialEntries: ['/runs/new?pipelineId=first'] },
+    );
+    render(<RouterProvider router={router} />);
+
+    act(() => screen.getByRole('button', { name: 'initial' }).click());
+    const mountsBeforeReplace = mountCount;
+    await act(() =>
+      router.navigate('/runs/new?pipelineId=second&pipelineVersionId=latest', {
+        replace: true,
+      }),
+    );
+
+    expect(screen.getByRole('button', { name: 'edited' })).toBeVisible();
+    expect(mountCount).toBe(mountsBeforeReplace);
+    await act(() => router.navigate('/runs'));
+    await act(() => router.navigate('/runs/new?pipelineId=third'));
+    expect(screen.getByRole('button', { name: 'initial' })).toBeVisible();
+    expect(mountCount).toBeGreaterThan(mountsBeforeReplace);
+  });
+
   it('preserves Run Details state when only the query changes', async () => {
     let mountCount = 0;
     const StatefulPage = () => {
