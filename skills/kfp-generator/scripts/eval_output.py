@@ -193,7 +193,7 @@ def main():
         '--output-dir',
         type=str,
         default=None,
-        help="Directory to save telemetry (timing.json, grading.json). Defaults to pipeline's directory.",
+        help="Directory to save telemetry (grading.json). Defaults to pipeline's directory.",
     )
 
     parser.add_argument(
