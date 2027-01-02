@@ -298,6 +298,11 @@ class PipelineTaskTest(parameterized.TestCase):
         {'limit': ['1']},
         {'limit': {'count': 1}},
         {'limit': '2\n'},
+        # Only ASCII digits are accepted.
+        {'limit': '\u0662'},  # Arabic-Indic digit two
+        {'limit': '\u0968'},  # Devanagari digit two
+        {'limit': '\uff12'},  # Fullwidth digit two
+        {'limit': '1\u0662'},  # ASCII and non-ASCII digits mixed
     )
     def test_set_accelerator_limit_invalid(self, limit):
         task = pipeline_task.PipelineTask(
@@ -310,6 +315,18 @@ class PipelineTaskTest(parameterized.TestCase):
             ValueError, 'limit must be a non-negative integer.'
         ):
             task.set_accelerator_limit(limit)
+
+    def test_set_gpu_limit_rejects_non_ascii_digits(self):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+        with self.assertRaisesRegex(
+            ValueError, 'limit must be a non-negative integer.'
+        ):
+            task.set_gpu_limit('\u0662')
 
     @parameterized.parameters(
         {'limit': None},
