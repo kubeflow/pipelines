@@ -20,6 +20,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -531,4 +533,153 @@ func TestLogReadOverloadAndMetrics(t *testing.T) {
 	writer.stop()
 	require.Equal(t, firstBefore+1, snapshot(first).GetHistogram().GetSampleCount())
 	require.Equal(t, bytesBefore+6, snapshot(size).GetCounter().GetValue())
+}
+
+func TestRunLogPoolExhaustion(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "finite", query: ""},
+		{name: "context", query: "?archive_context=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients, _, run := initWithOneTimeRun(t)
+			defer clients.Close()
+
+			db := clients.DB()
+			db.SetMaxOpenConns(1)
+			manager := resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), clients.Authenticators())
+			manager.SetLogPoolBudget(1)
+			server := NewRunLogServer(manager)
+
+			var readerCalls atomic.Int32
+			if tc.name == "finite" {
+				server.ReadFrom(func(_ context.Context, _, _ string, _ bool, dst io.Writer) error {
+					readerCalls.Add(1)
+					_, err := io.WriteString(dst, "recovered log")
+					return err
+				})
+			}
+
+			var requestTimeout atomic.Int64
+			requestTimeout.Store(int64(5 * time.Second))
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, cancel := context.WithTimeout(r.Context(), time.Duration(requestTimeout.Load()))
+				defer cancel()
+				req := mux.SetURLVars(r.WithContext(ctx), map[string]string{RunKey: run.UUID, NodeKey: "pod-a"})
+				server.ReadRunLog(w, req)
+			}))
+			defer ts.Close()
+
+			doRequest := func(ctx context.Context, caller string) (*http.Response, string, error) {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+tc.query, nil)
+				if err != nil {
+					return nil, "", err
+				}
+				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+caller)
+				res, err := ts.Client().Do(req)
+				if err != nil {
+					return nil, "", err
+				}
+				defer res.Body.Close()
+				body, err := io.ReadAll(res.Body)
+				return res, string(body), err
+			}
+			assertNoLeakOrFallback := func(res *http.Response, body string) {
+				t.Helper()
+				require.Empty(t, res.Header.Get("X-KFP-Log-Source"))
+				require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
+				lower := strings.ToLower(body)
+				for _, leaked := range []string{"sql", "sqlite", "mysql", "database", "run_details", "deadline exceeded", "connection"} {
+					assert.NotContains(t, lower, leaked)
+				}
+				assert.Zero(t, readerCalls.Load())
+			}
+
+			// Hold the only SQL pool connection open so run-context lookups block.
+			conn, err := db.Conn(t.Context())
+			require.NoError(t, err)
+			held := true
+			defer func() {
+				if held {
+					_ = conn.Close()
+				}
+			}()
+
+			// 1 & 2: Admitted lookup expires with 504 while a concurrent request is rejected with 429.
+			requestTimeout.Store(int64(500 * time.Millisecond))
+			waitBefore := db.Stats().WaitCount
+			type httpOutcome struct {
+				res  *http.Response
+				body string
+				err  error
+			}
+			timedOutCh := make(chan httpOutcome, 1)
+			go func() {
+				res, body, err := doRequest(t.Context(), "caller-timeout@google.com")
+				timedOutCh <- httpOutcome{res: res, body: body, err: err}
+			}()
+			require.Eventually(t, func() bool { return db.Stats().WaitCount > waitBefore }, 5*time.Second, time.Millisecond)
+
+			rejectedRes, rejectedBody, err := doRequest(t.Context(), "caller-rejected@google.com")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusTooManyRequests, rejectedRes.StatusCode)
+			require.NotEmpty(t, rejectedRes.Header.Get("Retry-After"))
+			assertNoLeakOrFallback(rejectedRes, rejectedBody)
+
+			timedOut := <-timedOutCh
+			require.NoError(t, timedOut.err)
+			require.Equal(t, http.StatusGatewayTimeout, timedOut.res.StatusCode)
+			require.Contains(t, timedOut.body, "log read timed out")
+			assertNoLeakOrFallback(timedOut.res, timedOut.body)
+			require.Eventually(t, func() bool {
+				server.admission.mu.Lock()
+				defer server.admission.mu.Unlock()
+				return server.admission.active == 0
+			}, 5*time.Second, time.Millisecond)
+
+			// 3 & 4: Cancel a blocked request, confirm its slot is released, then release the connection and recover.
+			requestTimeout.Store(int64(5 * time.Second))
+			waitBeforeCancel := db.Stats().WaitCount
+			cancelCtx, cancelReq := context.WithCancel(t.Context())
+			canceledDone := make(chan error, 1)
+			go func() {
+				_, _, err := doRequest(cancelCtx, "caller-cancel@google.com")
+				canceledDone <- err
+			}()
+			require.Eventually(t, func() bool { return db.Stats().WaitCount > waitBeforeCancel }, 5*time.Second, time.Millisecond)
+			cancelReq()
+			select {
+			case err := <-canceledDone:
+				require.Error(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("canceled request did not return")
+			}
+			require.Eventually(t, func() bool {
+				server.admission.mu.Lock()
+				defer server.admission.mu.Unlock()
+				return server.admission.active == 0
+			}, 5*time.Second, time.Millisecond)
+
+			require.NoError(t, conn.Close())
+			held = false
+
+			recoveredRes, recoveredBody, err := doRequest(t.Context(), "caller-recover@google.com")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, recoveredRes.StatusCode)
+			require.Empty(t, recoveredRes.Header.Get("X-KFP-Log-Source"))
+			if tc.name == "finite" {
+				require.Equal(t, "recovered log", recoveredBody)
+				require.Equal(t, int32(1), readerCalls.Load())
+			} else {
+				require.Contains(t, recoveredBody, run.UUID)
+			}
+			require.Zero(t, server.admission.active)
+		})
+	}
 }
