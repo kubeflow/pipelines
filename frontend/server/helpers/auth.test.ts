@@ -55,6 +55,42 @@ describe('getAuthorizeFn', () => {
     expect(new Headers(init?.headers).get('kubeflow-userid')).toBe('alice@example.com');
   });
 
+  it('preserves the existing lowercase default header name', async () => {
+    const mockedFetch = vi
+      .fn()
+      .mockResolvedValue(
+        new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+    vi.stubGlobal('fetch', mockedFetch);
+
+    const authorize = getAuthorizeFn(
+      {
+        enabled: true,
+        kubeflowUserIdHeader: 'x-goog-authenticated-user-email',
+        kubeflowUserIdPrefix: '',
+      },
+      { apiServerAddress: 'http://ml-pipeline:8888' },
+    );
+
+    const err = await authorize(
+      {
+        resources: AuthorizeResourcesEnum.VIEWERS,
+        verb: AuthorizeVerbEnum.GET,
+        namespace: 'ns-a',
+      },
+      {
+        headers: { 'x-goog-authenticated-user-email': 'accounts.google.com:user@example.com' },
+      } as unknown as Request,
+    );
+
+    expect(err).toBeUndefined();
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockedFetch.mock.calls[0];
+    expect(new Headers(init?.headers).get('x-goog-authenticated-user-email')).toBe(
+      'accounts.google.com:user@example.com',
+    );
+  });
+
   it('uses the first value when the identity header is an array', async () => {
     const mockedFetch = vi
       .fn()
@@ -115,6 +151,7 @@ describe('getAuthorizeFn', () => {
     );
 
     const [, init] = mockedFetch.mock.calls[0];
+    expect(new Headers(init?.headers).has('kubeflow-userid')).toBe(false);
     expect(new Headers(init?.headers).get('kubeflow-userid')).toBeNull();
   });
 
