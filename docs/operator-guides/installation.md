@@ -25,6 +25,22 @@ Complete the [2.18 upgrade and verification steps](https://github.com/kubeflow/p
 including recurring-run adoption where applicable and the UI shared signing-key
 rollout. Do not apply manifests from `main` directly to an older installation.
 
+> **Warning:** KFP 3.0 stops installing the legacy Application controller and CRD.
+> Before upgrading, pause reconciliation and protect the shared
+> `applications.app.k8s.io` CRD from pruning. Deleting it removes Applications
+> across all namespaces. The legacy KFP Application sets `addOwnerRef: true`,
+> so pruning it can also delete KFP workloads.
+>
+> If the controller manages other Applications, **stop the upgrade** and coordinate
+> migration with their owners. Keep the shared controller and its resources protected
+> from pruning. Do not resume reconciliation or pruning until the KFP Application
+> has been safely orphaned or protected from deletion and you have verified its workloads.
+>
+> If the controller manages only KFP, stop it and delete only the verified KFP
+> Application with `--cascade=orphan`. Verify the workloads before removing the
+> old controller resources and resuming reconciliation. Applying the new manifests
+> alone leaves the old controller running.
+
 Before upgrading a multi-user installation, verify the
 [3.0 recurring-run prerequisite](upgrade-3.0-schedules.md) on 2.18. This check
 does not establish readiness for the separate MLMD migration or restore
@@ -43,7 +59,12 @@ Fresh installations do not need to install 2.18 first.
 ```bash
 export PIPELINE_VERSION=2.17.0
 kubectl apply -k "github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=$PIPELINE_VERSION"
-kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
+case "$PIPELINE_VERSION" in
+  2.*|v2.*|release-2.*)
+    kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+    ;;
+esac
 kubectl apply -k "github.com/kubeflow/pipelines/manifests/kustomize/env/dev?ref=$PIPELINE_VERSION"
 ```
 
@@ -62,7 +83,7 @@ Kubeflow Pipelines can be deployed in Kubernetes native API mode, which stores p
 ```bash
 export PIPELINE_VERSION=2.17.0
 kubectl apply -k "github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=$PIPELINE_VERSION"
-kubectl wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+kubectl wait --for condition=established --timeout=60s crd/workflows.argoproj.io
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml
 kubectl wait --for=condition=Ready pod -l app.kubernetes.io/instance=cert-manager -n cert-manager --timeout=300s
 kubectl apply -k "github.com/kubeflow/pipelines/manifests/kustomize/env/cert-manager/platform-agnostic-k8s-native?ref=$PIPELINE_VERSION"
