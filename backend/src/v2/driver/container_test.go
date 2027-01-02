@@ -957,3 +957,66 @@ func TestContainer_InterpolatesPipelineChannelsInConstantInputs(t *testing.T) {
 	printOp2, _ := tc.RunContainerDriver("print-op-2", tc.RootTask, nil, true)
 	require.Equal(t, "Hello world, again.", printOp2.ExecutorInput.GetInputs().GetParameterValues()["text"].GetStringValue())
 }
+
+func TestCollectedLoopMetricsPreservePerIterationMembers(t *testing.T) {
+	f := newResolutionFixture(
+		map[string]*pipelinespec.PipelineTaskSpec{
+			"pick": fixtureTask("comp-pick", map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+				"ms": fromTaskOutput("train-loop", "m"),
+			}),
+			"outer": fixtureTask("comp-outer", map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+				"ms": fromTaskOutput("train-loop", "m"),
+			}),
+			"iter-loop": fixtureLoopTask("comp-iter-loop", "pipelinechannel--ms", "item", fromTaskOutput("train-loop", "m")),
+		},
+		map[string]*pipelinespec.ComponentSpec{
+			"comp-pick": fixtureComponent(nil, map[string]bool{"ms": true}),
+			"comp-outer": fixtureComponent(map[string]*pipelinespec.PipelineTaskSpec{
+				"pick": fixtureTask("comp-pick", map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+					"ms": fromComponentInput("ms"),
+				}),
+			}, map[string]bool{"ms": true}),
+			"comp-iter-loop": fixtureComponent(map[string]*pipelinespec.PipelineTaskSpec{
+				"consume": fixtureTask("comp-consume", map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+					"metrics": fromComponentInput("item"),
+				}),
+			}, map[string]bool{"pipelinechannel--ms": true, "item": false}),
+			"comp-consume": fixtureComponent(nil, map[string]bool{"metrics": false}),
+		},
+	)
+
+	// Store iteration 1 before iteration 0 to verify iteration ordering is preserved alongside grouping.
+	trainLoop := f.addTask("train-loop", apiV2.PipelineTask_LOOP, f.root(), "root.train-loop")
+	addArtifactOutput(trainLoop, "m", util.Int64Pointer(1),
+		fixtureMetric("acc-1", "accuracy", 0.2),
+		fixtureMetric("loss-1", "loss", 0.8),
+	)
+	addArtifactOutput(trainLoop, "m", util.Int64Pointer(0),
+		fixtureMetric("acc-0", "accuracy", 0.1),
+	)
+
+	want := []map[string]float64{
+		{"accuracy": 0.1},
+		{"accuracy": 0.2, "loss": 0.8},
+	}
+
+	t.Run("direct collected metrics list", func(t *testing.T) {
+		executorInput := f.executorInput(t, f.root(), "root.pick", -1)
+		assert.Equal(t, want, metricValues(executorInput.GetInputs().GetArtifacts()["ms"]))
+	})
+
+	t.Run("forwarded collected metrics list through nested DAG", func(t *testing.T) {
+		outer := f.addTask("outer", apiV2.PipelineTask_DAG, f.root(), "root.outer")
+		executorInput := f.executorInput(t, outer, "root.outer.pick", -1)
+		assert.Equal(t, want, metricValues(executorInput.GetInputs().GetArtifacts()["ms"]))
+	})
+
+	t.Run("artifact iterator over collected loop metrics", func(t *testing.T) {
+		iterLoop, count, _ := f.addLoopTask(t, "iter-loop", f.root(), "root.iter-loop")
+		require.Equal(t, 2, count)
+		for iteration, expected := range want {
+			metrics := f.executorInput(t, iterLoop, "root.iter-loop.consume", iteration).GetInputs().GetArtifacts()["metrics"]
+			assert.Equal(t, []map[string]float64{expected}, metricValues(metrics), "iteration %d", iteration)
+		}
+	})
+}

@@ -102,6 +102,7 @@ func bindingMetadata(
 ) ArtifactMetadata {
 	return ArtifactMetadata{
 		Key:               key,
+		MemberIndexes:     binding.memberIndexes,
 		InputArtifactSpec: artifactSpec,
 		ArtifactIO: &apiv2.PipelineTask_InputOutputs_IOArtifact{
 			Artifacts:   binding.io.GetArtifacts(),
@@ -244,6 +245,22 @@ func resolveForwardedArtifactList(
 			}
 			return members.metadata(inputName, artifactSpec, apiv2.IOType_COMPONENT_INPUT), true, nil
 		}
+		if scopeInput.GetTaskOutputArtifact() != nil {
+			if outerTask == nil {
+				return ArtifactMetadata{}, false, fmt.Errorf(
+					"resolving forwarded artifact list %q: parent of task %q not found", inputName, scopeTask.GetTaskId())
+			}
+			binding, err := resolveTaskOutputArtifact(outerOpts, scopeInput, index)
+			if err != nil {
+				return ArtifactMetadata{}, false, fmt.Errorf("resolving forwarded artifact list %q: %w", inputName, err)
+			}
+			if binding.ioType == apiv2.IOType_COLLECTED_INPUTS {
+				if binding.io.GetProducer() == nil {
+					return ArtifactMetadata{}, false, fmt.Errorf("resolving forwarded artifact list %q: producer cannot be nil", inputName)
+				}
+				return bindingMetadata(opts, inputName, artifactSpec, binding, apiv2.IOType_COMPONENT_INPUT), true, nil
+			}
+		}
 
 		return ArtifactMetadata{}, false, nil
 	}
@@ -306,8 +323,9 @@ func (m *staticArtifactListMembers) metadata(
 
 // artifactBinding is an artifact input that a single binding resolved.
 type artifactBinding struct {
-	io     *apiv2.PipelineTask_InputOutputs_IOArtifact
-	ioType apiv2.IOType
+	io            *apiv2.PipelineTask_InputOutputs_IOArtifact
+	ioType        apiv2.IOType
+	memberIndexes []int
 }
 
 // resolveInputArtifact resolves an artifact bound to a component input of
@@ -416,7 +434,7 @@ func resolveTaskOutputArtifact(
 	if len(outputs) == 0 && isZeroIterationLoopTask(producerTask) {
 		return artifactBinding{io: emptyCollectedArtifactOutput(outputKey, producerTask.GetName()), ioType: apiv2.IOType_COLLECTED_INPUTS}, nil
 	}
-	outputIO, err := findArtifactByProducerKeyInList(outputKey, producerTask.GetName(), outputs, canExportIterationCollection(producerTask))
+	outputIO, memberIndexes, err := findArtifactByProducerKeyInList(outputKey, producerTask.GetName(), outputs, canExportIterationCollection(producerTask))
 	if err != nil {
 		return artifactBinding{}, err
 	}
@@ -430,7 +448,7 @@ func resolveTaskOutputArtifact(
 	if outputIO.GetType() == apiv2.IOType_COLLECTED_INPUTS {
 		ioType = apiv2.IOType_COLLECTED_INPUTS
 	}
-	return artifactBinding{io: outputIO, ioType: ioType}, nil
+	return artifactBinding{io: outputIO, ioType: ioType, memberIndexes: memberIndexes}, nil
 }
 
 func emptyCollectedArtifactOutput(key, producerTaskName string) *apiv2.PipelineTask_InputOutputs_IOArtifact {
@@ -615,7 +633,7 @@ func findArtifactByProducerKeyInList(
 	producerKey, producerTaskName string,
 	artifactsIO []*apiv2.PipelineTask_InputOutputs_IOArtifact,
 	collectIterations bool,
-) (*apiv2.PipelineTask_InputOutputs_IOArtifact, error) {
+) (*apiv2.PipelineTask_InputOutputs_IOArtifact, []int, error) {
 	var artifactIOList []*apiv2.PipelineTask_InputOutputs_IOArtifact
 	for _, artifactIO := range artifactsIO {
 		if artifactIO.GetArtifactKey() == producerKey {
@@ -623,17 +641,17 @@ func findArtifactByProducerKeyInList(
 		}
 	}
 	if len(artifactIOList) == 0 {
-		return nil, fmt.Errorf("artifact with producer key %s not found", producerKey)
+		return nil, nil, fmt.Errorf("artifact with producer key %s not found", producerKey)
 	}
 
 	if !collectIterations && len(artifactIOList) > 1 {
-		return nil, fmt.Errorf("multiple artifacts with producer key %s outside a loop collection", producerKey)
+		return nil, nil, fmt.Errorf("multiple artifacts with producer key %s outside a loop collection", producerKey)
 	}
 	if collectIterations && (len(artifactIOList) > 1 || artifactIOList[0].GetType() == apiv2.IOType_ITERATOR_OUTPUT) {
 		hasCompleteIterationMetadata := true
 		for _, artifactIO := range artifactIOList {
 			if artifactIO.GetType() != apiv2.IOType_ITERATOR_OUTPUT {
-				return nil, fmt.Errorf("encountered a non iterator output that has the same producer key (%s)", producerKey)
+				return nil, nil, fmt.Errorf("encountered a non iterator output that has the same producer key (%s)", producerKey)
 			}
 			if artifactIO.GetProducer() == nil || artifactIO.GetProducer().Iteration == nil {
 				hasCompleteIterationMetadata = false
@@ -647,17 +665,21 @@ func findArtifactByProducerKeyInList(
 		}
 
 		var artifacts []*apiv2.Artifact
+		var memberIndexes []int
 		for index, artifactIO := range artifactIOList {
 			if hasCompleteIterationMetadata && index > 0 &&
 				*artifactIO.GetProducer().Iteration ==
 					*artifactIOList[index-1].GetProducer().Iteration {
-				return nil, fmt.Errorf(
+				return nil, nil, fmt.Errorf(
 					"iterator outputs with producer key %s have duplicate iteration index %d",
 					producerKey,
 					*artifactIO.GetProducer().Iteration,
 				)
 			}
-			artifacts = append(artifacts, artifactIO.Artifacts...)
+			for _, artifact := range artifactIO.Artifacts {
+				artifacts = append(artifacts, artifact)
+				memberIndexes = append(memberIndexes, index)
+			}
 		}
 		ioType := apiv2.IOType_COLLECTED_INPUTS
 		newArtifactIO := &apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -669,7 +691,7 @@ func findArtifactByProducerKeyInList(
 				TaskName: producerTaskName,
 			},
 		}
-		return newArtifactIO, nil
+		return newArtifactIO, memberIndexes, nil
 	}
-	return artifactIOList[0], nil
+	return artifactIOList[0], nil, nil
 }

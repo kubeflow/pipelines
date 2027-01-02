@@ -178,7 +178,7 @@ func TestResolveTaskOutputArtifact_CollectionBoundary(t *testing.T) {
 }
 
 func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing.T) {
-	resolved, err := findArtifactByProducerKeyInList(
+	resolved, memberIndexes, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -192,10 +192,11 @@ func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing
 	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, resolved.GetType())
 	require.Len(t, resolved.GetArtifacts(), 1)
 	assert.Equal(t, "artifact-1", resolved.GetArtifacts()[0].GetArtifactId())
+	assert.Equal(t, []int{0}, memberIndexes)
 }
 
 func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
-	resolved, err := findArtifactByProducerKeyInList(
+	resolved, memberIndexes, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -213,6 +214,41 @@ func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
 	assert.Equal(t, "artifact-0", resolved.GetArtifacts()[0].GetArtifactId())
 	assert.Equal(t, "artifact-1", resolved.GetArtifacts()[1].GetArtifactId())
 	assert.Equal(t, "artifact-2", resolved.GetArtifacts()[2].GetArtifactId())
+	assert.Equal(t, []int{0, 1, 2}, memberIndexes)
+}
+
+func TestFindArtifactByProducerKeyInList_GroupsMultiMetricIteratorOutputs(t *testing.T) {
+	metric := func(id string) *apiv2.Artifact {
+		return &apiv2.Artifact{ArtifactId: id, Type: apiv2.Artifact_Metric}
+	}
+	resolved, memberIndexes, err := findArtifactByProducerKeyInList(
+		"metrics",
+		"loop",
+		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
+			{
+				ArtifactKey: "metrics",
+				Type:        apiv2.IOType_ITERATOR_OUTPUT,
+				Artifacts:   []*apiv2.Artifact{metric("acc-1")},
+				Producer:    &apiv2.IOProducer{TaskName: "train", Iteration: util.Int64Pointer(1)},
+			},
+			{
+				ArtifactKey: "metrics",
+				Type:        apiv2.IOType_ITERATOR_OUTPUT,
+				Artifacts:   []*apiv2.Artifact{metric("acc-0"), metric("loss-0")},
+				Producer:    &apiv2.IOProducer{TaskName: "train", Iteration: util.Int64Pointer(0)},
+			},
+		},
+		true,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, resolved.GetType())
+	assert.Equal(t, []int{0, 0, 1}, memberIndexes)
+	require.Len(t, resolved.GetArtifacts(), 3)
+	assert.Equal(t, "acc-0", resolved.GetArtifacts()[0].GetArtifactId())
+	assert.Equal(t, "loss-0", resolved.GetArtifacts()[1].GetArtifactId())
+	assert.Equal(t, "acc-1", resolved.GetArtifacts()[2].GetArtifactId())
 }
 
 func TestResolveArtifacts_StaticCollectionPreservesOrderAndDuplicates(t *testing.T) {
