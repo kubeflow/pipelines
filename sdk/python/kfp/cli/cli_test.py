@@ -19,6 +19,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from typing import List
 from unittest import mock
 
@@ -444,7 +445,7 @@ def my_component():
     pass
 
 @dsl.pipeline(name="tiny-pipeline")
-def my_pipeline():
+def my_pipeline(count: int = 5) -> None:
     my_component_task = my_component()
 """
         temp_pipeline = tempfile.NamedTemporaryFile(
@@ -457,6 +458,52 @@ def my_pipeline():
     def load_output_yaml(self, output_file):
         with open(output_file, 'r') as f:
             return yaml.safe_load(f)
+
+    def pipeline_parameter_args(self, output_file: str) -> list[str]:
+        with self.create_pipeline_file() as pipeline_file:
+            pipeline_path = pipeline_file.name
+        return [
+            '--py',
+            pipeline_path,
+            '--output',
+            output_file,
+            '--pipeline-parameters',
+        ]
+
+    def test_compile_accepts_object_pipeline_parameters(self) -> None:
+        output_file = os.path.join(self.temp_dir.name, 'pipeline.yaml')
+        args = self.pipeline_parameter_args(output_file)
+        for value, expected in (('{}', 5), ('{"count": 0}', 0)):
+            with self.subTest(value=value):
+                result = self.invoke([*args, value])
+                self.assertEqual(result.exit_code, 0, result.output)
+                spec = self.load_output_yaml(output_file)
+                params = spec['root']['inputDefinitions']['parameters']
+                self.assertEqual(params['count']['defaultValue'], expected)
+
+    def test_compile_rejects_non_object_pipeline_parameters(self) -> None:
+        output_file = os.path.join(self.temp_dir.name, 'pipeline.yaml')
+        args = self.pipeline_parameter_args(output_file)
+        for value in ('[]', '[1]', '0', 'false', 'null', '"text"'):
+            with self.subTest(value=value):
+                result = self.invoke([*args, value])
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn('--pipeline-parameters', result.output)
+                self.assertIn('JSON object', result.output)
+                self.assertFalse(os.path.exists(output_file))
+
+    def test_non_object_pipeline_parameters_preserve_existing_output(
+        self,
+    ) -> None:
+        output_file = Path(self.temp_dir.name, 'pipeline.yaml')
+        original = b'previous: output\n'
+        output_file.write_bytes(original)
+        args = self.pipeline_parameter_args(str(output_file))
+
+        result = self.invoke([*args, 'null'])
+
+        self.assertEqual(output_file.read_bytes(), original)
+        self.assertEqual(result.exit_code, 2, result.output)
 
     def test_compile_with_caching_flag_enabled(self):
         temp_pipeline = self.create_pipeline_file()
