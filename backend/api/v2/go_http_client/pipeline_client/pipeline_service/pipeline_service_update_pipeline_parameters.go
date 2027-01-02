@@ -66,7 +66,7 @@ type PipelineServiceUpdatePipelineParams struct {
 	//
 	// Required input. Pipeline object with updated fields.
 	// pipeline_id is required to identify the pipeline.
-	// Mutable fields: display_name, tags.
+	// Mutable fields: display_name, tags, sharing.
 	Pipeline PipelineServiceUpdatePipelineBody
 
 	// PipelinePipelineID.

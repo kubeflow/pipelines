@@ -69,6 +69,13 @@ type PipelineServiceListPipelinesParams struct {
 	// [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)).
 	Filter *string
 
+	// IncludeSharedWithNamespace.
+	//
+	// Include pipelines explicitly shared with the requested namespace alongside
+	// its own. This does not add global (namespace-less) pipelines. Ignored for
+	// namespace="" and in single-user mode. Repeat this option on each page.
+	IncludeSharedWithNamespace *bool
+
 	// Namespace.
 	//
 	// Optional input. Namespace for the pipelines.
@@ -162,6 +169,17 @@ func (o *PipelineServiceListPipelinesParams) SetFilter(filter *string) {
 	o.Filter = filter
 }
 
+// WithIncludeSharedWithNamespace adds the includeSharedWithNamespace to the pipeline service list pipelines params.
+func (o *PipelineServiceListPipelinesParams) WithIncludeSharedWithNamespace(includeSharedWithNamespace *bool) *PipelineServiceListPipelinesParams {
+	o.SetIncludeSharedWithNamespace(includeSharedWithNamespace)
+	return o
+}
+
+// SetIncludeSharedWithNamespace adds the includeSharedWithNamespace to the pipeline service list pipelines params.
+func (o *PipelineServiceListPipelinesParams) SetIncludeSharedWithNamespace(includeSharedWithNamespace *bool) {
+	o.IncludeSharedWithNamespace = includeSharedWithNamespace
+}
+
 // WithNamespace adds the namespace to the pipeline service list pipelines params.
 func (o *PipelineServiceListPipelinesParams) WithNamespace(namespace *string) *PipelineServiceListPipelinesParams {
 	o.SetNamespace(namespace)
@@ -225,6 +243,23 @@ func (o *PipelineServiceListPipelinesParams) WriteToRequest(r runtime.ClientRequ
 		if qFilter != "" {
 
 			if err := r.SetQueryParam("filter", qFilter); err != nil {
+				return err
+			}
+		}
+	}
+
+	if o.IncludeSharedWithNamespace != nil {
+
+		// query param include_shared_with_namespace
+		var qrIncludeSharedWithNamespace bool
+
+		if o.IncludeSharedWithNamespace != nil {
+			qrIncludeSharedWithNamespace = *o.IncludeSharedWithNamespace
+		}
+		qIncludeSharedWithNamespace := conv.FormatBool(qrIncludeSharedWithNamespace)
+		if qIncludeSharedWithNamespace != "" {
+
+			if err := r.SetQueryParam("include_shared_with_namespace", qIncludeSharedWithNamespace); err != nil {
 				return err
 			}
 		}

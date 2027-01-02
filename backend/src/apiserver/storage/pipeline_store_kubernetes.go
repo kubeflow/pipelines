@@ -68,10 +68,10 @@ func (k *PipelineStoreKubernetes) GetPipelineByNameAndNamespace(name string, nam
 	return k8sPipeline.ToModel(), nil
 }
 
-func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error) {
-	var resolvedTagFilters map[string]string
-	if len(tagFilters) > 0 {
-		resolvedTagFilters = tagFilters[0]
+func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterContext, opts *list.Options, options *model.PipelineListOptions) ([]*model.Pipeline, int, string, error) {
+	var filters model.PipelineListOptions
+	if options != nil {
+		filters = *options
 	}
 	k8sPipelines := v2beta1.PipelineList{}
 
@@ -114,9 +114,9 @@ func (k *PipelineStoreKubernetes) ListPipelines(filterContext *model.FilterConte
 			}
 		}
 		// Filter by tags if tag filters are provided
-		if len(resolvedTagFilters) > 0 {
+		if len(filters.TagFilters) > 0 {
 			match := true
-			for key, value := range resolvedTagFilters {
+			for key, value := range filters.TagFilters {
 				if actual, ok := k8sPipeline.Spec.Tags[key]; !ok || actual != value {
 					match = false
 					break
@@ -334,6 +334,10 @@ func (k *PipelineStoreKubernetes) CreatePipeline(pipeline *model.Pipeline) (*mod
 
 	if pipeline.Parameters != "" {
 		return nil, util.NewBadRequestError(ErrUnsupportedField, "The parameters field is not supported")
+	}
+
+	if len(pipeline.SharedNamespaces) > 0 {
+		return nil, util.NewBadRequestError(ErrUnsupportedField, "Sharing a pipeline with other namespaces is not supported by the Kubernetes pipeline store")
 	}
 
 	if pipeline.Namespace == "" {
@@ -949,7 +953,11 @@ func (k *PipelineStoreKubernetes) createPipelineVersionWithPipeline(ctx context.
 	return k8sPipelineVersion.ToModel()
 }
 
-func (k *PipelineStoreKubernetes) UpdatePipelineFields(pipelineID string, displayName string, tags map[string]string) error {
+func (k *PipelineStoreKubernetes) UpdatePipelineFields(pipelineID string, fields PipelineUpdate) error {
+	if fields.SharedNamespaces != nil {
+		return util.NewBadRequestError(ErrUnsupportedField, "Sharing a pipeline with other namespaces is not supported by the Kubernetes pipeline store")
+	}
+	displayName, tags := fields.DisplayName, fields.Tags
 	k8sPipeline, err := k.getK8sPipeline(pipelineID)
 	if err != nil {
 		return err

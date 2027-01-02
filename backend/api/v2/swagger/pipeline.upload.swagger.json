@@ -65,6 +65,17 @@
             "description": "JSON-encoded map of key-value pairs for pipeline tags."
           },
           {
+            "name": "shared_namespaces",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing."
+          },
+          {
             "name": "code_source_url",
             "in": "query",
             "required": false,
