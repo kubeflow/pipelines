@@ -119,6 +119,20 @@ class LoadModuleTest(parameterized.TestCase):
 
         self.assertEqual(original_path, expected)
 
+    def test_failure_cleans_original_and_copied_path(self):
+        self.source.write_text(
+            "import sys\nsys.path = sys.path.copy()\nraise RuntimeError('boom')\n"
+        )
+        original_path = sys.path
+        expected = original_path.copy()
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertIsNot(sys.path, original_path)
+        self.assertEqual(sys.path, expected)
+        self.assertEqual(original_path, expected)
+
     def test_success_keeps_module_cached_and_sibling_importable(self):
         self.source.write_text(
             'def read_value():\n'

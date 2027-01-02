@@ -63,10 +63,14 @@ def load_module(module_name: str, module_directory: str) -> types.ModuleType:
             else:
                 sys.modules[module_name] = previous
         # Module code may have reordered or rebound sys.path.
-        for index, entry in enumerate(search_path):
-            if entry is directory:
-                del search_path[index]
-                break
+        paths = [search_path]
+        if sys.path is not search_path and isinstance(sys.path, list):
+            paths.append(sys.path)
+        for path in paths:
+            for index, entry in enumerate(path):
+                if entry is directory:
+                    del path[index]
+                    break
         raise
     return module
 
