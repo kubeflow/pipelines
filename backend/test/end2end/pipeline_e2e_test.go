@@ -270,7 +270,7 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 				updatedRun := testutil.GetPipelineRun(runClient, &createdRunID)
 				Expect(updatedRun.State).NotTo(BeNil(), "Updated pipeline run state is Nil")
 				Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateFAILED), "Pipeline run was expected to fail, but is "+*updatedRun.State)
-				validateExitTasksExecutedOnce(pipelineFile, createdRunID)
+				validateExitTaskExecutions(pipelineFile, createdRunID)
 
 			})
 		}
@@ -325,24 +325,32 @@ func validatePipelineRunSuccess(pipelineFile string, pipelineDir string, testCon
 	}
 	compiledWorkflow := workflowutils.UnmarshallWorkflowYAML(filepath.Join(testutil.GetCompiledWorkflowsFilesDir(), pipelineFile))
 	e2e_utils.ValidateComponentStatuses(runClient, k8Client, testContext, createdRunID, compiledWorkflow)
-	validateExitTasksExecutedOnce(pipelineFile, createdRunID)
+	validateExitTaskExecutions(pipelineFile, createdRunID)
 	return createdRunID
 }
 
-// exitTasksExecutedOnce names, per fixture, the tasks ignoring upstream
-// failure whose executor must run exactly once. Before #15760 was fixed, a
-// task with several upstream tasks ran once per upstream task.
-var exitTasksExecutedOnce = map[string][]string{
-	"multi_upstream_ignore_upstream_failure.yaml":                       {"cleanup"},
-	"multi_upstream_ignore_upstream_failure_with_failing_producer.yaml": {"cleanup"},
-	"exit_tasks_sharing_producer.yaml":                                  {"cleanup", "cleanup-2"},
+// exitTaskExecutions gives, per fixture, the tasks ignoring upstream failure
+// and how many times each one's executor must run: once, or once per
+// iteration inside a loop. Before #15760 was fixed, a task with several
+// upstream tasks ran once per upstream task, and before #16245 was fixed, a
+// task after a loop never ran.
+var exitTaskExecutions = map[string]map[string]int{
+	"multi_upstream_ignore_upstream_failure.yaml":                       {"cleanup": 1},
+	"multi_upstream_ignore_upstream_failure_with_failing_producer.yaml": {"cleanup": 1},
+	"exit_tasks_sharing_producer.yaml":                                  {"cleanup": 1, "cleanup-2": 1},
+	"pipeline_with_ignore_upstream_failure_after_several_tasks.yaml": {
+		"check-both": 1, "check-collected": 1, "check-value": 1, "check-value-2": 1, "check-positive": 2, "check-positive-2": 2,
+	},
+	"pipeline_with_ignore_upstream_failure_after_failed_tasks.yaml": {
+		"cleanup": 1, "cleanup-2": 2, "cleanup-3": 2, "cleanup-4": 1,
+	},
 }
 
-// validateExitTasksExecutedOnce checks the exit tasks listed for pipelineFile
-// in exitTasksExecutedOnce against the run's Argo workflow.
-func validateExitTasksExecutedOnce(pipelineFile string, runID string) {
-	taskNames := exitTasksExecutedOnce[filepath.Base(pipelineFile)]
-	if len(taskNames) == 0 {
+// validateExitTaskExecutions checks the exit tasks listed for pipelineFile in
+// exitTaskExecutions against the run's Argo workflow.
+func validateExitTaskExecutions(pipelineFile string, runID string) {
+	executions := exitTaskExecutions[filepath.Base(pipelineFile)]
+	if len(executions) == 0 {
 		return
 	}
 	argoClient, err := testutil.CreateArgoClient()
@@ -351,8 +359,8 @@ func validateExitTasksExecutedOnce(pipelineFile string, runID string) {
 	defer cancel()
 	workflow, err := testutil.GetWorkflowByRunID(ctx, argoClient, testutil.GetNamespace(), runID)
 	Expect(err).NotTo(HaveOccurred(), "Failed to get the workflow of run %s", runID)
-	for _, taskName := range taskNames {
-		e2e_utils.ExpectTaskExecutedOnce(workflow, taskName)
+	for taskName, times := range executions {
+		e2e_utils.ExpectTaskExecuted(workflow, taskName, times)
 	}
 }
 
