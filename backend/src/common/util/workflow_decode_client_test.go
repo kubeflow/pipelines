@@ -5,6 +5,7 @@ package util
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	argofake "github.com/argoproj/argo-workflows/v4/pkg/client/clientset/versioned/fake"
 	argoinformer "github.com/argoproj/argo-workflows/v4/pkg/client/informers/externalversions"
+	"github.com/cenkalti/backoff"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -26,6 +28,44 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 )
+
+func TestArgoExecutionClientRetriesOnlyConfigDiscovery(t *testing.T) {
+	discoveryErr := errors.New("configuration unavailable")
+	for _, tc := range []struct {
+		name          string
+		failDiscovery int
+		burst         int
+		wantAttempts  int
+		wantError     string
+	}{
+		{name: "transient discovery failure", failDiscovery: 1, burst: 10, wantAttempts: 2},
+		{name: "discovery retries exhausted", failDiscovery: 3, burst: 10, wantAttempts: 3, wantError: discoveryErr.Error()},
+		{name: "invalid client settings", burst: 0, wantAttempts: 1, wantError: "positive Burst"},
+		{name: "invalid settings after discovery retry", failDiscovery: 1, burst: 0, wantAttempts: 2, wantError: "positive Burst"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			getConfig := func() (*rest.Config, error) {
+				attempts++
+				if attempts <= tc.failDiscovery {
+					return nil, discoveryErr
+				}
+				return &rest.Config{Host: "https://example.invalid"}, nil
+			}
+
+			client, err := newArgoExecutionClient(ClientParameters{QPS: 5, Burst: tc.burst}, getConfig,
+				backoff.WithMaxRetries(&backoff.ZeroBackOff{}, 2))
+			assert.Equal(t, tc.wantAttempts, attempts)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				require.Nil(t, client)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, client)
+			}
+		})
+	}
+}
 
 func TestWorkflowDecodeClient(t *testing.T) {
 	data := workflowDecodeFixture(t, 6, 1)
@@ -84,6 +124,8 @@ func TestWorkflowDecodeClient(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err), "got %v", err)
 	_, err = workflows.Get(ctx, "invalid", metav1.GetOptions{})
 	require.ErrorContains(t, err, "unknown field")
+	// The stock Argo decoder rejects the key too, but omits the path.
+	require.ErrorContains(t, err, "/spec/templates/0/steps")
 }
 
 func TestWorkflowDecodeInformer(t *testing.T) {
