@@ -23,11 +23,11 @@ import (
 	argoinformer "github.com/argoproj/argo-workflows/v4/pkg/client/informers/externalversions"
 	"github.com/cenkalti/backoff"
 	"github.com/golang/glog"
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	"github.com/pkg/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 )
@@ -149,7 +149,11 @@ func NewExecutionInformerOrFatal(execType ExecutionType, namespace string,
 				argoInformer = argoinformer.NewFilteredSharedInformerFactory(
 					argoProjClient, time.Second*30, namespace, nil)
 			}
-			return registerWorkflowInformer(argoInformer, dynamic.NewForConfigOrDie(restConfig), namespace)
+			watcher, err := informer.NewDynamicClient(restConfig)
+			if err != nil {
+				return errors.Wrap(err, "Failed to initialize the workflow informer client")
+			}
+			return registerWorkflowInformer(argoInformer, watcher, namespace)
 		}
 
 		b := backoff.NewExponentialBackOff()

@@ -27,12 +27,12 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/agent/persistence/client"
 	"github.com/kubeflow/pipelines/backend/src/agent/persistence/client/tokenrefresher"
 	"github.com/kubeflow/pipelines/backend/src/agent/persistence/worker"
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfclientset "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned"
 	swfinformers "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/informers/externalversions"
 	log "github.com/sirupsen/logrus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
@@ -152,7 +152,11 @@ func main() {
 	} else {
 		swfInformerFactory = swfinformers.NewFilteredSharedInformerFactory(swfClient, time.Second*30, namespace, nil)
 	}
-	if err := util.RegisterScheduledWorkflowInformer(swfInformerFactory, dynamic.NewForConfigOrDie(cfg), namespace); err != nil {
+	watcher, err := informer.NewDynamicClient(cfg)
+	if err != nil {
+		log.Fatalf("Failed to create the ScheduledWorkflow informer client: %v", err)
+	}
+	if err := util.RegisterScheduledWorkflowInformer(swfInformerFactory, watcher, namespace); err != nil {
 		log.Fatalf("Error registering the ScheduledWorkflow informer: %v", err)
 	}
 

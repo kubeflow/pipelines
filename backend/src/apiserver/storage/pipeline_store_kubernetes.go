@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -810,19 +811,45 @@ func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context,
 		}
 	}
 
-	// Fallback to not using the cache
-	err = k.clientNoCache.List(ctx, &pipelines, listOptions...)
+	var pipeline v2beta1.Pipeline
+	found, err := k.getByUIDNoCache(ctx, "Pipeline", pipelineID, &pipeline, listOptions...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to list the pipelines")
 	}
-
-	for _, k8sPipeline := range pipelines.Items {
-		if string(k8sPipeline.UID) == pipelineID {
-			return &k8sPipeline, nil
-		}
+	if found {
+		return &pipeline, nil
 	}
 
 	return nil, util.NewResourceNotFoundError("Pipeline", pipelineID)
+}
+
+// getByUIDNoCache reads just metadata to locate a cache miss. Decoding a
+// full list here would make one lookup depend on every unrelated spec.
+func (k *PipelineStoreKubernetes) getByUIDNoCache(ctx context.Context, kind, id string,
+	dst ctrlclient.Object, opts ...ctrlclient.ListOption,
+) (bool, error) {
+	var list metav1.PartialObjectMetadataList
+	list.SetGroupVersionKind(v2beta1.GroupVersion.WithKind(kind + "List"))
+	if err := k.clientNoCache.List(ctx, &list, opts...); err != nil {
+		return false, err
+	}
+	for i := range list.Items {
+		item := &list.Items[i]
+		if string(item.UID) != id {
+			continue
+		}
+		err := k.clientNoCache.Get(ctx, ctrlclient.ObjectKeyFromObject(item), dst)
+		if k8serrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		// A name can be reused or a version relabeled between List and Get.
+		selector := (&ctrlclient.ListOptions{}).ApplyOptions(opts).LabelSelector
+		return dst.GetUID() == item.UID && (selector == nil || selector.Matches(labels.Set(dst.GetLabels()))), nil
+	}
+	return false, nil
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipelineVersions(
@@ -866,20 +893,13 @@ func (k *PipelineStoreKubernetes) getK8sPipelineVersions(
 		}
 	}
 
-	// Fallback to not using the cache
-	err = k.clientNoCache.List(ctx, &pipelineVersions, listOptions...)
+	var version v2beta1.PipelineVersion
+	found, err := k.getByUIDNoCache(ctx, "PipelineVersion", pipelineVersionId, &version, listOptions...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "%s", errMsg)
 	}
-
-	if pipelineVersionId == "" {
-		return &pipelineVersions, nil
-	}
-
-	for _, pipelineVersion := range pipelineVersions.Items {
-		if string(pipelineVersion.UID) == pipelineVersionId {
-			return &v2beta1.PipelineVersionList{Items: []v2beta1.PipelineVersion{pipelineVersion}}, nil
-		}
+	if found {
+		return &v2beta1.PipelineVersionList{Items: []v2beta1.PipelineVersion{version}}, nil
 	}
 
 	return nil, util.NewResourceNotFoundError("PipelineVersion", pipelineVersionId)

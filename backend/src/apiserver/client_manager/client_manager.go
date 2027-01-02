@@ -54,6 +54,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/dbcreds"
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
@@ -65,6 +66,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -286,7 +288,12 @@ func (c *ClientManager) init(options *Options) error {
 			cacheConfig = map[string]cache.Config{common.GetPodNamespace(): {}}
 		}
 
-		k8sAPICache, err := cache.New(restConfig,
+		newCache := informer.NewCacheFunc(map[schema.GroupVersionKind]string{
+			k8sapi.GroupVersion.WithKind("Pipeline"):        "pipelines",
+			k8sapi.GroupVersion.WithKind("PipelineVersion"): "pipelineversions",
+		})
+
+		k8sAPICache, err := newCache(restConfig,
 			cache.Options{
 				DefaultNamespaces: cacheConfig,
 				Scheme:            scheme,

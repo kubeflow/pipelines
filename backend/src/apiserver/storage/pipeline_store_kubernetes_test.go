@@ -28,6 +28,63 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
 )
 
+func TestPipelineCacheMissReadsOnlyMatchingUID(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v2beta1.AddToScheme(scheme))
+	podNamespace, multiUser := viper.Get("POD_NAMESPACE"), viper.Get("MULTIUSER")
+	viper.Set("POD_NAMESPACE", "tenant-b")
+	viper.Set("MULTIUSER", "false")
+	t.Cleanup(func() {
+		viper.Set("POD_NAMESPACE", podNamespace)
+		viper.Set("MULTIUSER", multiUser)
+	})
+	const label = "pipelines.kubeflow.org/pipeline-id"
+	pipeline := &v2beta1.Pipeline{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-b", Name: "train", UID: "p"}}
+	version := &v2beta1.PipelineVersion{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-b", Name: "v1", UID: "v", Labels: map[string]string{label: "p"}}}
+	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
+	var reads []string
+	var change func(client.Object)
+	direct := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pipeline, version).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				require.IsType(t, &metav1.PartialObjectMetadataList{}, list)
+				scope := (&client.ListOptions{}).ApplyOptions(opts)
+				require.Equal(t, "tenant-b", scope.Namespace)
+				return c.List(ctx, list, opts...)
+			},
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				reads = append(reads, key.String())
+				if err := c.Get(ctx, key, obj, opts...); err != nil {
+					return err
+				}
+				if change != nil {
+					change(obj)
+				}
+				return nil
+			},
+		}).Build()
+	store := NewPipelineStoreKubernetes(cached, direct)
+	got, err := store.getK8sPipeline("p")
+	require.NoError(t, err)
+	assert.Equal(t, pipeline.UID, got.UID)
+	versions, err := store.getK8sPipelineVersions(t.Context(), "p", "v")
+	require.NoError(t, err)
+	require.Len(t, versions.Items, 1)
+	assert.Equal(t, version.UID, versions.Items[0].UID)
+	_, err = store.getK8sPipelineVersions(t.Context(), "other", "v")
+	require.Error(t, err)
+	_, err = store.getK8sPipeline("missing")
+	require.Error(t, err)
+	assert.Equal(t, []string{"tenant-b/train", "tenant-b/v1"}, reads)
+
+	change = func(obj client.Object) { obj.SetUID("replacement") }
+	_, err = store.getK8sPipeline("p")
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+	change = func(obj client.Object) { obj.SetLabels(map[string]string{label: "other"}) }
+	_, err = store.getK8sPipelineVersions(t.Context(), "p", "v")
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound))
+}
+
 func TestListK8sPipelines(t *testing.T) {
 	podNamespace := viper.Get("POD_NAMESPACE")
 	viper.Set("POD_NAMESPACE", "Test")

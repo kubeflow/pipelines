@@ -25,11 +25,13 @@ import (
 
 	"github.com/golang/glog"
 
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	"github.com/kubeflow/pipelines/backend/src/crd/controller/viewer/reconciler"
 
 	viewerV1beta1 "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/viewer/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -79,11 +81,15 @@ func main() {
 
 	// Create a controller that is in charge of Viewer types, and also responds to
 	// changes to any deployment and services that is owned by any Viewer instance.
+	newCache := informer.NewCacheFunc(map[schema.GroupVersionKind]string{
+		viewerV1beta1.SchemeGroupVersion.WithKind("Viewer"): "viewers",
+	})
 	cacheOpts := cache.Options{
 		DefaultNamespaces: map[string]cache.Config{
 			*namespace: {},
-		}}
-	mgr, err := manager.New(cfg, manager.Options{Cache: cacheOpts})
+		},
+	}
+	mgr, err := manager.New(cfg, manager.Options{Cache: cacheOpts, NewCache: newCache})
 	if err != nil {
 		log.Fatal(err)
 	}
