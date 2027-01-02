@@ -16,6 +16,7 @@ package driver
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -852,10 +853,10 @@ func provisionOutputs(
 	}
 	artifacts := outputsSpec.GetArtifacts()
 
-	// TODO: Check if there's a more idiomatic way to handle this.
 	if publishOutput == "true" {
-		// Add a placeholder for a log artifact that will be written to by the
-		// subsequent executor.
+		// Parallel tasks can share the component spec. Add the executor's
+		// log placeholder only to this task's copy.
+		artifacts = maps.Clone(artifacts)
 		if artifacts == nil {
 			artifacts = make(map[string]*pipelinespec.ComponentOutputsSpec_ArtifactSpec)
 		}
