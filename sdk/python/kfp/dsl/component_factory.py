@@ -241,6 +241,9 @@ def _get_packages_to_install_command(
         pip_index_urls, pip_trusted_hosts
     )
 
+    if use_venv:
+        pip_install_strings.append(_use_venv_script_template)
+
     # Install explicit user packages before the SDK, which may be installed
     # without dependencies for lightweight component execution.
     if packages_to_install:
@@ -253,8 +256,6 @@ def _get_packages_to_install_command(
             pip_install_strings.append(' && ')
 
     if inject_kfp_install:
-        if use_venv:
-            pip_install_strings.append(_use_venv_script_template)
         if kfp_package_path:
             install_parts = [kfp_package_path]
             if (
