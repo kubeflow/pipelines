@@ -2714,7 +2714,23 @@ func (r *ResourceManager) reportWorkflowResource(
 				State:                   state,
 			},
 		}
-		r.restorePluginsOutput(ctx, proposedRun, execSpec)
+		lookupBudget := pluginParentTimeout
+		if execStatus.IsInFinalState() {
+			lookupBudget = pluginParentFinalTimeout
+		}
+		// A running workflow is reported again, so a failed lookup is retried then.
+		// A finished one is not, so the report waits instead of storing the row
+		// without its parents. One with the final state label is stored and
+		// removed below and nothing follows, so it does not wait.
+		if r.restorePluginsOutput(ctx, proposedRun, execSpec, lookupBudget) &&
+			execStatus.IsInFinalState() && !execSpec.PersistedFinalState() {
+			glog.Warningf("Plugin parent lookup failed for run %q; deferring the terminal report so persistence agent retries", runId)
+			return nil, terminalWorkflowReportDeferredError(
+				runId,
+				execSpec,
+				"plugin parent lookup requested retry",
+			)
+		}
 		createdRun, err := r.runStore.CreateRun(proposedRun)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to report a workflow due to error creating run %s", runId)
@@ -2926,6 +2942,20 @@ func (r *ResourceManager) reportWorkflowResource(
 		// Notify plugins of terminal state. If terminal handling cannot be
 		// completed, return a retryable signal before callers report tasks or
 		// workflow metrics from a stale terminal report.
+		if run != nil && run.RecurringRunId != "" && !createdFromRecurringReport &&
+			(run.PluginsOutputString == nil || *run.PluginsOutputString == "") {
+			// Only an adopted run can lack its output: a run created here stores
+			// it with the row. The adoption may have found the plugin backend
+			// unavailable, and no report follows this one.
+			if r.restorePluginsOutput(ctx, run, execSpec, pluginParentFinalTimeout) {
+				glog.Warningf("Plugin parent lookup failed for run %q; deferring persistedFinalState label so persistence agent retries", run.UUID)
+				return nil, terminalWorkflowReportDeferredError(
+					runId,
+					execSpec,
+					"plugin parent lookup requested retry",
+				)
+			}
+		}
 		if run != nil && run.PluginsOutputString != nil && *run.PluginsOutputString != "" {
 			pr, prErr := apiserverPlugins.ModelToPersistedRun(run, execSpec.ExecutionNamespace())
 			if prErr != nil {

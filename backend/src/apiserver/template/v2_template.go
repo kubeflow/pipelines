@@ -201,6 +201,10 @@ func NewV2SpecTemplate(template []byte, opts TemplateOptions) (*V2Spec, error) {
 	return parseTemplate(template, opts, V2)
 }
 
+// Shell commands in ordinary specifications often contain both "&&" and "*".
+// Look for the start of an anchor name before attempting the alias optimization.
+var yamlAnchorPattern = regexp.MustCompile(`&[a-zA-Z0-9_-]`)
+
 // The upload factory starts with an unknown format so it can give legacy
 // Argo users migration guidance. Both entry points decode the stream once.
 func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (*V2Spec, error) {
@@ -222,6 +226,7 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 		format = V2
 		template = rest
 	}
+	mayHaveAliases := bytes.IndexByte(template, '*') >= 0 && yamlAnchorPattern.Match(template)
 	decoder := goyaml.NewDecoder(bytes.NewReader(template))
 	for {
 		var value map[string]interface{}
@@ -241,7 +246,7 @@ func parseTemplate(template []byte, opts TemplateOptions, format TemplateType) (
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "legacy Argo Workflow pipelines are no longer supported; rewrite the pipeline with the KFP v2 SDK and upload compiled PipelineSpec IR YAML")
 			}
 		}
-		if spec := parsePipelineSpec(value); spec != nil {
+		if spec := parsePipelineSpec(value, mayHaveAliases); spec != nil {
 			if v2Spec.spec != nil {
 				return nil, util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, "multiple pipeline specs provided")
 			}
@@ -346,25 +351,6 @@ func validatePipelineSpec(spec *pipelinespec.PipelineSpec, stored bool) error {
 		return util.NewInvalidInputErrorWithDetails(ErrorInvalidPipelineSpec, fmt.Sprintf("invalid v2 pipeline spec: %s", err.Error()))
 	}
 	return nil
-}
-
-func parsePipelineSpec(value map[string]interface{}) *pipelinespec.PipelineSpec {
-	if value["root"] == nil {
-		return nil
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil
-	}
-	return pipelineSpecFromJSON(data)
-}
-
-func pipelineSpecFromJSON(data []byte) *pipelinespec.PipelineSpec {
-	var spec pipelinespec.PipelineSpec
-	if protojson.Unmarshal(data, &spec) != nil || spec.GetPipelineInfo().GetName() == "" || spec.GetRoot() == nil {
-		return nil
-	}
-	return &spec
 }
 
 func (t *V2Spec) Bytes() []byte {

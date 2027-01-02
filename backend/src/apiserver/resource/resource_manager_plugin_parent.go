@@ -16,6 +16,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/golang/glog"
@@ -24,10 +25,15 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
-// pluginParentTimeout bounds the plugin calls made while a workflow report is
-// being handled, so that an unreachable plugin backend cannot hold it for the
-// whole plugin operation budget.
-const pluginParentTimeout = 30 * time.Second
+// pluginParentTimeout bounds a plugin lookup that a later report can repeat, so
+// that an unreachable plugin backend cannot hold the report for the whole
+// plugin operation budget. It is a variable so that tests can shorten it.
+var pluginParentTimeout = 10 * time.Second
+
+// pluginParentFinalTimeout bounds a lookup that no later report can repeat: the
+// adoption of a run from a terminal report, the terminal restore and the
+// removal of an orphan. It is a variable so that tests can shorten it.
+var pluginParentFinalTimeout = 30 * time.Second
 
 // closeOrphanPluginParents ends the plugin parents of a Workflow that was
 // removed because its run was never stored. No later report arrives for the
@@ -39,35 +45,38 @@ func (r *ResourceManager) closeOrphanPluginParents(ctx context.Context, runID st
 		return
 	}
 	namespace := execution.ExecutionNamespace()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginParentTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginParentFinalTimeout)
 	defer cancel()
 	if err := recoverer.OnOrphanRemoved(ctx, runID, namespace, execution); err != nil {
 		glog.Warningf("Failed to close plugin parents of removed orphan run %q in namespace %q: %v", runID, namespace, err)
 	}
 }
 
-// restorePluginsOutput gives an adopted recurring run the plugin parents its
-// creator recorded on the Workflow, so that the terminal report ends them.
-// Failures are only logged so that the run is still stored.
-func (r *ResourceManager) restorePluginsOutput(ctx context.Context, run *model.Run, execution util.ExecutionSpec) {
+// restorePluginsOutput gives a run the plugin parents its creator recorded on
+// the Workflow, so that the terminal report ends them. Failures are logged. It
+// returns true when a later attempt can succeed, such as when the plugin
+// backend is unavailable.
+func (r *ResourceManager) restorePluginsOutput(ctx context.Context, run *model.Run, execution util.ExecutionSpec, budget time.Duration) (retry bool) {
 	recoverer, ok := r.pluginDispatcher.(apiserverPlugins.PluginParentRecoverer)
 	if !ok {
-		return
+		return false
 	}
 	namespace := execution.ExecutionNamespace()
-	ctx, cancel := context.WithTimeout(ctx, pluginParentTimeout)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	outputs, err := recoverer.RecoverPluginsOutput(ctx, run.UUID, namespace, execution)
 	if err != nil {
 		glog.Warningf("Failed to recover plugin parents of run %q in namespace %q: %v", run.UUID, namespace, err)
 	}
+	retry = errors.Is(err, apiserverPlugins.ErrTransientRecovery)
 	if len(outputs) == 0 {
-		return
+		return retry
 	}
 	serialized, err := apiserverPlugins.SerializePluginsOutput(outputs)
 	if err != nil {
 		glog.Warningf("Failed to record recovered plugin parents on run %q: %v", run.UUID, err)
-		return
+		return retry
 	}
 	run.PluginsOutputString = serialized
+	return retry
 }

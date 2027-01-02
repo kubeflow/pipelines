@@ -141,6 +141,8 @@
 
 ## Bug fixes and other changes
 
+* `RegistryClient.list_packages`, `list_versions` and `list_tags` now return the items from every page instead of only the first one.
+
 * `PipelineTask.set_env_variable` now raises a `ValueError` for pipeline
   parameters, loop items and task outputs, including inside f-strings, instead
   of writing a raw channel placeholder into the compiled spec.

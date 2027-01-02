@@ -16,14 +16,11 @@ package server
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"go.yaml.in/yaml/v2"
-	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -52,7 +49,7 @@ func anchoredPipelineSpec(s string) (*structpb.Struct, error) {
 		if !ok || len(fields) == 0 {
 			return nil, nil
 		}
-		doc := pipelineYAMLMap(fields, protowire.DefaultRecursionLimit)
+		doc := template.YAMLMapToStruct(fields)
 		if doc == nil {
 			return nil, nil
 		}
@@ -75,60 +72,4 @@ func anchoredPipelineSpec(s string) (*structpb.Struct, error) {
 		"pipeline_spec": structpb.NewStructValue(pipeline),
 		"platform_spec": structpb.NewStructValue(platform),
 	}}, nil
-}
-
-// Maps and lists must be independently mutable even when their input was
-// an alias. Only immutable scalar values can be shared.
-func pipelineYAMLMap(fields map[any]any, depth int) *structpb.Struct {
-	if depth <= 0 {
-		return nil
-	}
-	result := &structpb.Struct{Fields: make(map[string]*structpb.Value, len(fields))}
-	for k, v := range fields {
-		key, ok := k.(string)
-		if !ok || !utf8.ValidString(key) {
-			return nil
-		}
-		field := pipelineYAMLValue(v, depth-1)
-		if field == nil {
-			return nil
-		}
-		result.Fields[key] = field
-	}
-	return result
-}
-
-func pipelineYAMLValue(value any, depth int) *structpb.Value {
-	if depth <= 0 {
-		return nil
-	}
-	switch v := value.(type) {
-	case map[any]any:
-		fields := pipelineYAMLMap(v, depth-1)
-		if fields == nil {
-			return nil
-		}
-		return structpb.NewStructValue(fields)
-	case []any:
-		if depth <= 1 {
-			return nil
-		}
-		values := make([]*structpb.Value, len(v))
-		for i, elem := range v {
-			values[i] = pipelineYAMLValue(elem, depth-2)
-			if values[i] == nil {
-				return nil
-			}
-		}
-		return structpb.NewListValue(&structpb.ListValue{Values: values})
-	case float64:
-		if math.IsInf(v, 0) || math.IsNaN(v) {
-			return nil
-		}
-	}
-	result, err := structpb.NewValue(value)
-	if err != nil {
-		return nil
-	}
-	return result
 }

@@ -104,7 +104,12 @@ type realFixture struct {
 
 func newRealFixture(t *testing.T, faults *kfpapi.FaultController) *realFixture {
 	t.Helper()
-	clientManager := newRealClientManager(t)
+	return newRealFixtureOn(t, faults, newRealClientManager(t))
+}
+
+// newRealFixtureOn is newRealFixture over a caller-supplied backend.
+func newRealFixtureOn(t *testing.T, faults *kfpapi.FaultController, clientManager *resource.FakeClientManager) *realFixture {
+	t.Helper()
 	runID, taskID := seedRunWithTask(t, clientManager)
 	apiServer := startRealAPIServer(t, "127.0.0.1:0", faults, clientManager)
 	client, api := kfpapi.NewDisruptionAPI(t, apiServer.Addr())
@@ -239,103 +244,111 @@ func requireSameLinks(t *testing.T, want, got []*gc.ArtifactTask, msg string) {
 }
 
 func TestDisruption_CreateArtifactDroppedResponseReplaysToSameArtifact(t *testing.T) {
-	f := newRealFixture(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifact", 1)))
-	request := f.artifactRequest("replay-1", "output", "")
+	eachBackend(t, func(t *testing.T, backend backendFunc) {
+		f := newRealFixtureOn(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifact", 1)), backend(t))
+		request := f.artifactRequest("replay-1", "output", "")
 
-	_, err := f.api.CreateArtifact(context.Background(), request)
+		_, err := f.api.CreateArtifact(context.Background(), request)
 
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	require.Equal(t, 1, f.faults.AttemptsFor("CreateArtifact"), "the client sends the write once")
-	committed := f.storedArtifactIDs(t)
-	require.Len(t, committed, 1, "the server committed the write whose response was lost")
-	require.Equal(t, 1, f.storedLinkCount(t))
-	stored := f.storedArtifacts(t)
-	links := f.storedLinks(t)
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		require.Equal(t, 1, f.faults.AttemptsFor("CreateArtifact"), "the client sends the write once")
+		committed := f.storedArtifactIDs(t)
+		require.Len(t, committed, 1, "the server committed the write whose response was lost")
+		require.Equal(t, 1, f.storedLinkCount(t))
+		stored := f.storedArtifacts(t)
+		links := f.storedLinks(t)
 
-	replayed, err := f.api.CreateArtifact(context.Background(), request)
+		replayed, err := f.api.CreateArtifact(context.Background(), request)
 
-	require.NoError(t, err)
-	require.Equal(t, committed[0], replayed.GetArtifactId())
-	requireSameArtifacts(t, stored, map[string]*gc.Artifact{replayed.GetArtifactId(): replayed}, "the replay returns the stored artifact")
-	require.Equal(t, committed, f.storedArtifactIDs(t))
-	requireSameArtifacts(t, stored, f.storedArtifacts(t), "a replay leaves the stored artifact unchanged")
-	require.Equal(t, 1, f.storedLinkCount(t))
-	requireSameLinks(t, links, f.storedLinks(t), "a replay leaves the stored link unchanged")
-	require.Equal(t, []string{kfpapi.OutcomeDropped, kfpapi.OutcomeOK}, f.faults.OutcomesFor("CreateArtifact"))
+		require.NoError(t, err)
+		require.Equal(t, committed[0], replayed.GetArtifactId())
+		requireSameArtifacts(t, stored, map[string]*gc.Artifact{replayed.GetArtifactId(): replayed}, "the replay returns the stored artifact")
+		require.Equal(t, committed, f.storedArtifactIDs(t))
+		requireSameArtifacts(t, stored, f.storedArtifacts(t), "a replay leaves the stored artifact unchanged")
+		require.Equal(t, 1, f.storedLinkCount(t))
+		requireSameLinks(t, links, f.storedLinks(t), "a replay leaves the stored link unchanged")
+		require.Equal(t, []string{kfpapi.OutcomeDropped, kfpapi.OutcomeOK}, f.faults.OutcomesFor("CreateArtifact"))
+	})
 }
 
 func TestDisruption_CreateArtifactsBulkDroppedResponseReplaysToSameArtifacts(t *testing.T) {
-	f := newRealFixture(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifactsBulk", 1)))
-	request := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
-		f.artifactRequest("bulk-1", "first", ""),
-		f.artifactRequest("bulk-2", "second", ""),
-	}}
+	eachBackend(t, func(t *testing.T, backend backendFunc) {
+		f := newRealFixtureOn(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifactsBulk", 1)), backend(t))
+		request := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
+			f.artifactRequest("bulk-1", "first", ""),
+			f.artifactRequest("bulk-2", "second", ""),
+		}}
 
-	_, err := f.api.CreateArtifactsBulk(context.Background(), request)
+		_, err := f.api.CreateArtifactsBulk(context.Background(), request)
 
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	require.Equal(t, 1, f.faults.AttemptsFor("CreateArtifactsBulk"), "the client sends the write once")
-	committed := f.storedArtifactIDs(t)
-	require.Len(t, committed, 2)
-	require.Equal(t, 2, f.storedLinkCount(t))
-	stored := f.storedArtifacts(t)
-	links := f.storedLinks(t)
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		require.Equal(t, 1, f.faults.AttemptsFor("CreateArtifactsBulk"), "the client sends the write once")
+		committed := f.storedArtifactIDs(t)
+		require.Len(t, committed, 2)
+		require.Equal(t, 2, f.storedLinkCount(t))
+		stored := f.storedArtifacts(t)
+		links := f.storedLinks(t)
 
-	replayed, err := f.api.CreateArtifactsBulk(context.Background(), request)
+		replayed, err := f.api.CreateArtifactsBulk(context.Background(), request)
 
-	require.NoError(t, err)
-	replayedIDs := make([]string, 0, len(replayed.GetArtifacts()))
-	replayedByID := make(map[string]*gc.Artifact, len(replayed.GetArtifacts()))
-	for _, artifact := range replayed.GetArtifacts() {
-		replayedIDs = append(replayedIDs, artifact.GetArtifactId())
-		replayedByID[artifact.GetArtifactId()] = artifact
-	}
-	require.ElementsMatch(t, committed, replayedIDs)
-	requireSameArtifacts(t, stored, replayedByID, "the replay returns the stored artifacts")
-	require.ElementsMatch(t, committed, f.storedArtifactIDs(t))
-	requireSameArtifacts(t, stored, f.storedArtifacts(t), "a replay leaves the stored artifacts unchanged")
-	require.Equal(t, 2, f.storedLinkCount(t))
-	requireSameLinks(t, links, f.storedLinks(t), "a replay leaves the stored links unchanged")
+		require.NoError(t, err)
+		replayedIDs := make([]string, 0, len(replayed.GetArtifacts()))
+		replayedByID := make(map[string]*gc.Artifact, len(replayed.GetArtifacts()))
+		for _, artifact := range replayed.GetArtifacts() {
+			replayedIDs = append(replayedIDs, artifact.GetArtifactId())
+			replayedByID[artifact.GetArtifactId()] = artifact
+		}
+		require.ElementsMatch(t, committed, replayedIDs)
+		requireSameArtifacts(t, stored, replayedByID, "the replay returns the stored artifacts")
+		require.ElementsMatch(t, committed, f.storedArtifactIDs(t))
+		requireSameArtifacts(t, stored, f.storedArtifacts(t), "a replay leaves the stored artifacts unchanged")
+		require.Equal(t, 2, f.storedLinkCount(t))
+		requireSameLinks(t, links, f.storedLinks(t), "a replay leaves the stored links unchanged")
+	})
 }
 
 func TestDisruption_CreateArtifactReplayWithChangedPayloadIsRejected(t *testing.T) {
-	f := newRealFixture(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifact", 1)))
-	_, err := f.api.CreateArtifact(context.Background(), f.artifactRequest("replay-1", "output", "original"))
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	committed := f.storedArtifacts(t)
-	require.Len(t, committed, 1)
-	links := f.storedLinks(t)
+	eachBackend(t, func(t *testing.T, backend backendFunc) {
+		f := newRealFixtureOn(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifact", 1)), backend(t))
+		_, err := f.api.CreateArtifact(context.Background(), f.artifactRequest("replay-1", "output", "original"))
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		committed := f.storedArtifacts(t)
+		require.Len(t, committed, 1)
+		links := f.storedLinks(t)
 
-	_, err = f.api.CreateArtifact(context.Background(), f.artifactRequest("replay-1", "output", "changed"))
+		_, err = f.api.CreateArtifact(context.Background(), f.artifactRequest("replay-1", "output", "changed"))
 
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	requireSameArtifacts(t, committed, f.storedArtifacts(t), "the rejected write changes nothing")
-	require.Equal(t, 1, f.storedLinkCount(t))
-	requireSameLinks(t, links, f.storedLinks(t), "the rejected write leaves the link unchanged")
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		requireSameArtifacts(t, committed, f.storedArtifacts(t), "the rejected write changes nothing")
+		require.Equal(t, 1, f.storedLinkCount(t))
+		requireSameLinks(t, links, f.storedLinks(t), "the rejected write leaves the link unchanged")
+	})
 }
 
 func TestDisruption_CreateArtifactsBulkReplayWithChangedPayloadIsRejected(t *testing.T) {
-	f := newRealFixture(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifactsBulk", 1)))
-	original := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
-		f.artifactRequest("bulk-1", "first", "original"),
-		f.artifactRequest("bulk-2", "second", "original"),
-	}}
-	_, err := f.api.CreateArtifactsBulk(context.Background(), original)
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	committed := f.storedArtifacts(t)
-	require.Len(t, committed, 2)
-	links := f.storedLinks(t)
+	eachBackend(t, func(t *testing.T, backend backendFunc) {
+		f := newRealFixtureOn(t, kfpapi.NewFaultController(kfpapi.DropResponseRule("CreateArtifactsBulk", 1)), backend(t))
+		original := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
+			f.artifactRequest("bulk-1", "first", "original"),
+			f.artifactRequest("bulk-2", "second", "original"),
+		}}
+		_, err := f.api.CreateArtifactsBulk(context.Background(), original)
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		committed := f.storedArtifacts(t)
+		require.Len(t, committed, 2)
+		links := f.storedLinks(t)
 
-	changed := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
-		f.artifactRequest("bulk-1", "first", "original"),
-		f.artifactRequest("bulk-2", "second", "changed"),
-	}}
-	_, err = f.api.CreateArtifactsBulk(context.Background(), changed)
+		changed := &gc.CreateArtifactsBulkRequest{Artifacts: []*gc.CreateArtifactRequest{
+			f.artifactRequest("bulk-1", "first", "original"),
+			f.artifactRequest("bulk-2", "second", "changed"),
+		}}
+		_, err = f.api.CreateArtifactsBulk(context.Background(), changed)
 
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	requireSameArtifacts(t, committed, f.storedArtifacts(t), "the rejected batch changes nothing")
-	require.Equal(t, 2, f.storedLinkCount(t))
-	requireSameLinks(t, links, f.storedLinks(t), "the rejected batch leaves the links unchanged")
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		requireSameArtifacts(t, committed, f.storedArtifacts(t), "the rejected batch changes nothing")
+		require.Equal(t, 2, f.storedLinkCount(t))
+		requireSameLinks(t, links, f.storedLinks(t), "the rejected batch leaves the links unchanged")
+	})
 }
 
 // A write without operation_id is the Unsafe row of
