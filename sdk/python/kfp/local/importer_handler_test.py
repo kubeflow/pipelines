@@ -14,10 +14,13 @@
 """Tests for importer_handler_test.py."""
 
 import unittest
+from pathlib import Path
+from typing import cast
 
+from absl.testing import parameterized
 from google.protobuf import json_format
 
-from kfp import dsl
+from kfp import dsl, local
 from kfp.local import importer_handler, status, testing_utilities
 from kfp.pipeline_spec import pipeline_spec_pb2
 
@@ -151,6 +154,45 @@ class TestRunImporter(testing_utilities.LocalRunnerEnvironmentTestCase):
             outputs['artifact'].metadata, expected_artifact.metadata
         )
         self.assertEqual(task_status, status.Status.SUCCESS)
+
+    @parameterized.named_parameters(
+        ('file_uri_space', 'training data.csv', True),
+        ('file_uri_unicode', 'café.csv', True),
+        ('file_uri_percent', '100%.csv', True),
+        ('file_uri_literal_percent20', 'training%20data.csv', True),
+        ('plain_path_literal_percent20', 'training%20data.csv', False),
+    )
+    def test_download_to_workspace(self, filename, use_uri):
+        root = Path(self.temp_dir.name)
+        source = root / filename
+        source.write_text('expected', encoding='utf-8')
+        uri = source.as_uri() if use_uri else str(source)
+        if '%20' in filename:
+            (root / 'training data.csv').write_text('other', encoding='utf-8')
+            if use_uri:
+                self.assertIn('%2520', uri)
+
+        workspace = root / 'workspace'
+        local.init(
+            runner=local.SubprocessRunner(),
+            pipeline_root=str(root / 'outputs'),
+            workspace_root=str(workspace),
+        )
+
+        @dsl.pipeline
+        def import_data(uri: str) -> dsl.Dataset:
+            task = dsl.importer(
+                artifact_uri=uri,
+                artifact_class=dsl.Dataset,
+                download_to_workspace=True,
+            )
+            return cast(dsl.Dataset, task.output)
+
+        artifact = import_data(uri=uri).output
+        self.assertEqual(artifact.uri, uri)
+        copied_path = Path(artifact.path)
+        self.assertIn(workspace, copied_path.parents)
+        self.assertEqual(copied_path.read_text(encoding='utf-8'), 'expected')
 
 
 class TestGetImporterUri(unittest.TestCase):
