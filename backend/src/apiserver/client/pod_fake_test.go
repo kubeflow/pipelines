@@ -16,8 +16,10 @@ package client
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/api/policy/v1beta1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +47,10 @@ func TestFakePodClient_Stubs(t *testing.T) {
 		}},
 		{"UpdateResize", func() error {
 			_, e := client.UpdateResize(ctx, "p", &corev1.Pod{}, v1.UpdateOptions{})
+			return e
+		}},
+		{"UpdateDynamic", func() error {
+			_, e := client.UpdateDynamic(ctx, "p", &corev1.Pod{}, v1.UpdateOptions{})
 			return e
 		}},
 		{"Patch", func() error {
@@ -75,6 +81,18 @@ func TestFakePodClient_Stubs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFakePodClient_DeleteWithResult(t *testing.T) {
+	result, err := FakePodClient{}.DeleteWithResult(t.Context(), "p", v1.DeleteOptions{})
+	require.NoError(t, err)
+	status, err := result.StatusCode()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+
+	result, err = FakeBadPodClient{}.DeleteWithResult(t.Context(), "p", v1.DeleteOptions{})
+	require.EqualError(t, err, "failed to delete pod")
+	require.ErrorIs(t, result.Error(), err)
 }
 
 func TestFakeBadPodClient_Delete(t *testing.T) {
