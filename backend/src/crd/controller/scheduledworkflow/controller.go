@@ -859,7 +859,7 @@ func hasUnsupportedWorkflowTemplate(swf *util.ScheduledWorkflow) bool {
 	}
 
 	var wf workflowapi.Workflow
-	if err := json.Unmarshal(raw, &wf); err != nil {
+	if err := commonutil.UnmarshalWorkflowJSON(raw, &wf); err != nil {
 		log.Warnf("Failed to unmarshal SWF spec to JSON: %v", err)
 		return true
 	}
@@ -871,7 +871,7 @@ func hasUnsupportedWorkflowTemplate(swf *util.ScheduledWorkflow) bool {
 	// Fall back because older ScheduledWorkflow specs may embed a WorkflowSpec without
 	// the top-level Workflow wrapper.
 	var workflowSpec workflowapi.WorkflowSpec
-	if err := json.Unmarshal(raw, &workflowSpec); err != nil {
+	if err := commonutil.UnmarshalWorkflowJSON(raw, &workflowSpec); err != nil {
 		log.Warnf("Failed to unmarshal SWF spec to JSON: %v", err)
 		return true
 	}

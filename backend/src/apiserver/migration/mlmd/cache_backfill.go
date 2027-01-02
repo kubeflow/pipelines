@@ -29,6 +29,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -194,8 +195,8 @@ func readDriverEvidence(manifest string) driverEvidence {
 	if manifest == "" {
 		return driverEvidence{}
 	}
-	var workflow workflowapi.Workflow
-	if yaml.Unmarshal([]byte(manifest), &workflow) != nil {
+	workflow, err := util.NewWorkflowFromBytes([]byte(manifest))
+	if err != nil {
 		return driverEvidence{}
 	}
 	evidence := driverEvidence{}

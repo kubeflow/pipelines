@@ -87,7 +87,7 @@ func NewExecutionClientFromConfig(execType ExecutionType, cfg *rest.Config) (Exe
 	if execType != ArgoWorkflow {
 		return nil, fmt.Errorf("not supported type of Execution: %s", execType)
 	}
-	argoProjClient, err := argoclient.NewForConfig(cfg)
+	argoProjClient, err := newWorkflowClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Argo client: %w", err)
 	}
@@ -106,8 +106,8 @@ func NewExecutionClientOrFatal(execType ExecutionType, initConnectionTimeout tim
 			}
 			restConfig.QPS = float32(clientParams.QPS)
 			restConfig.Burst = clientParams.Burst
-			argoProjClient = argoclient.NewForConfigOrDie(restConfig)
-			return nil
+			argoProjClient, err = newWorkflowClient(restConfig)
+			return err
 		}
 
 		b := backoff.NewExponentialBackOff()
