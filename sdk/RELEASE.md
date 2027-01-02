@@ -68,6 +68,12 @@
 
 ## Breaking changes
 
+* `PipelineTask.set_display_name` no longer accepts pipeline parameters, loop
+  items or task outputs, including inside f-strings. Use a static name.
+
+* `PipelineTask.set_env_variable` no longer accepts f-strings containing pipeline
+  parameters, loop items or task outputs. Pass these as component inputs instead.
+
 * Python components that use a pip index now validate `pip_trusted_hosts`
   before writing a Dockerfile or component spec. Pass a list of hostname or IP
   address strings. Replace trusted-host URLs with just the host and optional
@@ -137,6 +143,13 @@
 ## Deprecations
 
 ## Bug fixes and other changes
+
+* `PipelineTask.set_display_name` now raises a `ValueError` for pipeline
+  channels instead of writing a raw placeholder into the compiled spec.
+
+* `PipelineTask.set_env_variable` now raises a `ValueError` for pipeline
+  parameters, loop items and task outputs, including inside f-strings, instead
+  of writing a raw channel placeholder into the compiled spec.
 
 * `RegistryClient.list_packages`, `list_versions` and `list_tags` now return the items from every page instead of only the first one.
 
