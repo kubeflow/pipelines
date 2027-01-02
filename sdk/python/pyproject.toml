@@ -35,6 +35,7 @@ dependencies = [
   # Retain the compromised emSign root removal without removing unaffected roots.
   "certifi>=2026.11.20",
   "python-dateutil",
+  "pywin32; sys_platform == 'win32'",
   "six>=1.10",
   "PyYAML>=5.3,<7",
   "requests>=2.33.0,<3",
