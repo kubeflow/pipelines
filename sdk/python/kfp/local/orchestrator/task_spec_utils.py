@@ -158,11 +158,6 @@ def create_parameter_loop_iteration_task_spec(
                     )
                     runtime_value.constant.CopyFrom(new_constant)
 
-        elif input_spec.HasField('task_output_parameter'):
-            input_spec.ClearField('task_output_parameter')
-            new_constant = pipeline_spec_builder.to_protobuf_value(loop_item)
-            input_spec.runtime_value.constant.CopyFrom(new_constant)
-
         elif input_spec.HasField('component_input_parameter'):
             param_name = input_spec.component_input_parameter
             has_expression_selector = bool(
