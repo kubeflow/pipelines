@@ -24,6 +24,10 @@ COMPONENT_NAME_PREFIX = 'comp-'
 _EXECUTOR_LABEL_PREFIX = 'exec-'
 
 
+class _ModuleDirectory(str):
+    """Give each load a distinct path entry even for identical directories."""
+
+
 def load_module(module_name: str, module_directory: str) -> types.ModuleType:
     """Dynamically imports the Python module with the given name and package
     path.
@@ -44,22 +48,24 @@ def load_module(module_name: str, module_directory: str) -> types.ModuleType:
         location=os.path.join(module_directory, f'{module_name}.py'),
     )
     module = importlib.util.module_from_spec(module_spec)
-    directory = str(module_directory)
+    directory = _ModuleDirectory(module_directory)
+    search_path = sys.path
     missing = object()
     previous = sys.modules.get(module_name, missing)
     sys.modules[module_name] = module
-    sys.path.insert(0, directory)
+    search_path.insert(0, directory)
     try:
         module_spec.loader.exec_module(module)
     except BaseException:
-        if previous is missing:
-            sys.modules.pop(module_name, None)
-        else:
-            sys.modules[module_name] = previous
-        # Module code may have prepended other paths during execution.
-        for index, entry in enumerate(sys.path):
+        if sys.modules.get(module_name) is module:
+            if previous is missing:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = previous
+        # Module code may have reordered or rebound sys.path.
+        for index, entry in enumerate(search_path):
             if entry is directory:
-                del sys.path[index]
+                del search_path[index]
                 break
         raise
     return module

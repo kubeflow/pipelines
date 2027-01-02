@@ -74,6 +74,51 @@ class LoadModuleTest(parameterized.TestCase):
 
         self.assertEqual(sys.path, ['extra', *original_path])
 
+    def test_failure_after_module_removes_inserted_path(self):
+        sys.path.append(self.directory)
+        original_path = sys.path.copy()
+        self.source.write_text(
+            "import sys\nsys.path.pop(0)\nraise RuntimeError('boom')\n"
+        )
+        Path(self.directory, 'kfp_path_probe.py').write_text('value = 42\n')
+        sys.modules.pop('kfp_path_probe', None)
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertEqual(sys.path, original_path)
+        self.assertNotIn(self.name, sys.modules)
+        self.assertEqual(importlib.import_module('kfp_path_probe').value, 42)
+
+    def test_failure_preserves_successful_nested_load(self):
+        inner = self.source.parent / 'inner'
+        inner.mkdir()
+        (inner / self.source.name).write_text('value = 42\n')
+        self.source.write_text(
+            'from kfp.dsl import utils\n'
+            f'utils.load_module(__name__, {str(inner)!r})\n'
+            "raise RuntimeError('boom')\n"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            utils.load_module(self.name, self.directory)
+
+        self.assertEqual(sys.modules[self.name].value, 42)
+        self.assertEqual(sys.path[0], str(inner))
+
+    @parameterized.parameters('None', 'tuple(sys.path)')
+    def test_failure_after_module_rebinds_path(self, replacement):
+        self.source.write_text(
+            f"import sys\nsys.path = {replacement}\nraise RuntimeError('boom')\n"
+        )
+        original_path = sys.path
+        expected = original_path.copy()
+        with mock.patch.object(sys, 'path', original_path):
+            with self.assertRaisesRegex(RuntimeError, 'boom'):
+                utils.load_module(self.name, self.directory)
+
+        self.assertEqual(original_path, expected)
+
     def test_success_keeps_module_cached_and_sibling_importable(self):
         self.source.write_text(
             'def read_value():\n'
