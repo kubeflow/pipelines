@@ -243,6 +243,18 @@ class Metrics(Artifact):
         self.metadata[metric] = value
 
 
+def _validate_unique_categories(categories: List[str]) -> None:
+    """Raises if the confusion matrix categories contain duplicates."""
+    duplicates = sorted(
+        {category for category in categories if categories.count(category) > 1}
+    )
+    if duplicates:
+        raise ValueError(
+            f'Duplicate categories: {", ".join(duplicates)}. '
+            'Confusion matrix categories must be unique.'
+        )
+
+
 class ClassificationMetrics(Artifact):
     """An artifact for storing classification metrics.
 
@@ -308,7 +320,7 @@ class ClassificationMetrics(Artifact):
         Args:
           categories: List of strings specifying the categories.
         """
-
+        _validate_unique_categories(categories)
         self._categories = []
         annotation_specs = []
         for category in categories:
@@ -486,6 +498,7 @@ class SlicedClassificationMetrics(Artifact):
           slice: String representing slice label.
           categories: List of strings specifying the categories.
         """
+        _validate_unique_categories(categories)
         self._upsert_classification_metrics_for_slice(slice)
         self._sliced_metrics[slice].set_confusion_matrix_categories(categories)
         self._update_metadata(slice)

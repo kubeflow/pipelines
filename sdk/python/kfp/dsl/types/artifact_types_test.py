@@ -14,6 +14,7 @@
 """Tests for kfp.components.types.artifact_types."""
 
 import contextlib
+import copy
 import json
 import os
 import unittest
@@ -75,6 +76,80 @@ class ArtifactsTest(unittest.TestCase):
         metrics.set_confusion_matrix_categories(['cat', 'dog'])
         with self.assertRaisesRegex(ValueError, 'Invalid category: bird'):
             metrics.log_confusion_matrix_cell('bird', 'dog', 1)
+
+    def test_confusion_matrix_duplicate_categories_raises(self) -> None:
+        metrics = dsl.ClassificationMetrics()
+        with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
+            metrics.set_confusion_matrix_categories(['cat', 'dog', 'cat'])
+        self.assertNotIn('confusionMatrix', metrics.metadata)
+
+    def test_confusion_matrix_valid_after_rejected_categories(
+        self,
+    ) -> None:
+        metrics = dsl.ClassificationMetrics()
+        with self.assertRaises(ValueError):
+            metrics.set_confusion_matrix_categories(['cat', 'cat'])
+        metrics.set_confusion_matrix_categories(['cat', 'dog'])
+        metrics.log_confusion_matrix_row('dog', [1, 2])
+        self.assertEqual(
+            metrics.metadata['confusionMatrix']['rows'],
+            [{'row': [0, 0]}, {'row': [1, 2]}],
+        )
+
+    def test_rejected_duplicate_categories_preserve_matrix(self) -> None:
+        metrics = dsl.ClassificationMetrics()
+        metrics.log_confusion_matrix(['cat', 'dog'], [[8, 2], [1, 9]])
+        expected = copy.deepcopy(metrics.metadata)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            'Duplicate categories: cat. Confusion matrix categories must be '
+            'unique.',
+        ):
+            metrics.set_confusion_matrix_categories(['cat', 'cat'])
+
+        self.assertEqual(metrics.metadata, expected)
+        self.assertEqual(
+            [
+                spec['displayName']
+                for spec in metrics.metadata['confusionMatrix'][
+                    'annotationSpecs'
+                ]
+            ],
+            ['cat', 'dog'],
+        )
+        metrics.log_confusion_matrix_cell('dog', 'cat', 4)
+        self.assertEqual(
+            metrics.metadata['confusionMatrix']['rows'],
+            [{'row': [8, 2]}, {'row': [4, 9]}],
+        )
+
+    def test_rejected_bulk_categories_preserve_matrix(self) -> None:
+        metrics = dsl.ClassificationMetrics()
+        metrics.log_confusion_matrix(['cat', 'dog'], [[8, 2], [1, 9]])
+        expected = copy.deepcopy(metrics.metadata)
+
+        with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
+            metrics.log_confusion_matrix(['cat', 'cat'], [[7, 3], [2, 8]])
+
+        self.assertEqual(metrics.metadata, expected)
+        metrics.log_confusion_matrix_cell('cat', 'dog', 5)
+        self.assertEqual(
+            metrics.metadata['confusionMatrix']['rows'],
+            [{'row': [8, 5]}, {'row': [1, 9]}],
+        )
+
+    def test_sliced_duplicate_categories_leave_no_slice(self) -> None:
+        metrics = dsl.SlicedClassificationMetrics()
+        metrics._sliced_metrics = {}
+
+        with self.assertRaisesRegex(ValueError, 'Duplicate categories: cat'):
+            metrics.set_confusion_matrix_categories(
+                'unseen-slice', ['cat', 'cat']
+            )
+
+        self.assertEqual(metrics._sliced_metrics, {})
+        self.assertEqual(metrics.metadata, {})
 
 
 @contextlib.contextmanager
