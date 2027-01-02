@@ -57,7 +57,7 @@ var argoContext = argologging.NewSlogLogger(argologging.Info, argologging.Text).
 
 func NewWorkflowFromBytes(bytes []byte) (*Workflow, error) {
 	var workflow workflowapi.Workflow
-	err := yaml.Unmarshal(bytes, &workflow)
+	err := unmarshalWorkflowYAML(bytes, &workflow)
 	if err != nil {
 		return nil, NewInvalidInputErrorWithDetails(err, "Failed to unmarshal the inputs")
 	}
@@ -66,7 +66,7 @@ func NewWorkflowFromBytes(bytes []byte) (*Workflow, error) {
 
 func NewWorkflowFromBytesJSON(bytes []byte) (*Workflow, error) {
 	var workflow workflowapi.Workflow
-	err := json.Unmarshal(bytes, &workflow)
+	err := unmarshalKubernetesWorkflow(bytes, &workflow)
 	if err != nil {
 		return nil, NewInvalidInputErrorWithDetails(err, "Failed to unmarshal the inputs")
 	}
@@ -75,13 +75,13 @@ func NewWorkflowFromBytesJSON(bytes []byte) (*Workflow, error) {
 
 func NewWorkflowFromScheduleWorkflowSpecBytesJSON(bytes []byte) (*Workflow, error) {
 	var workflow workflowapi.Workflow
-	err := json.Unmarshal(bytes, &workflow)
+	err := unmarshalKubernetesWorkflow(bytes, &workflow)
 	if err != nil {
 		return nil, NewInvalidInputErrorWithDetails(err, "Failed to unmarshal the inputs into workflow")
 	}
 	if workflow.Spec.Entrypoint == "" {
 		// fall back to unmarshal into  workflow.spec for previously created recurring run.
-		err := json.Unmarshal(bytes, &workflow.Spec)
+		err := unmarshalKubernetesWorkflow(bytes, &workflow.Spec)
 		if err != nil {
 			return nil, NewInvalidInputErrorWithDetails(err, "Failed to unmarshal the inputs into workflow.spec")
 		}
@@ -977,7 +977,7 @@ func (w *Workflow) SetPodMetadataLabels(key string, value string) {
 func (w *Workflow) ReplaceUID(id string) error {
 	newWorkflowString := strings.ReplaceAll(w.ToStringForStore(), "{{workflow.uid}}", id)
 	var workflow *workflowapi.Workflow
-	if err := json.Unmarshal([]byte(newWorkflowString), &workflow); err != nil {
+	if err := unmarshalKubernetesWorkflow([]byte(newWorkflowString), &workflow); err != nil {
 		return NewInternalServerError(err,
 			"Failed to unmarshal workflow spec manifest. Workflow: %s", w.ToStringForStore())
 	}

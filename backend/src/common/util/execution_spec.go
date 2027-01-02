@@ -298,7 +298,7 @@ func ScheduleSpecToExecutionSpec(
 				errors.New("can't marshal WorkflowResource.Spec"), "err:%v", err)
 		}
 		var spec workflowapi.WorkflowSpec
-		if err := json.Unmarshal(raw, &spec); err != nil {
+		if err := UnmarshalWorkflowJSON(raw, &spec); err != nil {
 			return nil, NewInternalServerError(
 				errors.New("can't unmarshal WorkflowResource.Spec"), "err:%v", err)
 		}

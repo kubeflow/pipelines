@@ -8,7 +8,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"io"
 	"sync"
@@ -122,7 +121,7 @@ func decodeWorkflowNodes(ctx context.Context, r io.Reader) (workflowapi.Nodes, e
 	// decoder populates a private map as it reads and stops on the first error.
 	var nodes workflowapi.Nodes
 	reader := &workflowNodeReader{ctx: ctx, src: r}
-	if err := jsonv2.UnmarshalRead(reader, &nodes, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+	if err := jsonv2.UnmarshalRead(reader, &nodes, workflowJSONOptions); err != nil {
 		return nil, err
 	}
 	return nodes, nil

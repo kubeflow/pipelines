@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -117,7 +116,7 @@ func validateReportWorkflowRequest(wfManifest string) (*util.ExecutionSpec, erro
 
 func validateReportScheduledWorkflowRequest(swfManifest string) (*util.ScheduledWorkflow, error) {
 	var scheduledWorkflow scheduledworkflow.ScheduledWorkflow
-	err := json.Unmarshal([]byte(swfManifest), &scheduledWorkflow)
+	err := util.UnmarshalWorkflowJSON([]byte(swfManifest), &scheduledWorkflow)
 	if err != nil {
 		return nil, util.NewInvalidInputError("Could not unmarshal scheduled workflow: %v: %v",
 			err, swfManifest)

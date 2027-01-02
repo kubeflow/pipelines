@@ -87,7 +87,7 @@ func NewExecutionClientFromConfig(execType ExecutionType, cfg *rest.Config) (Exe
 	if execType != ArgoWorkflow {
 		return nil, fmt.Errorf("not supported type of Execution: %s", execType)
 	}
-	argoProjClient, err := argoclient.NewForConfig(cfg)
+	argoProjClient, err := newWorkflowClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Argo client: %w", err)
 	}
@@ -98,29 +98,34 @@ func NewExecutionClientFromConfig(execType ExecutionType, cfg *rest.Config) (Exe
 func NewExecutionClientOrFatal(execType ExecutionType, initConnectionTimeout time.Duration, clientParams ClientParameters) ExecutionClient {
 	switch execType {
 	case ArgoWorkflow:
-		var argoProjClient *argoclient.Clientset
-		operation := func() error {
-			restConfig, err := GetKubernetesConfig()
-			if err != nil {
-				return errors.Wrap(err, "Failed to initialize the RestConfig")
-			}
-			restConfig.QPS = float32(clientParams.QPS)
-			restConfig.Burst = clientParams.Burst
-			argoProjClient = argoclient.NewForConfigOrDie(restConfig)
-			return nil
-		}
-
 		b := backoff.NewExponentialBackOff()
 		b.MaxElapsedTime = initConnectionTimeout
-		err := backoff.Retry(operation, b)
+		client, err := newArgoExecutionClient(clientParams, GetKubernetesConfig, b)
 		if err != nil {
 			glog.Fatalf("Failed to create ExecutionClient for Argo. Error: %v", err)
 		}
-		return &WorkflowClient{client: argoProjClient}
+		return client
 	default:
 		glog.Fatalf("Not supported type of Execution")
 	}
 	return nil
+}
+
+func newArgoExecutionClient(params ClientParameters, getConfig func() (*rest.Config, error), policy backoff.BackOff) (ExecutionClient, error) {
+	var cfg *rest.Config
+	err := backoff.Retry(func() error {
+		var err error
+		cfg, err = getConfig()
+		return err
+	}, policy)
+	if err != nil {
+		return nil, errors.Wrap(err, "Failed to initialize the RestConfig")
+	}
+
+	// Retrying discovery cannot fix invalid client settings.
+	cfg.QPS = float32(params.QPS)
+	cfg.Burst = params.Burst
+	return NewExecutionClientFromConfig(ArgoWorkflow, cfg)
 }
 
 // Create an ExecutionInformer for the specified Executiontype

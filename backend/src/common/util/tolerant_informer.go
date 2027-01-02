@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/cache"
@@ -106,7 +105,7 @@ func newTolerantInformer(client dynamic.Interface, resource schema.GroupVersionR
 		}
 		object := newObject()
 		// The same decoding as the typed client applies to a response.
-		if err := json.Unmarshal(data, object); err != nil {
+		if err := unmarshalInformerObject(data, object); err != nil {
 			return nil, err
 		}
 		return object, nil
