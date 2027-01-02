@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import codecs
 import os
 from typing import Any, Dict, List, Optional
 
@@ -160,11 +161,17 @@ def run_docker_container(
         auto_remove=True,
         **container_run_args,
     )
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
     try:
         for line in container.logs(stream=True):
             # the inner logs should already have trailing \n
             # we do not need to add another
-            print(line.decode(), end='')
+            decoded = decoder.decode(line)
+            if decoded:
+                print(decoded, end='')
+        trailing = decoder.decode(b'', final=True)
+        if trailing:
+            print(trailing, end='')
     except docker.errors.NotFound:
         # Container was auto-removed before we could stream logs
         # This can happen if the container exits very quickly

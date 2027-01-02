@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import contextlib
+import io
 import os
 import unittest
 from typing import Optional
@@ -367,6 +369,61 @@ class TestAddLatestTagIfNotPresent(unittest.TestCase):
         )
         expected = 'alpine:3.19.0'
         self.assertEqual(actual, expected)
+
+
+class TestRunDockerContainer(unittest.TestCase):
+    def _make_client(self, log_chunks, status_code=0):
+        client = mock.MagicMock()
+        image = mock.MagicMock()
+        image.tags = ['alpine:latest']
+        image.attrs = {'RepoDigests': []}
+        client.images.list.return_value = [image]
+
+        container = client.containers.run.return_value
+        container.logs.return_value = log_chunks
+        container.wait.return_value = {'StatusCode': status_code}
+        return client
+
+    def test_non_utf8_log_bytes_are_replaced_and_exit_code_returned(self):
+        client = self._make_client([b'progress: \xff\n'], status_code=0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exit_code = docker_task_handler.run_docker_container(
+                client=client,
+                image='alpine:latest',
+                command=['true'],
+                volumes={},
+            )
+        self.assertEqual(exit_code, 0)
+        self.assertIn('progress: \ufffd\n', buf.getvalue())
+
+    def test_non_utf8_log_bytes_preserve_nonzero_exit_code(self):
+        client = self._make_client([b'error: \xfe\xff\n'], status_code=2)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exit_code = docker_task_handler.run_docker_container(
+                client=client,
+                image='alpine:latest',
+                command=['false'],
+                volumes={},
+            )
+        self.assertEqual(exit_code, 2)
+        self.assertIn('error: \ufffd\ufffd\n', buf.getvalue())
+
+    def test_split_multibyte_utf8_and_truncated_eof_sequence(self):
+        client = self._make_client(
+            [b'done \xe2\x9c', b'\x93\n', b'trunc \xe2\x9c'], status_code=0
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            exit_code = docker_task_handler.run_docker_container(
+                client=client,
+                image='alpine:latest',
+                command=['true'],
+                volumes={},
+            )
+        self.assertEqual(exit_code, 0)
+        self.assertIn('done \u2713\ntrunc \ufffd', buf.getvalue())
 
 
 class TestE2E(
