@@ -240,6 +240,7 @@ class RegistryClientTest(parameterized.TestCase):
     @mock.patch('requests.get', autospec=True)
     def test_list_packages(self, mock_get):
         host = _DEFAULT_HOST
+        mock_get.return_value.json.return_value = {}
         client = RegistryClient(host=host, auth=ApiAuth(''))
         client.list_packages()
         mock_get.assert_called_once_with(
@@ -309,6 +310,7 @@ class RegistryClientTest(parameterized.TestCase):
     @mock.patch('requests.get', autospec=True)
     def test_list_versions(self, mock_get):
         host = _DEFAULT_HOST
+        mock_get.return_value.json.return_value = {}
         client = RegistryClient(host=host, auth=ApiAuth(''))
         client.list_versions('pack')
         mock_get.assert_called_once_with(
@@ -378,6 +380,7 @@ class RegistryClientTest(parameterized.TestCase):
     @mock.patch('requests.get', autospec=True)
     def test_list_tags(self, mock_get):
         host = _DEFAULT_HOST
+        mock_get.return_value.json.return_value = {}
         client = RegistryClient(host=host, auth=ApiAuth(''))
         client.list_tags('pack')
         mock_get.assert_called_once_with(
@@ -411,6 +414,90 @@ class RegistryClientTest(parameterized.TestCase):
             headers=None,
             auth=mock.ANY,
         )
+
+    @parameterized.parameters(
+        ('list_packages', (), 'packages', '/packages', '?'),
+        (
+            'list_versions',
+            ('pack',),
+            'versions',
+            '/packages/pack/versions?view=FULL',
+            '&',
+        ),
+        ('list_tags', ('pack',), 'tags', '/packages/pack/tags', '?'),
+    )
+    @mock.patch('requests.get', autospec=True)
+    def test_list_follows_next_page_token(
+        self, method, args, key, path, separator, mock_get
+    ):
+        pages = [
+            {key: [{'name': 'a'}], 'nextPageToken': 't+/='},
+            {'nextPageToken': 't3'},
+            {key: [{'name': 'b'}]},
+        ]
+        mock_get.side_effect = [
+            mock.Mock(json=mock.Mock(return_value=page)) for page in pages
+        ]
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+
+        items = getattr(client, method)(*args)
+
+        self.assertEqual(items, [{'name': 'a'}, {'name': 'b'}])
+        url = (
+            'https://artifactregistry.googleapis.com/v1/projects/proj/'
+            'locations/us-central1/repositories/repo' + path
+        )
+        self.assertEqual(
+            [c.kwargs['url'] for c in mock_get.call_args_list],
+            [
+                url,
+                f'{url}{separator}pageToken=t%2B%2F%3D',
+                f'{url}{separator}pageToken=t3',
+            ],
+        )
+
+    @parameterized.parameters(
+        ('list_packages', (), {}, {}),
+        ('list_packages', (), {'packages': []}, []),
+        ('list_versions', ('pack',), {}, {}),
+        ('list_versions', ('pack',), {'versions': []}, []),
+        ('list_tags', ('pack',), {}, {}),
+        ('list_tags', ('pack',), {'tags': []}, []),
+    )
+    @mock.patch('requests.get', autospec=True)
+    def test_list_empty_response(
+        self, method, args, response, expected, mock_get
+    ):
+        mock_get.return_value.json.return_value = response
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+
+        self.assertEqual(getattr(client, method)(*args), expected)
+
+    @parameterized.parameters(
+        ('list_packages', (), 'packages'),
+        ('list_versions', ('pack',), 'versions'),
+        ('list_tags', ('pack',), 'tags'),
+    )
+    @mock.patch('requests.get', autospec=True)
+    def test_list_raises_on_later_page_error(self, method, args, key, mock_get):
+        first_page = mock.Mock(
+            json=mock.Mock(
+                return_value={
+                    key: [{'name': 'a'}],
+                    'nextPageToken': 't2',
+                }
+            )
+        )
+        second_page = mock.Mock()
+        second_page.raise_for_status.side_effect = requests.HTTPError(
+            '503 Server Error'
+        )
+        mock_get.side_effect = [first_page, second_page]
+        client = RegistryClient(host=_DEFAULT_HOST, auth=ApiAuth(''))
+
+        with self.assertRaises(requests.HTTPError):
+            getattr(client, method)(*args)
+        self.assertEqual(mock_get.call_count, 2)
 
     @mock.patch('requests.delete', autospec=True)
     def test_delete_tag(self, mock_delete):

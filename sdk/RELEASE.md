@@ -138,6 +138,8 @@
 
 ## Bug fixes and other changes
 
+* `RegistryClient.list_packages`, `list_versions` and `list_tags` now return the items from every page instead of only the first one.
+
 * Fix `local.init(workspace_root=...)` deleting the user-provided workspace
   directory once a local pipeline run finishes. Only an auto-created temporary
   workspace is removed now.
