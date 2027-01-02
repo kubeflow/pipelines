@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import { normalizePublicOrigin } from './csrf.js';
 import { randomBytes } from 'crypto';
 import { DEFAULT_LOG_ARCHIVE_KEY_FORMAT } from './helpers/log-archive-policy.js';
 import * as path from 'path';
@@ -410,6 +411,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       listenHost,
       apiVersion2Prefix,
       basePath: BASEPATH,
+      publicOrigin: normalizePublicOrigin(env.UI_PUBLIC_ORIGIN),
+      trustProxyProto: asBool(env.UI_TRUST_PROXY_PROTO || 'false'),
       deployment:
         DEPLOYMENT_STR.toUpperCase() === Deployments.KUBEFLOW
           ? Deployments.KUBEFLOW
@@ -512,6 +515,8 @@ export interface ArgoConfigs {
   artifactRepositoryEndpoints?: string[];
 }
 export interface ServerConfigs {
+  publicOrigin?: string;
+  trustProxyProto?: boolean;
   /** Address to listen on; every interface when undefined. */
   listenHost?: string;
   basePath: string;
