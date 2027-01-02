@@ -1,0 +1,218 @@
+# PIPELINE DEFINITION
+# Name: collected-nested-pipeline-loops
+components:
+  comp-for-loop-2:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--make-once-Output:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--make-once-Output
+              producerSubtask: for-loop-4
+      tasks:
+        for-loop-4:
+          componentRef:
+            name: comp-for-loop-4
+          inputs:
+            parameters:
+              pipelinechannel--loop-item-param-1:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-3
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-4
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--make-once-Output:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-4:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--make-once-Output:
+            artifactSelectors:
+            - outputArtifactKey: Output
+              producerSubtask: make-once
+      tasks:
+        make-once:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-make-once
+          inputs:
+            parameters:
+              i:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+              j:
+                componentInputParameter: pipelinechannel--loop-item-param-3
+          taskInfo:
+            name: make-once
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+        pipelinechannel--loop-item-param-3:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--make-once-Output:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-make:
+    executorLabel: exec-make
+    inputDefinitions:
+      parameters:
+        i:
+          parameterType: NUMBER_INTEGER
+        j:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-make-once:
+    dag:
+      outputs:
+        artifacts:
+          Output:
+            artifactSelectors:
+            - outputArtifactKey: model
+              producerSubtask: make
+      tasks:
+        make:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-make
+          inputs:
+            parameters:
+              i:
+                componentInputParameter: i
+              j:
+                componentInputParameter: j
+          taskInfo:
+            name: make
+    inputDefinitions:
+      parameters:
+        i:
+          parameterType: NUMBER_INTEGER
+        j:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        Output:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-summarize:
+    executorLabel: exec-summarize
+    inputDefinitions:
+      artifacts:
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+deploymentSpec:
+  executors:
+    exec-make:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - make
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef make(i: int, j: int, model: Output[Model]):\n    with open(model.path,\
+          \ 'w') as f:\n        f.write(f'{i}-{j}')\n\n"
+        image: python:3.11
+    exec-summarize:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - summarize
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef summarize(models: Input[List[Model]]):\n    print('MODELS', len(models))\n\
+          \n"
+        image: python:3.11
+pipelineInfo:
+  name: collected-nested-pipeline-loops
+root:
+  dag:
+    tasks:
+      for-loop-2:
+        componentRef:
+          name: comp-for-loop-2
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-1
+          items:
+            raw: '[0, 1]'
+        taskInfo:
+          name: for-loop-2
+      summarize:
+        cachingOptions: {}
+        componentRef:
+          name: comp-summarize
+        dependentTasks:
+        - for-loop-2
+        inputs:
+          artifacts:
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--make-once-Output
+                producerTask: for-loop-2
+        taskInfo:
+          name: summarize
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.0
