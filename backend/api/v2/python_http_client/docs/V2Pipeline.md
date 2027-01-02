@@ -11,6 +11,7 @@ Name | Type | Description | Notes
 **namespace** | **str** | Input. A namespace this pipeline belongs to. Causes error if user is not authorized to access the specified namespace. If not specified in CreatePipeline, default namespace is used. | [optional] 
 **error** | [**GoogleRpcStatus**](GoogleRpcStatus.md) |  | [optional] 
 **tags** | **dict(str, str)** | Optional. User-defined tags as key-value pairs associated with the pipeline. Both keys and values are limited to 63 characters. | [optional] 
+**sharing** | [**V2PipelineSharing**](V2PipelineSharing.md) |  | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

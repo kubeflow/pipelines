@@ -90,6 +90,7 @@ type (
 	Pipeline                               = canonical.Pipeline
 	PipelineServiceClient                  = canonical.PipelineServiceClient
 	PipelineServiceServer                  = canonical.PipelineServiceServer
+	PipelineSharing                        = canonical.PipelineSharing
 	PipelineTask                           = canonical.PipelineTask
 	PipelineTask_ChildTask                 = canonical.PipelineTask_ChildTask
 	PipelineTask_InputOutputs              = canonical.PipelineTask_InputOutputs

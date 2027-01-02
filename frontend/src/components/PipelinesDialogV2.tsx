@@ -28,6 +28,7 @@ import Toolbar, { ToolbarActionMap } from 'src/components/Toolbar';
 import { PipelineTabsHeaders, PipelineTabsTooltips } from 'src/pages/PrivateAndSharedPipelines';
 import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { convertPipelineToResource } from 'src/lib/ResourceConverter';
+import { getSharedFromNamespace, PipelineNameWithOwner } from 'src/components/PipelineSharing';
 
 import { Button, Dialog, DialogActions, DialogContent } from '@mui/material';
 
@@ -43,17 +44,44 @@ export interface PipelinesDialogV2Props extends PageProps {
   namespace: string | undefined; // use context or make it optional?
   pipelineSelectorColumns: Column[];
   toolbarActionMap?: ToolbarActionMap;
+  // Lists pipelines shared into the namespace in the private tab. Leave unset where the selected
+  // pipeline must be owned, such as when uploading a version.
+  includeSharedPipelines?: boolean;
 }
 
 const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.Element | null => {
   const buildInfo = React.useContext(BuildInfoContext);
   const [view, setView] = React.useState(NamespacedAndSharedTab.NAMESPACED);
-  const [unconfirmedSelectedPipeline, setUnconfirmedSelectedPipeline] =
-    React.useState<V2Pipeline>();
+  const listNamespace =
+    buildInfo?.apiServerMultiUser && view === NamespacedAndSharedTab.NAMESPACED
+      ? props.namespace
+      : undefined;
+  const includeShared = !!listNamespace && !!props.includeSharedPipelines;
+  // A selection only counts for the listing it was made in, so switching the tab or the namespace
+  // (even while a pipeline is still being fetched) never confirms a pipeline from another list.
+  const listingKey = `${view}:${listNamespace ?? ''}`;
+  const [selection, setSelection] = React.useState<{ listingKey: string; pipeline?: V2Pipeline }>({
+    listingKey,
+  });
+  if (selection.listingKey !== listingKey) setSelection({ listingKey });
+  const unconfirmedSelectedPipeline = selection.pipeline;
+  const { pipelineSelectorColumns } = props;
+  const columns = React.useMemo(
+    () =>
+      includeShared
+        ? pipelineSelectorColumns.map((column) =>
+            column.sortKey === PipelineSortKeys.DISPLAY_NAME
+              ? { ...column, flex: 2, customRenderer: PipelineNameWithOwner }
+              : column,
+          )
+        : pipelineSelectorColumns,
+    [includeShared, pipelineSelectorColumns],
+  );
 
   function getPipelinesList(): React.JSX.Element {
     return (
       <ResourceSelector
+        key={listingKey}
         {...props}
         filterLabel='Filter pipelines'
         listApi={async (
@@ -63,27 +91,31 @@ const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.E
           filter?: string,
         ) => {
           const response = await Apis.pipelineServiceApiV2.listPipelines(
-            buildInfo?.apiServerMultiUser && view === NamespacedAndSharedTab.NAMESPACED
-              ? props.namespace
-              : undefined,
+            listNamespace,
             page_token,
             page_size,
             sort_by,
             filter,
+            includeShared ? true : undefined,
           );
           return {
             nextPageToken: response.next_page_token || '',
-            resources: response.pipelines?.map((p) => convertPipelineToResource(p)) || [],
+            resources:
+              response.pipelines?.map((p) => ({
+                ...convertPipelineToResource(p),
+                sharedFrom: includeShared ? getSharedFromNamespace(p, listNamespace) : undefined,
+              })) || [],
           };
         }}
-        columns={props.pipelineSelectorColumns}
+        columns={columns}
         emptyMessage='No pipelines found. Upload a pipeline and then try again.'
         initialSortColumn={PipelineSortKeys.CREATED_AT}
-        selectionCleared={() => setUnconfirmedSelectedPipeline(undefined)}
+        selectionCleared={() => setSelection({ listingKey })}
         selectionChanged={async (selectedId: string, isCurrent?: () => boolean) => {
+          setSelection({ listingKey });
           const selectedPipeline = await Apis.pipelineServiceApiV2.getPipeline(selectedId);
           if (isCurrent?.() === false) return;
-          setUnconfirmedSelectedPipeline(selectedPipeline);
+          setSelection({ listingKey, pipeline: selectedPipeline });
         }}
       />
     );
@@ -113,13 +145,13 @@ const PipelinesDialogV2: React.FC<PipelinesDialogV2Props> = (props): React.JSX.E
   }
 
   function tabSwitched(newTab: NamespacedAndSharedTab): void {
-    setUnconfirmedSelectedPipeline(undefined);
+    setSelection({ listingKey });
     setView(newTab);
   }
 
   function closeAndResetState(): void {
     props.onClose(false);
-    setUnconfirmedSelectedPipeline(undefined);
+    setSelection({ listingKey });
     setView(NamespacedAndSharedTab.NAMESPACED);
   }
 

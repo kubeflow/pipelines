@@ -26,6 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
 
 func (s *PipelineStore) selectPipelineColumns() []string {
@@ -70,9 +71,9 @@ type PipelineStoreInterface interface {
 	GetPipeline(pipelineId string) (*model.Pipeline, error)
 	GetPipelineName(ctx context.Context, id string) (string, error)
 	GetPipelineByNameAndNamespace(name string, namespace string) (*model.Pipeline, error)
-	ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error)
+	ListPipelines(filterContext *model.FilterContext, opts *list.Options, options *model.PipelineListOptions) ([]*model.Pipeline, int, string, error)
 	UpdatePipelineStatus(pipelineId string, status model.PipelineStatus) error
-	UpdatePipelineFields(pipelineID string, displayName string, tags map[string]string) error
+	UpdatePipelineFields(pipelineID string, fields PipelineUpdate) error
 	DeletePipeline(pipelineId string) error
 
 	// DeletePipelineAndVersions deletes a pipeline and all its versions.
@@ -179,28 +180,35 @@ func (s *PipelineStore) GetPipelineByNameAndNamespace(name string, namespace str
 		return nil, util.NewInternalServerError(err, "Failed to load tags for pipeline %v", pipeline.UUID)
 	}
 	pipeline.Tags = tags
+	if pipeline.SharedNamespaces, err = s.GetPipelineSharedNamespaces(pipeline.UUID); err != nil {
+		return nil, err
+	}
 	return pipeline, nil
 }
 
-// Runs two SQL queries in a transaction to return a list of matching pipelines, as well as their
+// ListPipelines returns matching pipelines and their
 // total_size. The total_size does not reflect the page size.
 // This will not join with `pipeline_versions` table, hence, total_size is the size of pipelines, not pipeline_versions.
-// tagFilters is an optional map of tag key->value pairs to filter pipelines by. If nil or empty, no tag filtering is applied.
-func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error) {
-	var resolvedTagFilters map[string]string
-	if len(tagFilters) > 0 {
-		resolvedTagFilters = tagFilters[0]
+func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *list.Options, options *model.PipelineListOptions) ([]*model.Pipeline, int, string, error) {
+	var filters model.PipelineListOptions
+	if options != nil {
+		filters = *options
 	}
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	buildQuery := func(sqlBuilder sq.SelectBuilder) (sq.SelectBuilder, error) {
 		query := opts.AddFilterToSelect(sqlBuilder, q).From(q("pipelines"))
 		if filterContext.ReferenceKey != nil && filterContext.ReferenceKey.Type == model.NamespaceResourceType {
-			query = query.Where(
-				sq.Eq{
-					fmt.Sprintf("%s.%s", q("pipelines"), q("Namespace")): filterContext.ID,
-				},
-			)
+			ownedByNamespace := sq.Eq{fmt.Sprintf("%s.%s", q("pipelines"), q("Namespace")): filterContext.ID}
+			if filters.IncludeSharedWithNamespace && filterContext.ID != "" && filterContext.ID != model.NoNamespace {
+				sharedWithNamespace, err := sharedWithNamespacePredicate(s.dbDialect, filterContext.ID)
+				if err != nil {
+					return query, err
+				}
+				query = query.Where(sq.Or{ownedByNamespace, sharedWithNamespace})
+			} else {
+				query = query.Where(ownedByNamespace)
+			}
 		}
 		query = query.Where(
 			sq.Eq{fmt.Sprintf("%s.%s", q("pipelines"), q("Status")): model.PipelineReady},
@@ -208,7 +216,7 @@ func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *
 		// Apply tag filters: for each tag, add a subquery ensuring the pipeline has that tag.
 		// Force the subquery to use '?' placeholders, then wrap in sq.Expr so the outer query's
 		// ReplacePlaceholders pass assigns correct sequential $N numbers (PostgreSQL).
-		for key, value := range resolvedTagFilters {
+		for key, value := range filters.TagFilters {
 			subQuery := qb.Select(q("PipelineId")).From(q("pipeline_tags")).Where(sq.And{
 				sq.Eq{q("TagKey"): key},
 				sq.Eq{q("TagValue"): value},
@@ -298,10 +306,16 @@ func (s *PipelineStore) ListPipelines(filterContext *model.FilterContext, opts *
 			tx.Rollback()
 			return nil, 0, "", util.NewInternalServerError(err, "Failed to load tags for listed pipelines")
 		}
+		sharesMap, err := querySharedNamespacesForPipelines(tx, s.dbDialect, pipelineIds)
+		if err != nil {
+			tx.Rollback()
+			return nil, 0, "", err
+		}
 		for _, p := range pipelines {
 			if tags, ok := tagsMap[p.UUID]; ok {
 				p.Tags = tags
 			}
+			p.SharedNamespaces = sharesMap[p.UUID]
 		}
 	}
 
@@ -416,6 +430,9 @@ func (s *PipelineStore) GetPipeline(id string) (*model.Pipeline, error) {
 		return nil, util.NewInternalServerError(err, "Failed to load tags for pipeline %v", id)
 	}
 	pipeline.Tags = tags
+	if pipeline.SharedNamespaces, err = s.GetPipelineSharedNamespaces(id); err != nil {
+		return nil, err
+	}
 	return pipeline, nil
 }
 
@@ -478,23 +495,6 @@ func (s *PipelineStore) lockReadyPipeline(tx *sql.Tx, id string) (bool, error) {
 	return true, nil
 }
 
-// lockPipeline serializes cascade deletion with version creation for any status.
-func (s *PipelineStore) lockPipeline(tx *sql.Tx, id string) error {
-	q := s.dbDialect.QuoteIdentifier
-	query, args, err := s.dbDialect.QueryBuilder().
-		Select(q("UUID")).From(q("pipelines")).
-		Where(sq.Eq{q("UUID"): id}).ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build pipeline lock")
-	}
-	var pipelineID string
-	err = tx.QueryRow(s.dbDialect.SelectForUpdate(query), args...).Scan(&pipelineID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return util.NewInternalServerError(err, "Failed to lock pipeline %v", id)
-	}
-	return nil
-}
-
 // DeletePipelineIfEmpty never relies on a version count read outside the transaction.
 func (s *PipelineStore) DeletePipelineIfEmpty(id string) error {
 	tx, err := s.db.Begin()
@@ -516,7 +516,7 @@ func (s *PipelineStore) DeletePipelineIfEmpty(id string) error {
 	if versionID != "" {
 		return NewPipelineNotEmptyError(id, versionID)
 	}
-	if err := s.deletePipeline(tx, id); err != nil {
+	if err := s.deletePipelineInTx(tx, id, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -530,76 +530,58 @@ func NewPipelineNotEmptyError(pipelineID, versionID string) error {
 	return util.NewInvalidInputError("Failed to delete pipeline with id %v as it has existing pipeline versions (e.g. %v). Set cascade=true to delete all versions", pipelineID, versionID)
 }
 
-// Removes a pipeline from the DB.
-// DB should take care of the corresponding records in pipeline_versions.
+// DeletePipeline removes a pipeline and its grants.
 func (s *PipelineStore) DeletePipeline(id string) error {
-	return s.deletePipeline(s.db, id)
-}
-
-func (s *PipelineStore) deletePipeline(db sq.Execer, id string) error {
-	// Prepare the query (dialect-aware)
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	sql, args, err := qb.
-		Delete(q("pipelines")).
-		Where(sq.Eq{q("UUID"): id}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete a pipeline with id %v", id)
-	}
-	if _, err := db.Exec(sql, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete pipeline %v", id)
-	}
-	return nil
+	return s.deletePipeline(id, false)
 }
 
 // DeletePipelineAndVersions atomically deletes a pipeline and all its versions.
-// Tags are cleaned up via ON DELETE CASCADE.
-func (s *PipelineStore) DeletePipelineAndVersions(pipelineID string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
+func (s *PipelineStore) DeletePipelineAndVersions(id string) error {
+	return s.deletePipeline(id, true)
+}
 
-	versionSQL, versionArgs, err := qb.
-		Delete(q("pipeline_versions")).
-		Where(sq.Eq{q("PipelineId"): pipelineID}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete pipeline versions for pipeline %v", pipelineID)
-	}
-
-	pipelineSQL, pipelineArgs, err := qb.
-		Delete(q("pipelines")).
-		Where(sq.Eq{q("UUID"): pipelineID}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete pipeline %v", pipelineID)
-	}
-
+func (s *PipelineStore) deletePipeline(id string, cascade bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return util.NewInternalServerError(err, "Failed to start a transaction to delete pipeline %v and its versions", pipelineID)
+		return util.NewInternalServerError(err, "Failed to begin deletion of pipeline %s", id)
 	}
 	defer tx.Rollback()
-
-	if err := s.lockPipeline(tx, pipelineID); err != nil {
+	if _, err := s.lockPipeline(tx, id); err != nil {
+		if util.IsUserErrorCodeMatch(err, codes.NotFound) {
+			return nil
+		}
 		return err
 	}
-
-	_, err = tx.Exec(versionSQL, versionArgs...)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to delete pipeline versions for pipeline %v", pipelineID)
+	if err := s.deletePipelineInTx(tx, id, cascade); err != nil {
+		return err
 	}
-
-	_, err = tx.Exec(pipelineSQL, pipelineArgs...)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to delete pipeline %v", pipelineID)
-	}
-
 	if err := tx.Commit(); err != nil {
-		return util.NewInternalServerError(err, "Failed to commit transaction to delete pipeline %v and its versions", pipelineID)
+		return util.NewInternalServerError(err, "Failed to commit deletion of pipeline %s", id)
 	}
-	glog.Infof("Successfully deleted pipeline %v and all its versions in a single transaction", pipelineID)
 	return nil
+}
+
+func (s *PipelineStore) deletePipelineInTx(tx *sql.Tx, id string, cascade bool) error {
+	if err := s.replaceGrants(tx, id, nil); err != nil {
+		return err
+	}
+	q := s.dbDialect.QuoteIdentifier
+	remove := func(table, column string) error {
+		query, args, err := s.dbDialect.QueryBuilder().Delete(q(table)).Where(sq.Eq{q(column): id}).ToSql()
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to build deletion query for %s", table)
+		}
+		if _, err := tx.Exec(query, args...); err != nil {
+			return util.NewInternalServerError(err, "Failed to delete from %s for pipeline %s", table, id)
+		}
+		return nil
+	}
+	if cascade {
+		if err := remove("pipeline_versions", "PipelineId"); err != nil {
+			return err
+		}
+	}
+	return remove("pipelines", "UUID")
 }
 
 // Creates a pipeline and a pipeline version in a single transaction.
@@ -731,6 +713,11 @@ func (s *PipelineStore) createPipelineAndPipelineVersion(p *model.Pipeline, pv *
 		return nil, nil, err
 	}
 
+	if err := s.replaceGrants(tx, newPipeline.UUID, newPipeline.SharedNamespaces); err != nil {
+		tx.Rollback()
+		return nil, nil, err
+	}
+
 	// Insert pipeline version tags if provided
 	if err := insertTagsInTx(tx, s.dbDialect, "pipeline_version_tags", "PipelineVersionId", newPipelineVersion.UUID, newPipelineVersion.Tags); err != nil {
 		tx.Rollback()
@@ -814,6 +801,11 @@ func (s *PipelineStore) CreatePipeline(p *model.Pipeline) (*model.Pipeline, erro
 		return nil, err
 	}
 
+	if err := s.replaceGrants(tx, newPipeline.UUID, newPipeline.SharedNamespaces); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		tx.Rollback()
 		return nil, util.NewInternalServerError(err, "Failed to commit pipeline creation in a SQL transaction")
@@ -879,27 +871,19 @@ func (s *PipelineStore) upsertTagsInTx(tx *sql.Tx, tableName, idColumn, entityID
 	return nil
 }
 
-// updateEntityFields updates mutable fields (DisplayName) and tags for a pipeline
-// or pipeline version in a single transaction.
-// Tags are upserted using INSERT ... ON DUPLICATE KEY UPDATE (MySQL) or
-// INSERT ... ON CONFLICT DO UPDATE SET (SQLite) for new/changed tags, followed
-// by a DELETE of any stale keys whose keys are no longer in the provided set.
-func (s *PipelineStore) updateEntityFields(entityTable, tagTable, idColumn, id, displayName string, tags map[string]string) error {
+// updateEntityFields updates the display name and tags of a pipeline or
+// pipeline version. The caller owns tx. Supplied tags are upserted using
+// ON DUPLICATE KEY UPDATE (MySQL) or ON CONFLICT DO UPDATE (SQLite and
+// PostgreSQL), then keys absent from the supplied set are deleted.
+func (s *PipelineStore) updateEntityFields(tx *sql.Tx, entityTable, tagTable, idColumn, id, displayName string, tags map[string]string) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to start transaction to update %v %v", entityTable, id)
-	}
-	defer tx.Rollback()
 	if displayName != "" {
 		sqlStr, args, err := qb.Update(q(entityTable)).SetMap(sq.Eq{q("DisplayName"): displayName}).Where(sq.Eq{q("UUID"): id}).ToSql()
 		if err != nil {
-			tx.Rollback()
 			return util.NewInternalServerError(err, "Failed to create query to update %v %v", entityTable, id)
 		}
 		if _, err := tx.Exec(sqlStr, args...); err != nil {
-			tx.Rollback()
 			return util.NewInternalServerError(err, "Failed to update fields for %v %v", entityTable, id)
 		}
 	}
@@ -908,7 +892,6 @@ func (s *PipelineStore) updateEntityFields(entityTable, tagTable, idColumn, id, 
 	if tags != nil {
 		// Upsert provided tags (insert new keys, update existing values).
 		if err := s.upsertTagsInTx(tx, tagTable, idColumn, id, tags); err != nil {
-			tx.Rollback()
 			return err
 		}
 		// Delete stale tags whose keys are no longer in the provided set.
@@ -922,28 +905,66 @@ func (s *PipelineStore) updateEntityFields(entityTable, tagTable, idColumn, id, 
 		}
 		delSQL, delArgs, err := deleteStaleQuery.ToSql()
 		if err != nil {
-			tx.Rollback()
 			return util.NewInternalServerError(err, "Failed to create delete-stale query for %v tags %v", entityTable, id)
 		}
 		if _, err := tx.Exec(delSQL, delArgs...); err != nil {
-			tx.Rollback()
 			return util.NewInternalServerError(err, "Failed to delete stale tags for %v %v", entityTable, id)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return util.NewInternalServerError(err, "Failed to commit update for %v %v", entityTable, id)
 	}
 	return nil
 }
 
-// UpdatePipelineFields updates mutable fields (DisplayName) and tags for a pipeline.
-func (s *PipelineStore) UpdatePipelineFields(id string, displayName string, tags map[string]string) error {
-	return s.updateEntityFields("pipelines", "pipeline_tags", "PipelineId", id, displayName, tags)
+// PipelineUpdate leaves an empty display name and nil collections unchanged.
+// A present empty collection clears the corresponding field.
+type PipelineUpdate struct {
+	DisplayName      string
+	Tags             map[string]string
+	SharedNamespaces []string
 }
 
-// UpdatePipelineVersionFields updates mutable fields (DisplayName) and tags for a pipeline version.
+// UpdatePipelineFields commits all supplied fields together.
+func (s *PipelineStore) UpdatePipelineFields(id string, fields PipelineUpdate) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to start transaction to update pipeline %s", id)
+	}
+	defer tx.Rollback()
+	owner, err := s.lockPipeline(tx, id)
+	if err != nil {
+		return err
+	}
+	grants, err := model.NormalizeSharedNamespaces(owner, fields.SharedNamespaces)
+	if err != nil {
+		return err
+	}
+	if err := s.updateEntityFields(tx, "pipelines", "pipeline_tags", "PipelineId", id, fields.DisplayName, fields.Tags); err != nil {
+		return err
+	}
+	if grants != nil {
+		if err := s.replaceGrants(tx, id, grants); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return util.NewInternalServerError(err, "Failed to commit update for pipeline %s", id)
+	}
+	return nil
+}
+
+// UpdatePipelineVersionFields updates the version display name and tags atomically.
 func (s *PipelineStore) UpdatePipelineVersionFields(id string, displayName string, tags map[string]string) error {
-	return s.updateEntityFields("pipeline_versions", "pipeline_version_tags", "PipelineVersionId", id, displayName, tags)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to start transaction to update pipeline version %s", id)
+	}
+	defer tx.Rollback()
+	if err := s.updateEntityFields(tx, "pipeline_versions", "pipeline_version_tags", "PipelineVersionId", id, displayName, tags); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return util.NewInternalServerError(err, "Failed to commit update for pipeline version %s", id)
+	}
+	return nil
 }
 
 // Updates status of a pipeline version.
@@ -1566,7 +1587,7 @@ func (s *PipelineStore) deleteTags(tableName, idColumn, entityID string) error {
 // Pipeline tag methods delegate to the generic helpers.
 
 func (s *PipelineStore) CreateOrUpdatePipelineTags(pipelineID string, tags map[string]string) error {
-	return s.updateEntityFields("pipelines", "pipeline_tags", "PipelineId", pipelineID, "", tags)
+	return s.UpdatePipelineFields(pipelineID, PipelineUpdate{Tags: tags})
 }
 
 func (s *PipelineStore) GetPipelineTags(pipelineID string) (map[string]string, error) {
@@ -1584,7 +1605,7 @@ func (s *PipelineStore) DeletePipelineTags(pipelineID string) error {
 // Pipeline version tag methods delegate to the generic helpers.
 
 func (s *PipelineStore) CreateOrUpdatePipelineVersionTags(pipelineVersionID string, tags map[string]string) error {
-	return s.updateEntityFields("pipeline_versions", "pipeline_version_tags", "PipelineVersionId", pipelineVersionID, "", tags)
+	return s.UpdatePipelineVersionFields(pipelineVersionID, "", tags)
 }
 
 func (s *PipelineStore) GetPipelineVersionTags(pipelineVersionID string) (map[string]string, error) {

@@ -157,6 +157,10 @@ func toModelPipeline(apiPipeline *apiv2.Pipeline) (*model.Pipeline, error) {
 		Status:      model.PipelineCreating,
 		Tags:        tags,
 	}
+	if sharing := apiPipeline.GetSharing(); sharing != nil {
+		// Validated against the resolved owner namespace before creation.
+		pipeline.SharedNamespaces = sharing.GetNamespaces()
+	}
 
 	if err := validation.ValidateModel(pipeline); err != nil {
 		return nil, util.NewInternalServerError(
@@ -230,7 +234,17 @@ func toAPIPipeline(pipeline *model.Pipeline) *apiv2.Pipeline {
 		CreatedAt:   timestamppb.New(time.Unix(pipeline.CreatedAtInSec, 0)),
 		Namespace:   pipeline.Namespace,
 		Tags:        pipeline.Tags,
+		Sharing:     toAPIPipelineSharing(pipeline.SharedNamespaces),
 	}
+}
+
+// toAPIPipelineSharing omits sharing for unshared pipelines so their API
+// representation is unchanged.
+func toAPIPipelineSharing(namespaces []string) *apiv2.PipelineSharing {
+	if len(namespaces) == 0 {
+		return nil
+	}
+	return &apiv2.PipelineSharing{Namespaces: namespaces}
 }
 
 // Converts arrays of internal pipeline representations and pipeline version representations

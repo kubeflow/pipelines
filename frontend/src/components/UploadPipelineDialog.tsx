@@ -165,6 +165,7 @@ class UploadPipelineDialog extends React.Component<
         <div className={padding(20, 'lr')}>
           {this.context?.apiServerMultiUser && (
             <PrivateSharedSelector
+              isPrivate={this.state.isPrivatePipeline}
               onChange={(val) => {
                 this.setState({
                   isPrivatePipeline: val,

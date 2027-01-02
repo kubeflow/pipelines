@@ -521,6 +521,19 @@ describe('Apis', () => {
     );
   });
 
+  it('uploadPipelineV2 sends each shared namespace as shared_namespaces', async () => {
+    const spy = fetchSpy(JSON.stringify({ pipeline_id: 'new-pipeline-id' }));
+    await Apis.uploadPipelineV2('name', '', '', new File([], 'test name'), 'owner-ns', undefined, [
+      'team-a',
+      'team-b',
+    ]);
+    expect(spy).toHaveBeenCalledWith(
+      'apis/v2/pipelines/upload?name=name&display_name=&description=&namespace=owner-ns' +
+        '&shared_namespaces=team-a&shared_namespaces=team-b',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
   it('uploadPipelineV2 with codeSourceUrl', async () => {
     const spy = fetchSpy(JSON.stringify({ pipeline_id: 'new-pipeline-id' }));
     await Apis.uploadPipelineV2(

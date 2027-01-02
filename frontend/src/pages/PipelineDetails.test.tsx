@@ -29,8 +29,12 @@ import { ButtonKeys } from 'src/lib/Buttons';
 import * as StaticFlow from 'src/lib/v2/StaticFlow';
 import template from 'src/data/test/lightweight_python_functions_v2_pipeline_rev.yaml?raw';
 import TestUtils, { mockResizeObserver } from 'src/TestUtils';
+import { CommonTestWrapper } from 'src/TestWrapper';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
+import { NamespaceContext } from 'src/lib/KubeflowClient';
 import { PageProps } from './Page';
-import PipelineDetails from './PipelineDetails';
+import EnhancedPipelineDetails, { PipelineDetailsPage as PipelineDetails } from './PipelineDetails';
+import Toolbar, { ToolbarProps } from 'src/components/Toolbar';
 
 type PipelineDetailsState = PipelineDetails['state'];
 
@@ -736,6 +740,110 @@ describe('PipelineDetails', () => {
     const deleteBtn = instance.getInitialToolbarState().actions[ButtonKeys.DELETE_RUN];
     expect(deleteBtn).toBeDefined();
     expect(deleteBtn.disabled).toBeFalsy();
+  });
+
+  describe('namespace sharing', () => {
+    // Mirrors the router: toolbar updates are merged into one shared object, then re-rendered.
+    function DetailsWithToolbar({ pageProps }: { pageProps: PageProps }) {
+      const toolbar = React.useRef<ToolbarProps>({ actions: {}, breadcrumbs: [], pageTitle: '' });
+      const [, rerender] = React.useReducer((count: number) => count + 1, 0);
+      const updateToolbar = React.useCallback((update: Partial<ToolbarProps>) => {
+        Object.assign(toolbar.current, update);
+        rerender();
+      }, []);
+      return (
+        <>
+          <Toolbar {...toolbar.current} actions={{ ...toolbar.current.actions }} />
+          <EnhancedPipelineDetails
+            {...pageProps}
+            toolbarProps={toolbar.current}
+            updateToolbar={updateToolbar}
+          />
+        </>
+      );
+    }
+
+    function renderInNamespace(namespace: string | undefined, multiUser = true) {
+      const pageProps = generateProps(PIPELINE_VERSION_ID);
+      const element = (ns: string | undefined, isMultiUser: boolean) => (
+        <CommonTestWrapper>
+          <BuildInfoContext.Provider value={{ apiServerMultiUser: isMultiUser }}>
+            <NamespaceContext.Provider value={ns}>
+              <DetailsWithToolbar pageProps={pageProps} />
+            </NamespaceContext.Provider>
+          </BuildInfoContext.Provider>
+        </CommonTestWrapper>
+      );
+      const result = render(element(namespace, multiUser));
+      return { switchTo: (ns: string | undefined) => result.rerender(element(ns, multiUser)) };
+    }
+
+    const TOOLBAR_IDS: Record<string, string> = {
+      'Upload version': 'createPipelineVersionBtn',
+      Delete: 'deleteBtn',
+      'Create run': 'createNewRunBtn',
+    };
+    const toolbarButton = (name: string) => {
+      const button = document.getElementById(TOOLBAR_IDS[name]);
+      if (!button) throw new Error(`Toolbar button ${name} is not rendered`);
+      return button;
+    };
+
+    async function expectConsumerView(): Promise<void> {
+      expect(await screen.findByTestId('pipeline-sharing-consumer')).toHaveTextContent(
+        'Shared from owner-ns',
+      );
+      expect(screen.queryByRole('button', { name: 'Manage sharing' })).toBeNull();
+      await waitFor(() => expect(toolbarButton('Upload version')).toBeDisabled());
+      expect(toolbarButton('Delete')).toBeDisabled();
+      expect(toolbarButton('Create run')).toBeEnabled();
+    }
+
+    async function expectOwnerView(): Promise<void> {
+      expect(await screen.findByRole('button', { name: 'Manage sharing' })).toBeInTheDocument();
+      expect(screen.queryByTestId('pipeline-sharing-consumer')).toBeNull();
+      await waitFor(() => expect(toolbarButton('Upload version')).toBeEnabled());
+      expect(toolbarButton('Delete')).toBeEnabled();
+    }
+
+    beforeEach(() => {
+      testV2Pipeline.namespace = 'owner-ns';
+      testV2Pipeline.sharing = { namespaces: ['team-a'] };
+    });
+
+    it('shows no owner controls until the namespace resolves, then the consumer view', async () => {
+      const { switchTo } = renderInNamespace(undefined);
+      await waitFor(() => expect(getV2PipelineSpy).toHaveBeenCalled());
+      await waitFor(() => expect(toolbarButton('Upload version')).toBeDisabled());
+      expect(toolbarButton('Delete')).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Manage sharing' })).toBeNull();
+      expect(screen.queryByTestId('pipeline-sharing-consumer')).toBeNull();
+
+      switchTo('consumer-ns');
+      await expectConsumerView();
+    });
+
+    it('updates the toolbar and controls when switching between owner and consumer', async () => {
+      const { switchTo } = renderInNamespace('owner-ns');
+      await expectOwnerView();
+      expect(screen.getByText('Shared with: team-a')).toBeInTheDocument();
+
+      switchTo('consumer-ns');
+      await expectConsumerView();
+
+      switchTo('owner-ns');
+      await expectOwnerView();
+    });
+
+    it('shows no sharing UI or restrictions in single user mode', async () => {
+      renderInNamespace('consumer-ns', false);
+      await waitFor(() => expect(getV2PipelineSpy).toHaveBeenCalled());
+
+      await waitFor(() => expect(toolbarButton('Upload version')).toBeEnabled());
+      expect(toolbarButton('Delete')).toBeEnabled();
+      expect(screen.queryByTestId('pipeline-sharing-consumer')).toBeNull();
+      expect(screen.queryByTestId('pipeline-sharing-owner')).toBeNull();
+    });
   });
 
   it('has a delete button, and it is disabled because no version is selected', async () => {

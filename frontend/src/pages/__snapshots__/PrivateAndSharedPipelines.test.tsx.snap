@@ -19,7 +19,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
             style="display: inline-block; min-width: 20px; width: 20px;"
           />
           <button
-            aria-label="Only people who have access to this namespace will be able to view and use these pipelines."
+            aria-label="Pipelines owned by this namespace, and pipelines other namespaces shared with it. Only the owner namespace can change a pipeline."
             class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorPrimary button_ff2g68i active_fz0wpsl css-1259lrg-MuiButtonBase-root-MuiButton-root"
             data-mui-internal-clone-element="true"
             tabindex="0"
@@ -163,7 +163,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
               </div>
               <div
                 class="columnName_f1kdqshe"
-                style="width: 20%;"
+                style="width: 40%;"
                 title="Pipeline name"
               >
                 <span
@@ -189,7 +189,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
               </div>
               <div
                 class="columnName_f1kdqshe"
-                style="width: 60%;"
+                style="width: 40%;"
                 title="Description"
               >
                 <span
@@ -288,7 +288,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                   </div>
                   <div
                     class="cell_fy8nr2z"
-                    style="width: 20%;"
+                    style="width: 40%;"
                   >
                     <a
                       aria-label="Name: mock-pipeline-name"
@@ -302,7 +302,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                   </div>
                   <div
                     class="cell_fy8nr2z"
-                    style="width: 60%;"
+                    style="width: 40%;"
                   >
                     <span>
                       mock pipeline description
@@ -371,7 +371,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                   </div>
                   <div
                     class="cell_fy8nr2z"
-                    style="width: 20%;"
+                    style="width: 40%;"
                   >
                     <a
                       aria-label="Name: mock-pipeline-name"
@@ -385,7 +385,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                   </div>
                   <div
                     class="cell_fy8nr2z"
-                    style="width: 60%;"
+                    style="width: 40%;"
                   >
                     <span>
                       mock pipeline description
@@ -506,7 +506,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
           style="display: inline-block; min-width: 20px; width: 20px;"
         />
         <button
-          aria-label="Only people who have access to this namespace will be able to view and use these pipelines."
+          aria-label="Pipelines owned by this namespace, and pipelines other namespaces shared with it. Only the owner namespace can change a pipeline."
           class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorPrimary button_ff2g68i active_fz0wpsl css-1259lrg-MuiButtonBase-root-MuiButton-root"
           data-mui-internal-clone-element="true"
           tabindex="0"
@@ -650,7 +650,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 20%;"
+              style="width: 40%;"
               title="Pipeline name"
             >
               <span
@@ -676,7 +676,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 60%;"
+              style="width: 40%;"
               title="Description"
             >
               <span
@@ -775,7 +775,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 20%;"
+                  style="width: 40%;"
                 >
                   <a
                     aria-label="Name: mock-pipeline-name"
@@ -789,7 +789,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 60%;"
+                  style="width: 40%;"
                 >
                   <span>
                     mock pipeline description
@@ -858,7 +858,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 20%;"
+                  style="width: 40%;"
                 >
                   <a
                     aria-label="Name: mock-pipeline-name"
@@ -872,7 +872,7 @@ exports[`PrivateAndSharedPipelines > it renders correctly in multi user mode 1`]
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 60%;"
+                  style="width: 40%;"
                 >
                   <span>
                     mock pipeline description

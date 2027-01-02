@@ -70,7 +70,16 @@ type Pipeline struct {
 	// Tags can be filtered on when listing pipelines using the filter parameter
 	// with keys prefixed by "tags."
 	// (e.g., filter predicate key "tags.team" with string_value "ml-ops").
-	Tags          map[string]string `protobuf:"bytes,8,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Tags map[string]string `protobuf:"bytes,8,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Optional. Additional namespaces that can read and run this pipeline.
+	// The pipeline's own namespace remains its owner: only principals authorized
+	// in that namespace can create versions, update, delete, or change sharing.
+	// Only callers authorized in the owner namespace see the grant list.
+	// Consumers can read versions and create runs and recurring runs.
+	// Only private (namespaced) pipelines can be shared this way. In UpdatePipeline,
+	// omit this field to keep sharing unchanged; set it (even with no namespaces)
+	// to replace the consumer list.
+	Sharing       *PipelineSharing `protobuf:"bytes,9,opt,name=sharing,proto3" json:"sharing,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -161,6 +170,61 @@ func (x *Pipeline) GetTags() map[string]string {
 	return nil
 }
 
+func (x *Pipeline) GetSharing() *PipelineSharing {
+	if x != nil {
+		return x.Sharing
+	}
+	return nil
+}
+
+// Consumer namespaces that a private pipeline is shared with.
+type PipelineSharing struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Namespaces that can read and run the pipeline. Must be valid Kubernetes
+	// namespace names, must not include the owner namespace, and are limited to
+	// 20 entries.
+	Namespaces    []string `protobuf:"bytes,1,rep,name=namespaces,proto3" json:"namespaces,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PipelineSharing) Reset() {
+	*x = PipelineSharing{}
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PipelineSharing) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PipelineSharing) ProtoMessage() {}
+
+func (x *PipelineSharing) ProtoReflect() protoreflect.Message {
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PipelineSharing.ProtoReflect.Descriptor instead.
+func (*PipelineSharing) Descriptor() ([]byte, []int) {
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *PipelineSharing) GetNamespaces() []string {
+	if x != nil {
+		return x.Namespaces
+	}
+	return nil
+}
+
 type PipelineVersion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Required input field. Unique ID of the parent pipeline.
@@ -209,7 +273,7 @@ type PipelineVersion struct {
 
 func (x *PipelineVersion) Reset() {
 	*x = PipelineVersion{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[1]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -221,7 +285,7 @@ func (x *PipelineVersion) String() string {
 func (*PipelineVersion) ProtoMessage() {}
 
 func (x *PipelineVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[1]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -234,7 +298,7 @@ func (x *PipelineVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PipelineVersion.ProtoReflect.Descriptor instead.
 func (*PipelineVersion) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{1}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PipelineVersion) GetPipelineId() string {
@@ -324,7 +388,7 @@ type Url struct {
 
 func (x *Url) Reset() {
 	*x = Url{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[2]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -336,7 +400,7 @@ func (x *Url) String() string {
 func (*Url) ProtoMessage() {}
 
 func (x *Url) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[2]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -349,7 +413,7 @@ func (x *Url) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Url.ProtoReflect.Descriptor instead.
 func (*Url) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{2}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Url) GetPipelineUrl() string {
@@ -369,7 +433,7 @@ type CreatePipelineRequest struct {
 
 func (x *CreatePipelineRequest) Reset() {
 	*x = CreatePipelineRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[3]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -381,7 +445,7 @@ func (x *CreatePipelineRequest) String() string {
 func (*CreatePipelineRequest) ProtoMessage() {}
 
 func (x *CreatePipelineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[3]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -394,7 +458,7 @@ func (x *CreatePipelineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePipelineRequest.ProtoReflect.Descriptor instead.
 func (*CreatePipelineRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{3}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CreatePipelineRequest) GetPipeline() *Pipeline {
@@ -414,7 +478,7 @@ type GetPipelineRequest struct {
 
 func (x *GetPipelineRequest) Reset() {
 	*x = GetPipelineRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[4]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -426,7 +490,7 @@ func (x *GetPipelineRequest) String() string {
 func (*GetPipelineRequest) ProtoMessage() {}
 
 func (x *GetPipelineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[4]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -439,7 +503,7 @@ func (x *GetPipelineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPipelineRequest.ProtoReflect.Descriptor instead.
 func (*GetPipelineRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{4}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetPipelineRequest) GetPipelineId() string {
@@ -464,14 +528,18 @@ type ListPipelinesRequest struct {
 	SortBy string `protobuf:"bytes,4,opt,name=sort_by,json=sortBy,proto3" json:"sort_by,omitempty"`
 	// A url-encoded, JSON-serialized filter protocol buffer (see
 	// [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)).
-	Filter        string `protobuf:"bytes,5,opt,name=filter,proto3" json:"filter,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Filter string `protobuf:"bytes,5,opt,name=filter,proto3" json:"filter,omitempty"`
+	// Include pipelines explicitly shared with the requested namespace alongside
+	// its own. This does not add global (namespace-less) pipelines. Ignored for
+	// namespace="" and in single-user mode. Repeat this option on each page.
+	IncludeSharedWithNamespace bool `protobuf:"varint,6,opt,name=include_shared_with_namespace,json=includeSharedWithNamespace,proto3" json:"include_shared_with_namespace,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *ListPipelinesRequest) Reset() {
 	*x = ListPipelinesRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[5]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -483,7 +551,7 @@ func (x *ListPipelinesRequest) String() string {
 func (*ListPipelinesRequest) ProtoMessage() {}
 
 func (x *ListPipelinesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[5]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -496,7 +564,7 @@ func (x *ListPipelinesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPipelinesRequest.ProtoReflect.Descriptor instead.
 func (*ListPipelinesRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{5}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ListPipelinesRequest) GetNamespace() string {
@@ -534,6 +602,13 @@ func (x *ListPipelinesRequest) GetFilter() string {
 	return ""
 }
 
+func (x *ListPipelinesRequest) GetIncludeSharedWithNamespace() bool {
+	if x != nil {
+		return x.IncludeSharedWithNamespace
+	}
+	return false
+}
+
 type ListPipelinesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Returned pipelines.
@@ -549,7 +624,7 @@ type ListPipelinesResponse struct {
 
 func (x *ListPipelinesResponse) Reset() {
 	*x = ListPipelinesResponse{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[6]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -561,7 +636,7 @@ func (x *ListPipelinesResponse) String() string {
 func (*ListPipelinesResponse) ProtoMessage() {}
 
 func (x *ListPipelinesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[6]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -574,7 +649,7 @@ func (x *ListPipelinesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPipelinesResponse.ProtoReflect.Descriptor instead.
 func (*ListPipelinesResponse) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{6}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ListPipelinesResponse) GetPipelines() []*Pipeline {
@@ -612,7 +687,7 @@ type GetPipelineByNameRequest struct {
 
 func (x *GetPipelineByNameRequest) Reset() {
 	*x = GetPipelineByNameRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[7]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -624,7 +699,7 @@ func (x *GetPipelineByNameRequest) String() string {
 func (*GetPipelineByNameRequest) ProtoMessage() {}
 
 func (x *GetPipelineByNameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[7]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -637,7 +712,7 @@ func (x *GetPipelineByNameRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPipelineByNameRequest.ProtoReflect.Descriptor instead.
 func (*GetPipelineByNameRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{7}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *GetPipelineByNameRequest) GetNamespace() string {
@@ -667,7 +742,7 @@ type DeletePipelineRequest struct {
 
 func (x *DeletePipelineRequest) Reset() {
 	*x = DeletePipelineRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[8]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +754,7 @@ func (x *DeletePipelineRequest) String() string {
 func (*DeletePipelineRequest) ProtoMessage() {}
 
 func (x *DeletePipelineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[8]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +767,7 @@ func (x *DeletePipelineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePipelineRequest.ProtoReflect.Descriptor instead.
 func (*DeletePipelineRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{8}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DeletePipelineRequest) GetPipelineId() string {
@@ -722,7 +797,7 @@ type CreatePipelineAndVersionRequest struct {
 
 func (x *CreatePipelineAndVersionRequest) Reset() {
 	*x = CreatePipelineAndVersionRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[9]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -734,7 +809,7 @@ func (x *CreatePipelineAndVersionRequest) String() string {
 func (*CreatePipelineAndVersionRequest) ProtoMessage() {}
 
 func (x *CreatePipelineAndVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[9]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -747,7 +822,7 @@ func (x *CreatePipelineAndVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePipelineAndVersionRequest.ProtoReflect.Descriptor instead.
 func (*CreatePipelineAndVersionRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{9}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CreatePipelineAndVersionRequest) GetPipeline() *Pipeline {
@@ -776,7 +851,7 @@ type CreatePipelineVersionRequest struct {
 
 func (x *CreatePipelineVersionRequest) Reset() {
 	*x = CreatePipelineVersionRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[10]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -788,7 +863,7 @@ func (x *CreatePipelineVersionRequest) String() string {
 func (*CreatePipelineVersionRequest) ProtoMessage() {}
 
 func (x *CreatePipelineVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[10]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -801,7 +876,7 @@ func (x *CreatePipelineVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePipelineVersionRequest.ProtoReflect.Descriptor instead.
 func (*CreatePipelineVersionRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{10}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CreatePipelineVersionRequest) GetPipelineId() string {
@@ -830,7 +905,7 @@ type GetPipelineVersionRequest struct {
 
 func (x *GetPipelineVersionRequest) Reset() {
 	*x = GetPipelineVersionRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[11]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -842,7 +917,7 @@ func (x *GetPipelineVersionRequest) String() string {
 func (*GetPipelineVersionRequest) ProtoMessage() {}
 
 func (x *GetPipelineVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[11]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -855,7 +930,7 @@ func (x *GetPipelineVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPipelineVersionRequest.ProtoReflect.Descriptor instead.
 func (*GetPipelineVersionRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{11}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GetPipelineVersionRequest) GetPipelineId() string {
@@ -894,7 +969,7 @@ type ListPipelineVersionsRequest struct {
 
 func (x *ListPipelineVersionsRequest) Reset() {
 	*x = ListPipelineVersionsRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[12]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -906,7 +981,7 @@ func (x *ListPipelineVersionsRequest) String() string {
 func (*ListPipelineVersionsRequest) ProtoMessage() {}
 
 func (x *ListPipelineVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[12]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -919,7 +994,7 @@ func (x *ListPipelineVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPipelineVersionsRequest.ProtoReflect.Descriptor instead.
 func (*ListPipelineVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{12}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListPipelineVersionsRequest) GetPipelineId() string {
@@ -971,7 +1046,7 @@ type ListPipelineVersionsResponse struct {
 
 func (x *ListPipelineVersionsResponse) Reset() {
 	*x = ListPipelineVersionsResponse{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[13]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -983,7 +1058,7 @@ func (x *ListPipelineVersionsResponse) String() string {
 func (*ListPipelineVersionsResponse) ProtoMessage() {}
 
 func (x *ListPipelineVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[13]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -996,7 +1071,7 @@ func (x *ListPipelineVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPipelineVersionsResponse.ProtoReflect.Descriptor instead.
 func (*ListPipelineVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{13}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListPipelineVersionsResponse) GetPipelineVersions() []*PipelineVersion {
@@ -1032,7 +1107,7 @@ type DeletePipelineVersionRequest struct {
 
 func (x *DeletePipelineVersionRequest) Reset() {
 	*x = DeletePipelineVersionRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[14]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1044,7 +1119,7 @@ func (x *DeletePipelineVersionRequest) String() string {
 func (*DeletePipelineVersionRequest) ProtoMessage() {}
 
 func (x *DeletePipelineVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[14]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1057,7 +1132,7 @@ func (x *DeletePipelineVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePipelineVersionRequest.ProtoReflect.Descriptor instead.
 func (*DeletePipelineVersionRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{14}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *DeletePipelineVersionRequest) GetPipelineId() string {
@@ -1078,7 +1153,7 @@ type UpdatePipelineRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Required input. Pipeline object with updated fields.
 	// pipeline_id is required to identify the pipeline.
-	// Mutable fields: display_name, tags.
+	// Mutable fields: display_name, tags, sharing.
 	Pipeline      *Pipeline `protobuf:"bytes,1,opt,name=pipeline,proto3" json:"pipeline,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1086,7 +1161,7 @@ type UpdatePipelineRequest struct {
 
 func (x *UpdatePipelineRequest) Reset() {
 	*x = UpdatePipelineRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[15]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1098,7 +1173,7 @@ func (x *UpdatePipelineRequest) String() string {
 func (*UpdatePipelineRequest) ProtoMessage() {}
 
 func (x *UpdatePipelineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[15]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1111,7 +1186,7 @@ func (x *UpdatePipelineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePipelineRequest.ProtoReflect.Descriptor instead.
 func (*UpdatePipelineRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{15}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *UpdatePipelineRequest) GetPipeline() *Pipeline {
@@ -1133,7 +1208,7 @@ type UpdatePipelineVersionRequest struct {
 
 func (x *UpdatePipelineVersionRequest) Reset() {
 	*x = UpdatePipelineVersionRequest{}
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[16]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1145,7 +1220,7 @@ func (x *UpdatePipelineVersionRequest) String() string {
 func (*UpdatePipelineVersionRequest) ProtoMessage() {}
 
 func (x *UpdatePipelineVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backend_api_v2_pipeline_proto_msgTypes[16]
+	mi := &file_backend_api_v2_pipeline_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1158,7 +1233,7 @@ func (x *UpdatePipelineVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePipelineVersionRequest.ProtoReflect.Descriptor instead.
 func (*UpdatePipelineVersionRequest) Descriptor() ([]byte, []int) {
-	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{16}
+	return file_backend_api_v2_pipeline_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *UpdatePipelineVersionRequest) GetPipelineVersion() *PipelineVersion {
@@ -1172,7 +1247,7 @@ var File_backend_api_v2_pipeline_proto protoreflect.FileDescriptor
 
 const file_backend_api_v2_pipeline_proto_rawDesc = "" +
 	"\n" +
-	"\x1dbackend/api/v2/pipeline.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\x8b\x03\n" +
+	"\x1dbackend/api/v2/pipeline.proto\x12!kubeflow.pipelines.backend.api.v2\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x17google/rpc/status.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xd9\x03\n" +
 	"\bPipeline\x12\x1f\n" +
 	"\vpipeline_id\x18\x01 \x01(\tR\n" +
 	"pipelineId\x12!\n" +
@@ -1183,10 +1258,15 @@ const file_backend_api_v2_pipeline_proto_rawDesc = "" +
 	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x1c\n" +
 	"\tnamespace\x18\x05 \x01(\tR\tnamespace\x12(\n" +
 	"\x05error\x18\x06 \x01(\v2\x12.google.rpc.StatusR\x05error\x12I\n" +
-	"\x04tags\x18\b \x03(\v25.kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntryR\x04tags\x1a7\n" +
+	"\x04tags\x18\b \x03(\v25.kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntryR\x04tags\x12L\n" +
+	"\asharing\x18\t \x01(\v22.kubeflow.pipelines.backend.api.v2.PipelineSharingR\asharing\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xda\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"1\n" +
+	"\x0fPipelineSharing\x12\x1e\n" +
+	"\n" +
+	"namespaces\x18\x01 \x03(\tR\n" +
+	"namespaces\"\xda\x04\n" +
 	"\x0fPipelineVersion\x12\x1f\n" +
 	"\vpipeline_id\x18\x01 \x01(\tR\n" +
 	"pipelineId\x12.\n" +
@@ -1212,14 +1292,15 @@ const file_backend_api_v2_pipeline_proto_rawDesc = "" +
 	"\bpipeline\x18\x01 \x01(\v2+.kubeflow.pipelines.backend.api.v2.PipelineR\bpipeline\"5\n" +
 	"\x12GetPipelineRequest\x12\x1f\n" +
 	"\vpipeline_id\x18\x01 \x01(\tR\n" +
-	"pipelineId\"\xa1\x01\n" +
+	"pipelineId\"\xe4\x01\n" +
 	"\x14ListPipelinesRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x1b\n" +
 	"\tpage_size\x18\x03 \x01(\x05R\bpageSize\x12\x17\n" +
 	"\asort_by\x18\x04 \x01(\tR\x06sortBy\x12\x16\n" +
-	"\x06filter\x18\x05 \x01(\tR\x06filter\"\xa9\x01\n" +
+	"\x06filter\x18\x05 \x01(\tR\x06filter\x12A\n" +
+	"\x1dinclude_shared_with_namespace\x18\x06 \x01(\bR\x1aincludeSharedWithNamespace\"\xa9\x01\n" +
 	"\x15ListPipelinesResponse\x12I\n" +
 	"\tpipelines\x18\x01 \x03(\v2+.kubeflow.pipelines.backend.api.v2.PipelineR\tpipelines\x12\x1d\n" +
 	"\n" +
@@ -1297,78 +1378,80 @@ func file_backend_api_v2_pipeline_proto_rawDescGZIP() []byte {
 	return file_backend_api_v2_pipeline_proto_rawDescData
 }
 
-var file_backend_api_v2_pipeline_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_backend_api_v2_pipeline_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_backend_api_v2_pipeline_proto_goTypes = []any{
 	(*Pipeline)(nil),                        // 0: kubeflow.pipelines.backend.api.v2.Pipeline
-	(*PipelineVersion)(nil),                 // 1: kubeflow.pipelines.backend.api.v2.PipelineVersion
-	(*Url)(nil),                             // 2: kubeflow.pipelines.backend.api.v2.Url
-	(*CreatePipelineRequest)(nil),           // 3: kubeflow.pipelines.backend.api.v2.CreatePipelineRequest
-	(*GetPipelineRequest)(nil),              // 4: kubeflow.pipelines.backend.api.v2.GetPipelineRequest
-	(*ListPipelinesRequest)(nil),            // 5: kubeflow.pipelines.backend.api.v2.ListPipelinesRequest
-	(*ListPipelinesResponse)(nil),           // 6: kubeflow.pipelines.backend.api.v2.ListPipelinesResponse
-	(*GetPipelineByNameRequest)(nil),        // 7: kubeflow.pipelines.backend.api.v2.GetPipelineByNameRequest
-	(*DeletePipelineRequest)(nil),           // 8: kubeflow.pipelines.backend.api.v2.DeletePipelineRequest
-	(*CreatePipelineAndVersionRequest)(nil), // 9: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest
-	(*CreatePipelineVersionRequest)(nil),    // 10: kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest
-	(*GetPipelineVersionRequest)(nil),       // 11: kubeflow.pipelines.backend.api.v2.GetPipelineVersionRequest
-	(*ListPipelineVersionsRequest)(nil),     // 12: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsRequest
-	(*ListPipelineVersionsResponse)(nil),    // 13: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse
-	(*DeletePipelineVersionRequest)(nil),    // 14: kubeflow.pipelines.backend.api.v2.DeletePipelineVersionRequest
-	(*UpdatePipelineRequest)(nil),           // 15: kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest
-	(*UpdatePipelineVersionRequest)(nil),    // 16: kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest
-	nil,                                     // 17: kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntry
-	nil,                                     // 18: kubeflow.pipelines.backend.api.v2.PipelineVersion.TagsEntry
-	(*timestamppb.Timestamp)(nil),           // 19: google.protobuf.Timestamp
-	(*status.Status)(nil),                   // 20: google.rpc.Status
-	(*structpb.Struct)(nil),                 // 21: google.protobuf.Struct
-	(*emptypb.Empty)(nil),                   // 22: google.protobuf.Empty
+	(*PipelineSharing)(nil),                 // 1: kubeflow.pipelines.backend.api.v2.PipelineSharing
+	(*PipelineVersion)(nil),                 // 2: kubeflow.pipelines.backend.api.v2.PipelineVersion
+	(*Url)(nil),                             // 3: kubeflow.pipelines.backend.api.v2.Url
+	(*CreatePipelineRequest)(nil),           // 4: kubeflow.pipelines.backend.api.v2.CreatePipelineRequest
+	(*GetPipelineRequest)(nil),              // 5: kubeflow.pipelines.backend.api.v2.GetPipelineRequest
+	(*ListPipelinesRequest)(nil),            // 6: kubeflow.pipelines.backend.api.v2.ListPipelinesRequest
+	(*ListPipelinesResponse)(nil),           // 7: kubeflow.pipelines.backend.api.v2.ListPipelinesResponse
+	(*GetPipelineByNameRequest)(nil),        // 8: kubeflow.pipelines.backend.api.v2.GetPipelineByNameRequest
+	(*DeletePipelineRequest)(nil),           // 9: kubeflow.pipelines.backend.api.v2.DeletePipelineRequest
+	(*CreatePipelineAndVersionRequest)(nil), // 10: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest
+	(*CreatePipelineVersionRequest)(nil),    // 11: kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest
+	(*GetPipelineVersionRequest)(nil),       // 12: kubeflow.pipelines.backend.api.v2.GetPipelineVersionRequest
+	(*ListPipelineVersionsRequest)(nil),     // 13: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsRequest
+	(*ListPipelineVersionsResponse)(nil),    // 14: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse
+	(*DeletePipelineVersionRequest)(nil),    // 15: kubeflow.pipelines.backend.api.v2.DeletePipelineVersionRequest
+	(*UpdatePipelineRequest)(nil),           // 16: kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest
+	(*UpdatePipelineVersionRequest)(nil),    // 17: kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest
+	nil,                                     // 18: kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntry
+	nil,                                     // 19: kubeflow.pipelines.backend.api.v2.PipelineVersion.TagsEntry
+	(*timestamppb.Timestamp)(nil),           // 20: google.protobuf.Timestamp
+	(*status.Status)(nil),                   // 21: google.rpc.Status
+	(*structpb.Struct)(nil),                 // 22: google.protobuf.Struct
+	(*emptypb.Empty)(nil),                   // 23: google.protobuf.Empty
 }
 var file_backend_api_v2_pipeline_proto_depIdxs = []int32{
-	19, // 0: kubeflow.pipelines.backend.api.v2.Pipeline.created_at:type_name -> google.protobuf.Timestamp
-	20, // 1: kubeflow.pipelines.backend.api.v2.Pipeline.error:type_name -> google.rpc.Status
-	17, // 2: kubeflow.pipelines.backend.api.v2.Pipeline.tags:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntry
-	19, // 3: kubeflow.pipelines.backend.api.v2.PipelineVersion.created_at:type_name -> google.protobuf.Timestamp
-	2,  // 4: kubeflow.pipelines.backend.api.v2.PipelineVersion.package_url:type_name -> kubeflow.pipelines.backend.api.v2.Url
-	21, // 5: kubeflow.pipelines.backend.api.v2.PipelineVersion.pipeline_spec:type_name -> google.protobuf.Struct
-	20, // 6: kubeflow.pipelines.backend.api.v2.PipelineVersion.error:type_name -> google.rpc.Status
-	18, // 7: kubeflow.pipelines.backend.api.v2.PipelineVersion.tags:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion.TagsEntry
-	0,  // 8: kubeflow.pipelines.backend.api.v2.CreatePipelineRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
-	0,  // 9: kubeflow.pipelines.backend.api.v2.ListPipelinesResponse.pipelines:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
-	0,  // 10: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
-	1,  // 11: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	1,  // 12: kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	1,  // 13: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse.pipeline_versions:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	0,  // 14: kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
-	1,  // 15: kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	3,  // 16: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipeline:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineRequest
-	4,  // 17: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipeline:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineRequest
-	7,  // 18: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineByName:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineByNameRequest
-	5,  // 19: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelines:input_type -> kubeflow.pipelines.backend.api.v2.ListPipelinesRequest
-	8,  // 20: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipeline:input_type -> kubeflow.pipelines.backend.api.v2.DeletePipelineRequest
-	9,  // 21: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineAndVersion:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest
-	10, // 22: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest
-	11, // 23: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineVersionRequest
-	12, // 24: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelineVersions:input_type -> kubeflow.pipelines.backend.api.v2.ListPipelineVersionsRequest
-	14, // 25: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.DeletePipelineVersionRequest
-	15, // 26: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipeline:input_type -> kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest
-	16, // 27: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest
-	0,  // 28: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
-	0,  // 29: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
-	0,  // 30: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineByName:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
-	6,  // 31: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelines:output_type -> kubeflow.pipelines.backend.api.v2.ListPipelinesResponse
-	22, // 32: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipeline:output_type -> google.protobuf.Empty
-	0,  // 33: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineAndVersion:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
-	1,  // 34: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	1,  // 35: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	13, // 36: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelineVersions:output_type -> kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse
-	22, // 37: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipelineVersion:output_type -> google.protobuf.Empty
-	0,  // 38: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
-	1,  // 39: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
-	28, // [28:40] is the sub-list for method output_type
-	16, // [16:28] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	20, // 0: kubeflow.pipelines.backend.api.v2.Pipeline.created_at:type_name -> google.protobuf.Timestamp
+	21, // 1: kubeflow.pipelines.backend.api.v2.Pipeline.error:type_name -> google.rpc.Status
+	18, // 2: kubeflow.pipelines.backend.api.v2.Pipeline.tags:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline.TagsEntry
+	1,  // 3: kubeflow.pipelines.backend.api.v2.Pipeline.sharing:type_name -> kubeflow.pipelines.backend.api.v2.PipelineSharing
+	20, // 4: kubeflow.pipelines.backend.api.v2.PipelineVersion.created_at:type_name -> google.protobuf.Timestamp
+	3,  // 5: kubeflow.pipelines.backend.api.v2.PipelineVersion.package_url:type_name -> kubeflow.pipelines.backend.api.v2.Url
+	22, // 6: kubeflow.pipelines.backend.api.v2.PipelineVersion.pipeline_spec:type_name -> google.protobuf.Struct
+	21, // 7: kubeflow.pipelines.backend.api.v2.PipelineVersion.error:type_name -> google.rpc.Status
+	19, // 8: kubeflow.pipelines.backend.api.v2.PipelineVersion.tags:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion.TagsEntry
+	0,  // 9: kubeflow.pipelines.backend.api.v2.CreatePipelineRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
+	0,  // 10: kubeflow.pipelines.backend.api.v2.ListPipelinesResponse.pipelines:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
+	0,  // 11: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
+	2,  // 12: kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	2,  // 13: kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	2,  // 14: kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse.pipeline_versions:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	0,  // 15: kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest.pipeline:type_name -> kubeflow.pipelines.backend.api.v2.Pipeline
+	2,  // 16: kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest.pipeline_version:type_name -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	4,  // 17: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipeline:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineRequest
+	5,  // 18: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipeline:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineRequest
+	8,  // 19: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineByName:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineByNameRequest
+	6,  // 20: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelines:input_type -> kubeflow.pipelines.backend.api.v2.ListPipelinesRequest
+	9,  // 21: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipeline:input_type -> kubeflow.pipelines.backend.api.v2.DeletePipelineRequest
+	10, // 22: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineAndVersion:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineAndVersionRequest
+	11, // 23: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.CreatePipelineVersionRequest
+	12, // 24: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.GetPipelineVersionRequest
+	13, // 25: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelineVersions:input_type -> kubeflow.pipelines.backend.api.v2.ListPipelineVersionsRequest
+	15, // 26: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.DeletePipelineVersionRequest
+	16, // 27: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipeline:input_type -> kubeflow.pipelines.backend.api.v2.UpdatePipelineRequest
+	17, // 28: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipelineVersion:input_type -> kubeflow.pipelines.backend.api.v2.UpdatePipelineVersionRequest
+	0,  // 29: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
+	0,  // 30: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
+	0,  // 31: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineByName:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
+	7,  // 32: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelines:output_type -> kubeflow.pipelines.backend.api.v2.ListPipelinesResponse
+	23, // 33: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipeline:output_type -> google.protobuf.Empty
+	0,  // 34: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineAndVersion:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
+	2,  // 35: kubeflow.pipelines.backend.api.v2.PipelineService.CreatePipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	2,  // 36: kubeflow.pipelines.backend.api.v2.PipelineService.GetPipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	14, // 37: kubeflow.pipelines.backend.api.v2.PipelineService.ListPipelineVersions:output_type -> kubeflow.pipelines.backend.api.v2.ListPipelineVersionsResponse
+	23, // 38: kubeflow.pipelines.backend.api.v2.PipelineService.DeletePipelineVersion:output_type -> google.protobuf.Empty
+	0,  // 39: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipeline:output_type -> kubeflow.pipelines.backend.api.v2.Pipeline
+	2,  // 40: kubeflow.pipelines.backend.api.v2.PipelineService.UpdatePipelineVersion:output_type -> kubeflow.pipelines.backend.api.v2.PipelineVersion
+	29, // [29:41] is the sub-list for method output_type
+	17, // [17:29] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_backend_api_v2_pipeline_proto_init() }
@@ -1382,7 +1465,7 @@ func file_backend_api_v2_pipeline_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_backend_api_v2_pipeline_proto_rawDesc), len(file_backend_api_v2_pipeline_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

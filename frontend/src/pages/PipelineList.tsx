@@ -27,6 +27,7 @@ import CustomTable, {
   Row,
 } from 'src/components/CustomTable';
 import { Description } from 'src/components/Description';
+import { getSharedFromNamespace, NameWithSharedFrom } from 'src/components/PipelineSharing';
 import { RoutePage, RouteParams } from 'src/components/Router';
 import { ToolbarProps } from 'src/components/Toolbar';
 import { commonCss, padding } from 'src/Css';
@@ -58,8 +59,15 @@ const descriptionCustomRenderer: React.FC<CustomRendererProps<string>> = (
   return <Description description={props.value || ''} forceInline={true} />;
 };
 
+const DELETE_SELECT_TITLE = 'Select at least one pipeline and/or one pipeline version to delete';
+const DELETE_FOREIGN_TITLE =
+  'Pipelines shared from another namespace can only be deleted by their owner namespace';
+
 class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   private _tableRef = React.createRef<CustomTable>();
+  // IDs of shared-in pipelines seen on any page, so selections kept across
+  // pagination are still recognized.
+  private _foreignPipelineIds = new Set<string>();
 
   constructor(props: any) {
     super(props);
@@ -94,11 +102,16 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
     const columns: Column[] = [
       {
         customRenderer: this._nameCustomRenderer,
-        flex: 1,
+        // Leave room for the "Shared from" chip in the namespaced view.
+        flex: this.props.namespace ? 2 : 1,
         label: 'Pipeline name',
         sortKey: PipelineSortKeys.DISPLAY_NAME,
       },
-      { label: 'Description', flex: 3, customRenderer: descriptionCustomRenderer },
+      {
+        label: 'Description',
+        flex: this.props.namespace ? 2 : 3,
+        customRenderer: descriptionCustomRenderer,
+      },
       { label: 'Uploaded on', sortKey: PipelineSortKeys.CREATED_AT, flex: 1 },
     ];
 
@@ -107,7 +120,11 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
         expandState: p.expandState,
         id: p.pipeline_id!,
         otherFields: [
-          { display_name: p.display_name, name: p.name },
+          {
+            display_name: p.display_name,
+            name: p.name,
+            sharedFrom: getSharedFromNamespace(p, this.props.namespace),
+          },
           p.description!,
           formatDateString(p.created_at!),
         ] as any,
@@ -210,10 +227,20 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
         request.pageSize,
         request.sortBy,
         request.filter,
+        // Only the multi-user private view has a namespace; it also lists pipelines shared into it.
+        this.props.namespace ? true : undefined,
       );
+      if (request.isCurrent?.() === false) return '';
       displayPipelines = response.pipelines || [];
       displayPipelines.forEach((exp) => (exp.expandState = ExpandState.COLLAPSED));
-      if (request.isCurrent?.() === false) return '';
+      for (const pipeline of displayPipelines) {
+        const sharedFrom = getSharedFromNamespace(pipeline, this.props.namespace);
+        if (sharedFrom) {
+          this._foreignPipelineIds.add(pipeline.pipeline_id!);
+        } else {
+          this._foreignPipelineIds.delete(pipeline.pipeline_id!);
+        }
+      }
       this.clearBanner();
     } catch (err) {
       if (request.isCurrent?.() === false) return '';
@@ -233,53 +260,73 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   }
 
   private _nameCustomRenderer: React.FC<
-    CustomRendererProps<{ display_name?: string; name: string }>
-  > = (props: CustomRendererProps<{ display_name?: string; name: string }>) => {
+    CustomRendererProps<{ display_name?: string; name: string; sharedFrom?: string }>
+  > = (
+    props: CustomRendererProps<{ display_name?: string; name: string; sharedFrom?: string }>,
+  ) => {
     return (
-      <Tooltip title={'Name: ' + (props.value?.name || '')} enterDelay={300} placement='top-start'>
-        <Link
-          onClick={(e) => e.stopPropagation()}
-          className={commonCss.link}
-          to={RoutePage.PIPELINE_DETAILS_NO_VERSION.replace(':' + RouteParams.pipelineId, props.id)}
+      <NameWithSharedFrom sharedFrom={props.value?.sharedFrom}>
+        <Tooltip
+          title={'Name: ' + (props.value?.name || '')}
+          enterDelay={300}
+          placement='top-start'
         >
-          {props.value?.display_name || props.value?.name}
-        </Link>
-      </Tooltip>
+          <Link
+            onClick={(e) => e.stopPropagation()}
+            className={commonCss.link}
+            to={RoutePage.PIPELINE_DETAILS_NO_VERSION.replace(
+              ':' + RouteParams.pipelineId,
+              props.id,
+            )}
+          >
+            {props.value?.display_name || props.value?.name}
+          </Link>
+        </Tooltip>
+      </NameWithSharedFrom>
     );
   };
 
   private _clearPaginationSelection = (): void => {
     this.setStateSafe({ selectedIds: [], selectedVersionIds: {} });
-    const actions = this.props.toolbarProps.actions;
-    actions[ButtonKeys.DELETE_RUN].disabled = true;
-    this.props.updateToolbar({ actions });
+    this._updateDeleteButton([], {});
   };
 
   // selection changes passed in via "selectedIds" can be
   // (1) changes of selected pipeline ids, and will be stored in "this.state.selectedIds" or
   // (2) changes of selected pipeline version ids, and will be stored in "selectedVersionIds" with key "pipelineId"
   private _selectionChanged(pipelineId: string | undefined, selectedIds: string[]): void {
+    let selectedPipelineIds = this.state.selectedIds || [];
+    let selectedVersionIds = this.state.selectedVersionIds || {};
     if (pipelineId) {
       // Update selected pipeline version ids.
-      this.setStateSafe({
-        selectedVersionIds: {
-          ...this.state.selectedVersionIds,
-          ...{ [pipelineId!]: selectedIds || [] },
-        },
-      });
-      const actions = this.props.toolbarProps.actions;
-      actions[ButtonKeys.DELETE_RUN].disabled =
-        (this.state.selectedIds?.length || 0) < 1 && (selectedIds?.length || 0) < 1;
-      this.props.updateToolbar({ actions });
+      selectedVersionIds = { ...selectedVersionIds, [pipelineId]: selectedIds || [] };
+      this.setStateSafe({ selectedVersionIds });
     } else {
       // Update selected pipeline ids.
-      this.setStateSafe({ selectedIds: selectedIds || [] });
-      const selectedVersionIdsCt = this._deepCountDictionary(this.state.selectedVersionIds || {});
-      const actions = this.props.toolbarProps.actions;
-      actions[ButtonKeys.DELETE_RUN].disabled =
-        (selectedIds?.length || 0) < 1 && selectedVersionIdsCt < 1;
-      this.props.updateToolbar({ actions });
+      selectedPipelineIds = selectedIds || [];
+      this.setStateSafe({ selectedIds: selectedPipelineIds });
     }
+    this._updateDeleteButton(selectedPipelineIds, selectedVersionIds);
+  }
+
+  private _updateDeleteButton(
+    selectedPipelineIds: string[],
+    selectedVersionIds: { [pipelineId: string]: string[] },
+  ): void {
+    const touchesForeign =
+      selectedPipelineIds.some((id) => this._foreignPipelineIds.has(id)) ||
+      Object.keys(selectedVersionIds).some(
+        (id) => selectedVersionIds[id].length > 0 && this._foreignPipelineIds.has(id),
+      );
+    const nothingSelected =
+      selectedPipelineIds.length < 1 && this._deepCountDictionary(selectedVersionIds) < 1;
+    const actions = this.props.toolbarProps.actions;
+    actions[ButtonKeys.DELETE_RUN] = {
+      ...actions[ButtonKeys.DELETE_RUN],
+      disabled: nothingSelected || touchesForeign,
+      disabledTitle: touchesForeign ? DELETE_FOREIGN_TITLE : DELETE_SELECT_TITLE,
+    };
+    this.props.updateToolbar({ actions });
   }
 
   private _deepCountDictionary(dict: { [pipelineId: string]: string[] }): number {

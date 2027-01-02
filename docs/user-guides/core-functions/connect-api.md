@@ -365,6 +365,33 @@ print(experiments)
 
 </details>
 
+### Share a pipeline with selected namespaces
+
+In multi-user installations with SQL pipeline storage, set
+`sharing.namespaces` to a list of up to 20 consumer namespaces when creating
+or updating a private pipeline through the v2 API. For multipart uploads, use
+`namespace=dev&shared_namespaces=analytics,prod`. Empty names are invalid.
+Only the owner namespace controls versions and sharing. Publishing requires
+no permission in the consumer namespaces. Omit `sharing` on update to keep
+the grants or send `"sharing": {}` to revoke them all.
+
+List requests return owned pipelines by default. Use
+`namespace=analytics&include_shared_with_namespace=true` to include pipelines
+explicitly shared with analytics. This option does not add global pipelines
+and has no effect for an empty namespace or in single-user mode.
+Use the pipeline ID to avoid ambiguity between same-named pipelines.
+Consumers see the owner namespace and can read versions. Starting a run or
+recurring run requires `get` on `pipelines` in the destination namespace
+in addition to the usual run permissions. Only callers with owner access
+see the grant list in the owner namespace. A schedule can follow the latest
+version, so future runs can execute new code published by the owner.
+
+Namespace exports omit grants and foreign pipelines. Runs and pinned
+schedules retain their inline definitions even after access is revoked.
+If a schedule follows the latest version and has no inline definition,
+pin a version while you have access or recreate the schedule with a local
+pipeline before exporting.
+
 ## Standalone Kubeflow Pipelines
 
 When running Kubeflow Pipelines in [standalone mode](../../operator-guides/installation.md), there will be no concept of multi-user authentication or RBAC.

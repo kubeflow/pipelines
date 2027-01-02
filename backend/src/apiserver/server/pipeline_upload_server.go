@@ -24,6 +24,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -45,13 +46,16 @@ import (
 )
 
 const (
-	FormFileKey                 = "uploadfile"
-	NameQueryStringKey          = "name"
-	DisplayNameQueryStringKey   = "display_name"
-	DescriptionQueryStringKey   = "description"
-	NamespaceStringQuery        = "namespace"
-	TagsQueryStringKey          = "tags"
-	CodeSourceURLQueryStringKey = "code_source_url"
+	FormFileKey               = "uploadfile"
+	NameQueryStringKey        = "name"
+	DisplayNameQueryStringKey = "display_name"
+	DescriptionQueryStringKey = "description"
+	NamespaceStringQuery      = "namespace"
+	TagsQueryStringKey        = "tags"
+	// SharedNamespacesQueryStringKey lists consumer namespaces for a new private
+	// pipeline: repeat the parameter or separate namespaces with commas.
+	SharedNamespacesQueryStringKey = "shared_namespaces"
+	CodeSourceURLQueryStringKey    = "code_source_url"
 	// Pipeline Id in the query string specifies a pipeline when creating versions.
 	PipelineKey = "pipelineid"
 )
@@ -101,8 +105,9 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	pipelineNamespace = s.resourceManager.ReplaceNamespace(pipelineNamespace)
-	err := validation.ValidateNamespaceRequired(pipelineNamespace)
+	pipeline := &model.Pipeline{Namespace: pipelineNamespace, SharedNamespaces: sharedNamespacesFromQuery(r)}
+	err := normalizePipelineCreate(s.resourceManager, pipeline)
+	pipelineNamespace = pipeline.Namespace
 	if err != nil {
 		discardRejectedUpload(w, r)
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -134,12 +139,9 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 		displayName = pipelineName
 	}
 
-	pipeline := &model.Pipeline{
-		Name:        pipelineName,
-		DisplayName: displayName,
-		Description: model.LargeText(r.URL.Query().Get(DescriptionQueryStringKey)),
-		Namespace:   pipelineNamespace,
-	}
+	pipeline.Name = pipelineName
+	pipeline.DisplayName = displayName
+	pipeline.Description = model.LargeText(r.URL.Query().Get(DescriptionQueryStringKey))
 
 	// Parse optional tags query parameter (JSON-encoded map, e.g., ?tags={"team":"ml-ops","env":"prod"})
 	tagsParam := r.URL.Query().Get(TagsQueryStringKey)
@@ -229,6 +231,12 @@ func (s *PipelineUploadServer) UploadPipelineVersion(w http.ResponseWriter, r *h
 		glog.Errorf("Failed to create a pipeline version. Error reading pipeline id")
 		discardRejectedUpload(w, r)
 		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version"))
+		return
+	}
+
+	if sharedNamespacesFromQuery(r) != nil {
+		discardRejectedUpload(w, r)
+		s.writeErrorToResponse(w, http.StatusBadRequest, errors.New("Failed to create a pipeline version. Versions inherit their pipeline's sharing; update the pipeline to change it"))
 		return
 	}
 
@@ -460,4 +468,18 @@ func (s *PipelineUploadServer) writeErrorToResponse(w http.ResponseWriter, code 
 
 func NewPipelineUploadServer(resourceManager *resource.ResourceManager, options *PipelineUploadServerOptions) *PipelineUploadServer {
 	return &PipelineUploadServer{resourceManager: resourceManager, options: options}
+}
+
+// sharedNamespacesFromQuery returns nil when the parameter is absent. Kubernetes
+// namespace names cannot contain commas, so comma-splitting is unambiguous.
+func sharedNamespacesFromQuery(r *http.Request) []string {
+	values, present := r.URL.Query()[SharedNamespacesQueryStringKey]
+	if !present {
+		return nil
+	}
+	namespaces := []string{}
+	for _, value := range values {
+		namespaces = append(namespaces, strings.Split(value, ",")...)
+	}
+	return namespaces
 }

@@ -221,7 +221,10 @@ describe('NewRunV2', () => {
   const updateSnackbarSpy = vi.fn();
   const updateToolbarSpy = vi.fn();
 
-  function buildNewRunV2Element(overrides: Partial<ComponentProps<typeof NewRunV2>> = {}) {
+  function buildNewRunV2Element(
+    overrides: Partial<ComponentProps<typeof NewRunV2>> = {},
+    multiUser?: boolean,
+  ) {
     const props: ComponentProps<typeof NewRunV2> = {
       ...generatePropsNewRun(),
       existingRunId: null,
@@ -236,10 +239,18 @@ describe('NewRunV2', () => {
       chosenExperiment: undefined,
       ...overrides,
     };
-    return (
+    const element = (
       <CommonTestWrapper>
         <NewRunV2 {...props} />
       </CommonTestWrapper>
+    );
+    if (multiUser === undefined) {
+      return element;
+    }
+    return (
+      <BuildInfoContext.Provider value={{ apiServerMultiUser: multiUser }}>
+        {element}
+      </BuildInfoContext.Provider>
     );
   }
 
@@ -350,6 +361,29 @@ describe('NewRunV2', () => {
     await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME);
     await screen.findByDisplayValue((content, _) =>
       content.startsWith(`Run of ${ORIGINAL_TEST_PIPELINE_VERSION_NAME}`),
+    );
+  });
+
+  it('shows the owner only for pipelines shared into the namespace', async () => {
+    const sharedPipeline = { ...ORIGINAL_TEST_PIPELINE, namespace: 'owner-ns' };
+    const { rerender } = render(
+      buildNewRunV2Element(
+        {
+          namespace: 'owner-ns',
+          existingPipeline: sharedPipeline,
+        },
+        true,
+      ),
+    );
+    await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_NAME);
+    expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
+
+    const consumer = { namespace: 'consumer-ns', existingPipeline: sharedPipeline };
+    rerender(buildNewRunV2Element(consumer, false));
+    expect(screen.queryByTestId('shared-from-indicator')).toBeNull();
+    rerender(buildNewRunV2Element(consumer, true));
+    expect(await screen.findByTestId('shared-from-indicator')).toHaveTextContent(
+      'Shared from owner-ns',
     );
   });
 

@@ -721,7 +721,7 @@ Name | Type | Description  | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 # **pipeline_service_list_pipelines**
-> V2ListPipelinesResponse pipeline_service_list_pipelines(namespace=namespace, page_token=page_token, page_size=page_size, sort_by=sort_by, filter=filter)
+> V2ListPipelinesResponse pipeline_service_list_pipelines(namespace=namespace, page_token=page_token, page_size=page_size, sort_by=sort_by, filter=filter, include_shared_with_namespace=include_shared_with_namespace)
 
 Finds all pipelines within a namespace.
 
@@ -764,10 +764,11 @@ page_token = 'page_token_example' # str | A page token to request the results pa
 page_size = 56 # int | The number of pipelines to be listed per page. If there are more pipelines than this number, the response message will contain a valid value in the nextPageToken field. (optional)
 sort_by = 'sort_by_example' # str | Sorting order in form of \"field_name\", \"field_name asc\" or \"field_name desc\". Ascending by default. (optional)
 filter = 'filter_example' # str | A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)). (optional)
+include_shared_with_namespace = True # bool | Include pipelines explicitly shared with the requested namespace alongside its own. This does not add global (namespace-less) pipelines. Ignored for namespace=\"\" and in single-user mode. Repeat this option on each page. (optional)
 
     try:
         # Finds all pipelines within a namespace.
-        api_response = api_instance.pipeline_service_list_pipelines(namespace=namespace, page_token=page_token, page_size=page_size, sort_by=sort_by, filter=filter)
+        api_response = api_instance.pipeline_service_list_pipelines(namespace=namespace, page_token=page_token, page_size=page_size, sort_by=sort_by, filter=filter, include_shared_with_namespace=include_shared_with_namespace)
         pprint(api_response)
     except ApiException as e:
         print("Exception when calling PipelineServiceApi->pipeline_service_list_pipelines: %s\n" % e)
@@ -782,6 +783,7 @@ Name | Type | Description  | Notes
  **page_size** | **int**| The number of pipelines to be listed per page. If there are more pipelines than this number, the response message will contain a valid value in the nextPageToken field. | [optional] 
  **sort_by** | **str**| Sorting order in form of \&quot;field_name\&quot;, \&quot;field_name asc\&quot; or \&quot;field_name desc\&quot;. Ascending by default. | [optional] 
  **filter** | **str**| A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)). | [optional] 
+ **include_shared_with_namespace** | **bool**| Include pipelines explicitly shared with the requested namespace alongside its own. This does not add global (namespace-less) pipelines. Ignored for namespace&#x3D;\&quot;\&quot; and in single-user mode. Repeat this option on each page. | [optional] 
 
 ### Return type
 

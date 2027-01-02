@@ -16,6 +16,7 @@ type (
 	V2beta1ListPipelineVersionsResponse    = canonical.V2ListPipelineVersionsResponse
 	V2beta1ListPipelinesResponse           = canonical.V2ListPipelinesResponse
 	V2beta1Pipeline                        = canonical.V2Pipeline
+	V2beta1PipelineSharing                 = canonical.V2PipelineSharing
 	V2beta1PipelineVersion                 = canonical.V2PipelineVersion
 	V2beta1URL                             = canonical.V2URL
 )
