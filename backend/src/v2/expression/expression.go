@@ -16,8 +16,11 @@ package expression
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker/decls"
@@ -69,7 +72,48 @@ func New() (*Expr, error) {
 			),
 		),
 	)
+	if err != nil {
+		return nil, err
+	}
 	return &Expr{selectEnv: selectEnv, conditionEnv: conditionEnv}, nil
+}
+
+const maxErrorExpressionLength = 200
+
+// Truncate shortens text to 200 bytes, on a UTF-8 boundary, for use in an
+// error message.
+func Truncate(text string) string {
+	if len(text) <= maxErrorExpressionLength {
+		return text
+	}
+	cut := maxErrorExpressionLength
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
+}
+
+// compileError keeps CEL's message, which repeats the source line with a caret
+// under the error, only for short expressions. For long ones it keeps the
+// position and message of each error.
+func compileError(expr string, issues *cel.Issues) error {
+	if len(expr) <= maxErrorExpressionLength {
+		return issues.Err()
+	}
+	var msgs []string
+	for _, issue := range issues.Errors() {
+		msgs = append(msgs, fmt.Sprintf("ERROR: %d:%d: %s", issue.Location.Line(), issue.Location.Column()+1, issue.Message))
+	}
+	return errors.New(Truncate(strings.Join(msgs, "\n")))
+}
+
+// evalError shortens CEL's message, which can repeat input data, e.g. a
+// missing map key.
+func evalError(err error) error {
+	if msg := err.Error(); len(msg) > maxErrorExpressionLength {
+		return fmt.Errorf("evaluation error: %s", Truncate(msg))
+	}
+	return fmt.Errorf("evaluation error: %w", err)
 }
 
 // Select from a protobuf.Value using a CEL expression.
@@ -77,7 +121,7 @@ func New() (*Expr, error) {
 func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	ast, issues := e.selectEnv.Compile(expr)
 	if issues != nil && issues.Err() != nil {
-		return nil, issues.Err()
+		return nil, compileError(expr, issues)
 	}
 	program, err := e.selectEnv.Program(ast, cel.Functions(
 		&functions.Overload{
@@ -105,7 +149,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	}
 	result, _, err := program.Eval(fields)
 	if err != nil {
-		return nil, fmt.Errorf("evaluation error: %w", err)
+		return nil, evalError(err)
 	}
 	raw := result.Value()
 	if _, isProtoMessage := raw.(proto.Message); isProtoMessage {
@@ -149,7 +193,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (bool, error) {
 	ast, issues := e.conditionEnv.Compile(condition)
 	if issues != nil && issues.Err() != nil {
-		return false, issues.Err()
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), compileError(condition, issues))
 	}
 	program, err := e.conditionEnv.Program(ast, cel.Functions(
 		&functions.Overload{
@@ -158,20 +202,20 @@ func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (b
 		},
 	))
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), err)
 	}
 	fields, err := msgToCELMap(input, false)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), err)
 	}
 	result, _, err := program.Eval(fields)
 	if err != nil {
-		return false, fmt.Errorf("evaluation error: %w", err)
+		return false, fmt.Errorf("trigger condition %q: %w", Truncate(condition), evalError(err))
 	}
 	raw := result.Value()
 	res, isBool := raw.(bool)
 	if !isBool {
-		return false, fmt.Errorf("evaluation error: return type is not bool, got %+v", raw)
+		return false, fmt.Errorf("trigger condition %q: return type is not bool, got %s", Truncate(condition), result.Type().TypeName())
 	}
 	return res, nil
 }
