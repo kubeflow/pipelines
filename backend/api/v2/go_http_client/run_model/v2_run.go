@@ -103,6 +103,16 @@ type V2Run struct {
 	// Output. Specifies whether this run is in archived or available mode.
 	StorageState *V2RunStorageState `json:"storage_state,omitempty"`
 
+	// Optional. User-defined tags as key-value pairs associated with the run.
+	// Constraints:
+	//   - Maximum 20 tags per run.
+	//   - Both key and value are limited to 63 characters.
+	//   - Keys cannot be empty and must not contain the '.' character.
+	// Tags can be filtered on when listing runs using the filter parameter
+	// with keys prefixed by "tags."
+	// (e.g., filter predicate key "tags.team" with string_value "ml-ops").
+	Tags map[string]string `json:"tags,omitempty"`
+
 	// task count
 	TaskCount int32 `json:"task_count,omitempty"`
 

@@ -15,10 +15,16 @@
 package api
 
 import (
+	"path/filepath"
+
+	recurringrunparams "github.com/kubeflow/pipelines/backend/api/v2/go_http_client/recurring_run_client/recurring_run_service"
+	"github.com/kubeflow/pipelines/backend/api/v2/go_http_client/recurring_run_model"
 	"github.com/kubeflow/pipelines/backend/test/config"
 	"github.com/kubeflow/pipelines/backend/test/constants"
+	"github.com/kubeflow/pipelines/backend/test/testutil"
 
 	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 // ###########################################
@@ -199,5 +205,67 @@ var _ = PDescribe("Verify Pipeline Run Negative Tests >", Label(constants.NEGATI
 			It("In a namespace you don't have access to", func() {
 			})
 		}
+	})
+})
+
+var _ = Describe("Recurring Run Tags >", Label(constants.POSITIVE, constants.PipelineScheduledRun, constants.APIServerTests, constants.FullRegression), func() {
+	It("Create a recurring run with tags and filter by tag", func() {
+		pipelineFile := filepath.Join(testutil.GetValidPipelineFilesDir(), helloWorldPipelineFileName)
+		createdExperiment := createExperiment(experimentName)
+		createdPipeline := uploadAPipeline(pipelineFile, &testContext.Pipeline.PipelineGeneratedName)
+		createdPipelineVersion := testutil.GetLatestPipelineVersion(pipelineClient, &createdPipeline.PipelineID)
+
+		tags := map[string]string{"team": "ml-ops"}
+		createRecurringRun := func(tags map[string]string) *recurring_run_model.V2RecurringRun {
+			recurringRun := &recurring_run_model.V2RecurringRun{
+				DisplayName:    "Tags recurring run - " + randomName,
+				ExperimentID:   createdExperiment.ExperimentID,
+				ServiceAccount: testutil.GetDefaultPipelineRunnerServiceAccount(),
+				PipelineVersionReference: &recurring_run_model.V2PipelineVersionReference{
+					PipelineID:        createdPipeline.PipelineID,
+					PipelineVersionID: createdPipelineVersion.PipelineVersionID,
+				},
+				RuntimeConfig: &recurring_run_model.V2RuntimeConfig{
+					Parameters: testutil.GetPipelineRunTimeInputs(pipelineFile),
+				},
+				Trigger: &recurring_run_model.V2Trigger{
+					CronSchedule: &recurring_run_model.V2CronSchedule{Cron: "0 0 1 1 *"},
+				},
+				Mode:           recurring_run_model.RecurringRunModeDISABLE.Pointer(),
+				MaxConcurrency: 1,
+				NoCatchup:      true,
+				Tags:           tags,
+			}
+			createdRecurringRun, err := recurringRunClient.Create(&recurringrunparams.RecurringRunServiceCreateRecurringRunParams{RecurringRun: recurringRun})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() {
+				Expect(recurringRunClient.Delete(&recurringrunparams.RecurringRunServiceDeleteRecurringRunParams{RecurringRunID: createdRecurringRun.RecurringRunID})).To(Succeed())
+			})
+			return createdRecurringRun
+		}
+
+		createdRecurringRun := createRecurringRun(tags)
+		Expect(createdRecurringRun.Tags).To(Equal(tags))
+		otherRecurringRun := createRecurringRun(map[string]string{"team": "other"})
+
+		storedRecurringRun, err := recurringRunClient.Get(&recurringrunparams.RecurringRunServiceGetRecurringRunParams{RecurringRunID: createdRecurringRun.RecurringRunID})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(storedRecurringRun.Tags).To(Equal(tags))
+
+		filter := `{"predicates":[{"key":"tags.team","operation":"EQUALS","string_value":"ml-ops"}]}`
+		recurringRuns, err := recurringRunClient.ListAll(&recurringrunparams.RecurringRunServiceListRecurringRunsParams{
+			ExperimentID: &createdExperiment.ExperimentID,
+			Filter:       &filter,
+		}, 1000)
+		Expect(err).NotTo(HaveOccurred())
+		found := false
+		for _, r := range recurringRuns {
+			Expect(r.RecurringRunID).NotTo(Equal(otherRecurringRun.RecurringRunID), "Recurring run with a different tag should not match the filter")
+			if r.RecurringRunID == createdRecurringRun.RecurringRunID {
+				found = true
+				Expect(r.Tags).To(HaveKeyWithValue("team", "ml-ops"))
+			}
+		}
+		Expect(found).To(BeTrue(), "Recurring run with tag should appear in filtered results")
 	})
 })

@@ -81,6 +81,17 @@ type V2RecurringRun struct {
 	// status
 	Status *V2RecurringRunStatus `json:"status,omitempty"`
 
+	// Optional. User-defined tags as key-value pairs associated with the
+	// recurring run. Runs triggered by this recurring run copy its tags.
+	// Constraints:
+	//   - Maximum 20 tags per recurring run.
+	//   - Both key and value are limited to 63 characters.
+	//   - Keys cannot be empty and must not contain the '.' character.
+	// Tags can be filtered on when listing recurring runs using the filter
+	// parameter with keys prefixed by "tags."
+	// (e.g., filter predicate key "tags.team" with string_value "ml-ops").
+	Tags map[string]string `json:"tags,omitempty"`
+
 	// Required input field.
 	// Specifies how a run is triggered. Support cron mode or periodic mode.
 	Trigger *V2Trigger `json:"trigger,omitempty"`

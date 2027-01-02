@@ -1767,7 +1767,7 @@ func TestBuildSelectRunsQuery_PgxPlaceholder(t *testing.T) {
 	opts, err := list.NewOptions(&model.Run{}, 10, "created_at desc", nil)
 	assert.Nil(t, err)
 
-	sqlStr, args, err := runStore.buildSelectRunsQuery(false, opts, filterContext)
+	sqlStr, args, err := runStore.buildSelectRunsQuery(false, opts, filterContext, nil)
 	assert.Nil(t, err)
 
 	// Invariant 1 & 2: exact SQL match catches both bare ? (Dollar conversion missed
@@ -3416,4 +3416,49 @@ func TestDeleteExperimentUnless_SeesTheUnfinishedRuntimeRunsOfThatExperiment(t *
 	require.NoError(t, experiments.DeleteExperimentUnless("other-experiment", func(*sql.Tx) error { return nil }))
 	_, err = experiments.GetExperiment("other-experiment")
 	require.Error(t, err)
+}
+
+func TestListRuns_WithTagFilter(t *testing.T) {
+	db, _, runStore := initializeRunStore()
+	defer db.Close()
+
+	newRun := func(uuid, env string) *model.Run {
+		return &model.Run{
+			UUID:         uuid,
+			ExperimentId: defaultFakeExpId,
+			K8SName:      "run" + uuid,
+			DisplayName:  "run" + uuid,
+			StorageState: model.StorageStateAvailable,
+			Namespace:    "n1",
+			Tags:         map[string]string{"env": env},
+			RunDetails: model.RunDetails{
+				CreatedAtInSec:          4,
+				ScheduledAtInSec:        4,
+				Conditions:              "Succeeded",
+				State:                   model.RuntimeStateSucceeded,
+				WorkflowRuntimeManifest: model.LargeText("workflow" + uuid),
+			},
+		}
+	}
+	_, err := runStore.CreateRun(newRun("4", "prod"))
+	assert.Nil(t, err)
+	_, err = runStore.CreateRun(newRun("5", "dev"))
+	assert.Nil(t, err)
+
+	gotRun, err := runStore.GetRun("4", false)
+	assert.Nil(t, err)
+	assert.Equal(t, map[string]string{"env": "prod"}, gotRun.Tags)
+
+	opts, _ := list.NewOptions(&model.Run{}, 10, "", nil)
+	runs, totalSize, _, err := runStore.ListRuns(&model.FilterContext{}, opts, false, map[string]string{"env": "prod"})
+	assert.Nil(t, err)
+	assert.Equal(t, 1, totalSize)
+	require.Len(t, runs, 1)
+	assert.Equal(t, "4", runs[0].UUID)
+	assert.Equal(t, map[string]string{"env": "prod"}, runs[0].Tags)
+
+	runs, totalSize, _, err = runStore.ListRuns(&model.FilterContext{}, opts, false, map[string]string{"env": "staging"})
+	assert.Nil(t, err)
+	assert.Equal(t, 0, totalSize)
+	assert.Equal(t, 0, len(runs))
 }

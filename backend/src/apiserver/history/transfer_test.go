@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -39,6 +40,8 @@ func namespaceFixture(t *testing.T, source *gorm.DB) *NamespaceBundle {
 	create(t, source, &model.Experiment{UUID: "empty", Name: "empty", Namespace: "team"})
 	create(t, source, &model.PipelineVersion{UUID: "unused", Name: "unused", PipelineId: "pipeline", PipelineSpec: `{"pipelineInfo":{"name":"unused"}}`})
 	create(t, source, &model.Job{UUID: "schedule", DisplayName: "nightly", Namespace: "team", ExperimentId: "experiment", Enabled: true, PipelineSpec: model.PipelineSpec{PipelineId: "pipeline", PipelineVersionId: "version"}})
+	create(t, source, &model.RunTag{RunID: "run", TagKey: "env", TagValue: "prod"})
+	create(t, source, &model.JobTag{JobID: "schedule", TagKey: "team", TagValue: "ml-ops"})
 	var pipelines []model.Pipeline
 	var versions []model.PipelineVersion
 	require.NoError(t, source.Find(&pipelines).Error)
@@ -48,6 +51,8 @@ func namespaceFixture(t *testing.T, source *gorm.DB) *NamespaceBundle {
 	require.Len(t, b.Experiments, 2)
 	require.Len(t, b.Versions, 2)
 	require.Len(t, b.Schedules, 1)
+	require.Len(t, b.RunTags, 1)
+	require.Len(t, b.JobTags, 1)
 	return b
 }
 func exerciseNamespaceTransfer(t *testing.T, source, dest *gorm.DB) {
@@ -79,6 +84,11 @@ func exerciseNamespaceTransfer(t *testing.T, source, dest *gorm.DB) {
 	require.False(t, job.Enabled)
 	require.True(t, job.NoCatchup)
 	require.Equal(t, "destination-schedule-uid", job.UUID)
+	var jobTag model.JobTag
+	require.NoError(t, dest.Take(&jobTag).Error)
+	require.Equal(t, "destination-schedule-uid", jobTag.JobID)
+	require.Equal(t, "team", jobTag.TagKey)
+	require.Equal(t, "ml-ops", jobTag.TagValue)
 	var state model.RecurringRunState
 	require.NoError(t, dest.Take(&state).Error)
 	require.Empty(t, state.RequestKey)
@@ -89,6 +99,11 @@ func exerciseNamespaceTransfer(t *testing.T, source, dest *gorm.DB) {
 	require.NotEqual(t, "run", run.UUID)
 	require.Equal(t, b.Source, run.ImportedFrom)
 	require.Equal(t, b.Entries[0].Run.Namespace, run.Namespace)
+	var runTag model.RunTag
+	require.NoError(t, dest.Take(&runTag).Error)
+	require.Equal(t, run.UUID, runTag.RunID)
+	require.Equal(t, "env", runTag.TagKey)
+	require.Equal(t, "prod", runTag.TagValue)
 	require.Equal(t, b.Entries[0].Run.K8SName, run.K8SName)
 	require.Equal(t, b.Entries[0].Run.WorkflowRuntimeManifest, run.WorkflowRuntimeManifest)
 	var links []model.ArtifactTask
@@ -135,6 +150,20 @@ func TestNamespaceTransferEmptyAndOwnership(t *testing.T) {
 	bad.Experiments[0].Namespace = "other"
 	require.ErrorContains(t, ValidateNamespace(bad, "team", "team"), "another namespace")
 	require.Error(t, ValidateNamespace(b, "other", "other"))
+}
+
+func TestNamespaceTransferRejectsInvalidTags(t *testing.T) {
+	b := namespaceFixture(t, database(t))
+
+	badRun := cloneTransfer(t, b)
+	badRun.RunTags[0].TagKey = ""
+	require.ErrorContains(t, ValidateNamespace(badRun, "team", "team"), "tag key cannot be empty")
+
+	badJob := cloneTransfer(t, b)
+	for i := 0; i < 20; i++ {
+		badJob.JobTags = append(badJob.JobTags, model.JobTag{JobID: "schedule", TagKey: fmt.Sprintf("k%d", i), TagValue: "v"})
+	}
+	require.ErrorContains(t, ValidateNamespace(badJob, "team", "team"), "exceeds maximum")
 }
 func TestNamespaceTransferSingleUserOwnership(t *testing.T) {
 	ctx := context.Background()

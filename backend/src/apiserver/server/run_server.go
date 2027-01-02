@@ -212,12 +212,7 @@ func (s *BaseRunServer) getRun(ctx context.Context, runId string) (*model.Run, e
 	return s.getRunWithHydration(ctx, runId, false)
 }
 
-// Fetches all runs that conform to the specified filter and listing options.
-func (s *BaseRunServer) listRuns(ctx context.Context, pageToken string, pageSize int, sortBy string, opts *list.Options, namespace string, experimentId string) ([]*model.Run, int, string, error) {
-	return s.listRunsWithHydration(ctx, pageToken, pageSize, sortBy, opts, namespace, experimentId, true)
-}
-
-func (s *BaseRunServer) listRunsWithHydration(ctx context.Context, pageToken string, pageSize int, sortBy string, opts *list.Options, namespace string, experimentID string, hydrateTasks bool) ([]*model.Run, int, string, error) {
+func (s *BaseRunServer) listRunsWithHydration(ctx context.Context, pageToken string, pageSize int, sortBy string, opts *list.Options, namespace string, experimentID string, hydrateTasks bool, tagFilters map[string]string) ([]*model.Run, int, string, error) {
 	namespace = s.resourceManager.ReplaceNamespace(namespace)
 	if experimentID != "" {
 		ns, err := s.resourceManager.GetNamespaceFromExperimentId(experimentID)
@@ -246,7 +241,7 @@ func (s *BaseRunServer) listRunsWithHydration(ctx context.Context, pageToken str
 			ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: experimentID},
 		}
 	}
-	runs, totalSize, token, err := s.resourceManager.ListRunsWithHydration(filterContext, opts, hydrateTasks)
+	runs, totalSize, token, err := s.resourceManager.ListRunsWithHydration(filterContext, opts, hydrateTasks, tagFilters)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -326,7 +321,7 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 		ExperimentId: input.GetExperimentId(), Namespace: input.GetNamespace(),
 		PipelineSource: input.GetPipelineSource(), RuntimeConfig: input.GetRuntimeConfig(),
 		ServiceAccount: input.GetServiceAccount(), PluginsInput: input.GetPluginsInput(),
-		RecurringRunId: input.GetRecurringRunId(), ScheduledAt: input.GetScheduledAt(),
+		RecurringRunId: input.GetRecurringRunId(), ScheduledAt: input.GetScheduledAt(), Tags: input.GetTags(),
 	})
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a run due to conversion error")
@@ -425,9 +420,17 @@ func (s *RunServer) ListRuns(ctx context.Context, r *apiv2.ListRunsRequest) (*ap
 		listRunRequests.Inc()
 	}
 	pageSize := listRunsPageSizeForView(int(r.GetPageSize()), r.View)
-	opts, err := validatedListOptions(&model.Run{}, r.GetPageToken(), pageSize, r.GetSortBy(), r.GetFilter())
+	cleanedFilterSpec, tagFilters, err := extractTagFiltersFromFilterSpec(r.GetFilter())
+	if err != nil {
+		return nil, util.Wrapf(err, "Failed to list runs due to invalid tag filter in filter spec")
+	}
+	opts, err := validatedListOptions(&model.Run{}, r.GetPageToken(), pageSize, r.GetSortBy(), cleanedFilterSpec)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create list options")
+	}
+	tagFilters, err = applyTagFiltersToListOptions(opts, r.GetPageToken(), r.GetFilter(), cleanedFilterSpec, tagFilters)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to list runs due invalid list options")
 	}
 	opts.SkipCount = r.GetSkipCount()
 
@@ -436,7 +439,7 @@ func (s *RunServer) ListRuns(ctx context.Context, r *apiv2.ListRunsRequest) (*ap
 	// FULL view means full task hydration
 	hydrateTasks := r.View != nil && *r.View == apiv2.ListRunsRequest_FULL
 
-	runs, runsCount, nextPageToken, err := s.listRunsWithHydration(ctx, r.GetPageToken(), pageSize, r.GetSortBy(), opts, r.GetNamespace(), r.GetExperimentId(), hydrateTasks)
+	runs, runsCount, nextPageToken, err := s.listRunsWithHydration(ctx, r.GetPageToken(), pageSize, r.GetSortBy(), opts, r.GetNamespace(), r.GetExperimentId(), hydrateTasks, tagFilters)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to list runs")
 	}

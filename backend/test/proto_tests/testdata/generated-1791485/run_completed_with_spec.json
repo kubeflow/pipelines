@@ -3,6 +3,7 @@
   "run_id": "completed-run-123",
   "display_name": "Production Pipeline Run",
   "storage_state": "AVAILABLE",
+  "tags": {},
   "description": "Production pipeline execution for data processing",
   "pipeline_spec": {
     "components": {

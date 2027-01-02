@@ -56,7 +56,8 @@ class V2Run(object):
         'pipeline_reference': 'V2PipelineVersionReference',
         'task_count': 'int',
         'tasks': 'list[V2PipelineTask]',
-        'namespace': 'str'
+        'namespace': 'str',
+        'tags': 'dict(str, str)'
     }
 
     attribute_map = {
@@ -83,10 +84,11 @@ class V2Run(object):
         'pipeline_reference': 'pipeline_reference',
         'task_count': 'task_count',
         'tasks': 'tasks',
-        'namespace': 'namespace'
+        'namespace': 'namespace',
+        'tags': 'tags'
     }
 
-    def __init__(self, experiment_id=None, run_id=None, display_name=None, storage_state=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, created_at=None, scheduled_at=None, finished_at=None, state=None, error=None, run_details=None, recurring_run_id=None, state_history=None, plugins_input=None, plugins_output=None, pipeline_reference=None, task_count=None, tasks=None, namespace=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, experiment_id=None, run_id=None, display_name=None, storage_state=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, created_at=None, scheduled_at=None, finished_at=None, state=None, error=None, run_details=None, recurring_run_id=None, state_history=None, plugins_input=None, plugins_output=None, pipeline_reference=None, task_count=None, tasks=None, namespace=None, tags=None, local_vars_configuration=None):  # noqa: E501
         """V2Run - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -116,6 +118,7 @@ class V2Run(object):
         self._task_count = None
         self._tasks = None
         self._namespace = None
+        self._tags = None
         self.discriminator = None
 
         if experiment_id is not None:
@@ -166,6 +169,8 @@ class V2Run(object):
             self.tasks = tasks
         if namespace is not None:
             self.namespace = namespace
+        if tags is not None:
+            self.tags = tags
 
     @property
     def experiment_id(self):
@@ -700,6 +705,29 @@ class V2Run(object):
         """
 
         self._namespace = namespace
+
+    @property
+    def tags(self):
+        """Gets the tags of this V2Run.  # noqa: E501
+
+        Optional. User-defined tags as key-value pairs associated with the run. Constraints:   - Maximum 20 tags per run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the '.' character. Tags can be filtered on when listing runs using the filter parameter with keys prefixed by \"tags.\" (e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\").  # noqa: E501
+
+        :return: The tags of this V2Run.  # noqa: E501
+        :rtype: dict(str, str)
+        """
+        return self._tags
+
+    @tags.setter
+    def tags(self, tags):
+        """Sets the tags of this V2Run.
+
+        Optional. User-defined tags as key-value pairs associated with the run. Constraints:   - Maximum 20 tags per run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the '.' character. Tags can be filtered on when listing runs using the filter parameter with keys prefixed by \"tags.\" (e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\").  # noqa: E501
+
+        :param tags: The tags of this V2Run.  # noqa: E501
+        :type tags: dict(str, str)
+        """
+
+        self._tags = tags
 
     def to_dict(self):
         """Returns the model properties as a dict"""

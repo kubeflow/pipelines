@@ -99,7 +99,7 @@ func (f *fakeRunStore) UpdateRuntimeRun(*model.Run, model.RuntimeState, string) 
 }
 func (f *fakeRunStore) DeleteRuntimeRun(_ string) error             { return nil }
 func (f *fakeRunStore) GetRun(_ string, _ bool) (*model.Run, error) { return nil, nil }
-func (f *fakeRunStore) ListRuns(_ *model.FilterContext, _ *list.Options, _ bool) ([]*model.Run, int, string, error) {
+func (f *fakeRunStore) ListRuns(_ *model.FilterContext, _ *list.Options, _ bool, _ ...map[string]string) ([]*model.Run, int, string, error) {
 	return nil, 0, "", nil
 }
 func (f *fakeRunStore) UpdateRun(_ *model.Run) error { return nil }

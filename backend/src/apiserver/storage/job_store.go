@@ -77,7 +77,7 @@ type JobStoreInterface interface {
 	GetJobWithContext(ctx context.Context, id string) (*model.Job, error)
 
 	// Fetches recurring runs from the database with the specified filtering and listing options.
-	ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error)
+	ListJobs(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Job, int, string, error)
 
 	ListJobsForExperimentArchive(expID, afterID string, limit int) ([]*model.Job, error)
 
@@ -115,23 +115,27 @@ type JobStore struct {
 // total_size. The total_size does not reflect the page size, but it does reflect the number of jobs
 // matching the supplied filters and resource references.
 func (s *JobStore) ListJobs(
-	filterContext *model.FilterContext, opts *list.Options,
+	filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string,
 ) ([]*model.Job, int, string, error) {
-	return s.listJobs(filterContext, opts, true)
+	var resolvedTagFilters map[string]string
+	if len(tagFilters) > 0 {
+		resolvedTagFilters = tagFilters[0]
+	}
+	return s.listJobs(filterContext, opts, true, resolvedTagFilters)
 }
 
 func (s *JobStore) listJobs(
-	filterContext *model.FilterContext, opts *list.Options, includeReportStates bool,
+	filterContext *model.FilterContext, opts *list.Options, includeReportStates bool, tagFilters map[string]string,
 ) ([]*model.Job, int, string, error) {
 	errorF := func(err error) ([]*model.Job, int, string, error) {
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to list jobs: %v", err)
 	}
 
-	rowsSQL, rowsArgs, err := s.buildSelectJobsQueryWithReportStates(false, opts, filterContext, includeReportStates)
+	rowsSQL, rowsArgs, err := s.buildSelectJobsQueryWithReportStates(false, opts, filterContext, includeReportStates, tagFilters)
 	if err != nil {
 		return errorF(err)
 	}
-	sizeSQL, sizeArgs, err := s.buildSelectJobsQueryWithReportStates(true, opts, filterContext, includeReportStates)
+	sizeSQL, sizeArgs, err := s.buildSelectJobsQueryWithReportStates(true, opts, filterContext, includeReportStates, tagFilters)
 	if err != nil {
 		return errorF(err)
 	}
@@ -147,7 +151,7 @@ func (s *JobStore) listJobs(
 	if err != nil {
 		if includeReportStates && isMissingReportStateTableError(err) {
 			tx.Rollback()
-			return s.listJobs(filterContext, opts, false)
+			return s.listJobs(filterContext, opts, false, tagFilters)
 		}
 		return errorF(err)
 	}
@@ -176,6 +180,24 @@ func (s *JobStore) listJobs(
 		tx.Rollback()
 		return errorF(err)
 	}
+	sizeRow.Close()
+
+	if len(jobs) > 0 {
+		jobIDs := make([]string, len(jobs))
+		for i, j := range jobs {
+			jobIDs[i] = j.UUID
+		}
+		tagsMap, err := queryTagsForEntities(tx, s.dbDialect, "job_tags", "JobId", jobIDs)
+		if err != nil {
+			tx.Rollback()
+			return nil, 0, "", util.NewInternalServerError(err, "Failed to load tags for listed jobs")
+		}
+		for _, j := range jobs {
+			if tags, ok := tagsMap[j.UUID]; ok {
+				j.Tags = tags
+			}
+		}
+	}
 
 	err = tx.Commit()
 	if err != nil {
@@ -192,13 +214,13 @@ func (s *JobStore) listJobs(
 }
 
 func (s *JobStore) buildSelectJobsQuery(selectCount bool, opts *list.Options,
-	filterContext *model.FilterContext,
+	filterContext *model.FilterContext, tagFilters map[string]string,
 ) (string, []interface{}, error) {
-	return s.buildSelectJobsQueryWithReportStates(selectCount, opts, filterContext, true)
+	return s.buildSelectJobsQueryWithReportStates(selectCount, opts, filterContext, true, tagFilters)
 }
 
 func (s *JobStore) buildSelectJobsQueryWithReportStates(selectCount bool, opts *list.Options,
-	filterContext *model.FilterContext, includeReportStates bool,
+	filterContext *model.FilterContext, includeReportStates bool, tagFilters map[string]string,
 ) (string, []interface{}, error) {
 	var filteredSelectBuilder sq.SelectBuilder
 	var err error
@@ -218,6 +240,21 @@ func (s *JobStore) buildSelectJobsQueryWithReportStates(selectCount bool, opts *
 		return "", nil, util.NewInternalServerError(err, "Failed to list jobs: %v", err)
 	}
 	sqlBuilder := opts.AddFilterToSelect(filteredSelectBuilder, q)
+
+	// Apply tag filters: for each tag, add a subquery ensuring the job has that tag.
+	// Force the subquery to use '?' placeholders, then wrap in sq.Expr so the outer
+	// query's ReplacePlaceholders pass assigns correct sequential $N numbers (PostgreSQL).
+	for key, value := range tagFilters {
+		subQuery := qb.Select(q("JobId")).From(q("job_tags")).Where(sq.And{
+			sq.Eq{q("TagKey"): key},
+			sq.Eq{q("TagValue"): value},
+		})
+		subSQL, subArgs, subErr := subQuery.PlaceholderFormat(sq.Question).ToSql()
+		if subErr != nil {
+			return "", nil, util.NewInternalServerError(subErr, "Failed to build tag filter subquery for tag key %q", key)
+		}
+		sqlBuilder = sqlBuilder.Where(sq.Expr(fmt.Sprintf("%s.%s IN (%s)", q("jobs"), q("UUID"), subSQL), subArgs...))
+	}
 
 	// If we're not just counting, then also add select columns and perform a left join
 	// to get resource reference information. Also add pagination.
@@ -268,7 +305,15 @@ func (s *JobStore) getJobWithContext(ctx context.Context, id string, includeRepo
 	if len(jobs) == 0 {
 		return nil, util.NewResourceNotFoundError("Job", fmt.Sprint(id))
 	}
-	return jobs[0], nil
+	job := jobs[0]
+	tagsMap, err := queryTagsForEntitiesContext(ctx, s.db, s.dbDialect, "job_tags", "JobId", []string{job.UUID})
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to load tags for job %v", job.UUID)
+	}
+	if tags, ok := tagsMap[job.UUID]; ok {
+		job.Tags = tags
+	}
+	return job, nil
 }
 
 func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder, includeReportStates bool) sq.SelectBuilder {
@@ -562,6 +607,13 @@ func (s *JobStore) CreateJob(j *model.Job) (*model.Job, error) {
 		if _, err = tx.Exec(reportSQL, reportArgs...); err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to initialize report state for recurring run %s", j.UUID)
 		}
+	}
+
+	if err := insertTagsInTx(tx, s.dbDialect, "job_tags", "JobId", j.UUID, j.Tags); err != nil {
+		if tx.Rollback() == nil {
+			err = errors.Join(ErrJobCreateRolledBack, err)
+		}
+		return nil, util.NewInternalServerError(err, "Failed to store tags for recurring run %s", j.UUID)
 	}
 
 	// Seal native scheduling provenance in the same transaction. Tag a confirmed

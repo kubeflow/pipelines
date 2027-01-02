@@ -52,7 +52,8 @@ class V2RecurringRun(object):
         'namespace': 'str',
         'experiment_id': 'str',
         'plugins_input': 'dict(str, object)',
-        'reconciliation': 'RecurringRunReconciliation'
+        'reconciliation': 'RecurringRunReconciliation',
+        'tags': 'dict(str, str)'
     }
 
     attribute_map = {
@@ -75,10 +76,11 @@ class V2RecurringRun(object):
         'namespace': 'namespace',
         'experiment_id': 'experiment_id',
         'plugins_input': 'plugins_input',
-        'reconciliation': 'reconciliation'
+        'reconciliation': 'reconciliation',
+        'tags': 'tags'
     }
 
-    def __init__(self, recurring_run_id=None, display_name=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, max_concurrency=None, trigger=None, mode=None, created_at=None, updated_at=None, status=None, error=None, no_catchup=None, namespace=None, experiment_id=None, plugins_input=None, reconciliation=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, recurring_run_id=None, display_name=None, description=None, pipeline_version_id=None, pipeline_spec=None, pipeline_version_reference=None, runtime_config=None, service_account=None, max_concurrency=None, trigger=None, mode=None, created_at=None, updated_at=None, status=None, error=None, no_catchup=None, namespace=None, experiment_id=None, plugins_input=None, reconciliation=None, tags=None, local_vars_configuration=None):  # noqa: E501
         """V2RecurringRun - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -104,6 +106,7 @@ class V2RecurringRun(object):
         self._experiment_id = None
         self._plugins_input = None
         self._reconciliation = None
+        self._tags = None
         self.discriminator = None
 
         if recurring_run_id is not None:
@@ -146,6 +149,8 @@ class V2RecurringRun(object):
             self.plugins_input = plugins_input
         if reconciliation is not None:
             self.reconciliation = reconciliation
+        if tags is not None:
+            self.tags = tags
 
     @property
     def recurring_run_id(self):
@@ -592,6 +597,29 @@ class V2RecurringRun(object):
         """
 
         self._reconciliation = reconciliation
+
+    @property
+    def tags(self):
+        """Gets the tags of this V2RecurringRun.  # noqa: E501
+
+        Optional. User-defined tags as key-value pairs associated with the recurring run. Runs triggered by this recurring run copy its tags. Constraints:   - Maximum 20 tags per recurring run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the '.' character. Tags can be filtered on when listing recurring runs using the filter parameter with keys prefixed by \"tags.\" (e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\").  # noqa: E501
+
+        :return: The tags of this V2RecurringRun.  # noqa: E501
+        :rtype: dict(str, str)
+        """
+        return self._tags
+
+    @tags.setter
+    def tags(self, tags):
+        """Sets the tags of this V2RecurringRun.
+
+        Optional. User-defined tags as key-value pairs associated with the recurring run. Runs triggered by this recurring run copy its tags. Constraints:   - Maximum 20 tags per recurring run.   - Both key and value are limited to 63 characters.   - Keys cannot be empty and must not contain the '.' character. Tags can be filtered on when listing recurring runs using the filter parameter with keys prefixed by \"tags.\" (e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\").  # noqa: E501
+
+        :param tags: The tags of this V2RecurringRun.  # noqa: E501
+        :type tags: dict(str, str)
+        """
+
+        self._tags = tags
 
     def to_dict(self):
         """Returns the model properties as a dict"""

@@ -1341,6 +1341,13 @@
         "namespace": {
           "type": "string",
           "description": "Optional input field. Namespace this run belongs to. Derived from the\nparent experiment when experiment_id is set. In multi-user mode with\nexperiment_id omitted, this selects the namespace whose default\nexperiment the run is placed in."
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Optional. User-defined tags as key-value pairs associated with the run.\nConstraints:\n  - Maximum 20 tags per run.\n  - Both key and value are limited to 63 characters.\n  - Keys cannot be empty and must not contain the '.' character.\nTags can be filtered on when listing runs using the filter parameter\nwith keys prefixed by \"tags.\"\n(e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\")."
         }
       }
     },
