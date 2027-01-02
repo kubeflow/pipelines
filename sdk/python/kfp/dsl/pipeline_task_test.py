@@ -862,6 +862,48 @@ class TestTaskInFinalState(unittest.TestCase):
         self.assertEqual(task.dependent_tasks, ['other-task'])
 
 
+class TestOutputProperty(unittest.TestCase):
+    def test_zero_outputs_raises(self):
+
+        @dsl.component
+        def comp():
+            pass
+
+        @dsl.pipeline
+        def my_pipeline():
+            task = comp()
+            with self.assertRaisesRegex(
+                AttributeError, r'^The task has no outputs\.$'
+            ):
+                _ = task.output
+
+    def test_one_output_returns_channel(self):
+
+        @dsl.component
+        def comp() -> str:
+            return 'ok'
+
+        @dsl.pipeline
+        def my_pipeline():
+            task = comp()
+            self.assertIs(task.output, task.outputs['Output'])
+
+    def test_multiple_outputs_raises(self):
+
+        @dsl.component
+        def comp(out1: dsl.OutputPath(str), out2: dsl.OutputPath(str)):
+            pass
+
+        @dsl.pipeline
+        def my_pipeline():
+            task = comp()
+            with self.assertRaisesRegex(
+                AttributeError,
+                r'^The task has multiple outputs\. Please reference the output by its name\.$',
+            ):
+                _ = task.output
+
+
 def assert_artifacts_equal(
     test_class: unittest.TestCase,
     a1: dsl.Artifact,
