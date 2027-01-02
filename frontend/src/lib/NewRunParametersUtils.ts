@@ -174,6 +174,10 @@ export function getInitialParameterState(
       return;
     }
 
+    if (specParameters[key].isOptional) {
+      return;
+    }
+
     isValid = false;
     errorMessages[key] = 'Missing parameter.';
   });
