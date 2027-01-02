@@ -17,6 +17,7 @@ package informer
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +28,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	kjson "sigs.k8s.io/json"
+	kjson "k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
 const depthError = "exceeded max depth"
@@ -54,58 +56,54 @@ func (r resource) listItems(ctx context.Context, opts metav1.ListOptions) (runti
 // inside a List. Consume the envelope separately so every item starts at
 // depth zero. Never publish a partial page or lose its continuation token.
 func (r resource) decodeList(body io.Reader) (runtime.Object, error) {
-	dec := kjson.NewDecoderCaseSensitivePreserveInts(body)
-	if err := expect(dec, '{'); err != nil {
-		return nil, err
-	}
+	src := yaml.NewStreamReader(body, 0)
+	dec := listReader{src: src, value: jsontext.NewDecoder(src)}
 	var header metav1.TypeMeta
 	var metadata metav1.ListMeta
 	var objects []runtime.Object
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, err
+	err := dec.collection('{', '}', func() error {
+		var key *string
+		if err := dec.decode(&key); err != nil {
+			return err
 		}
-		switch key {
+		if key == nil {
+			return errors.New("expected a string key in Kubernetes list")
+		}
+		if err := dec.expect(':'); err != nil {
+			return err
+		}
+		switch *key {
 		case "kind":
-			err = dec.Decode(&header.Kind)
+			return dec.decode(&header.Kind)
 		case "apiVersion":
-			err = dec.Decode(&header.APIVersion)
+			return dec.decode(&header.APIVersion)
 		case "metadata":
-			err = dec.Decode(&metadata)
+			return dec.decode(&metadata)
 		case "items":
 			if objects != nil {
-				return nil, errors.New("duplicate items field in Kubernetes list")
-			}
-			if err := expect(dec, '['); err != nil {
-				return nil, err
+				return errors.New("duplicate items field in Kubernetes list")
 			}
 			objects = []runtime.Object{}
-			for dec.More() {
+			return dec.collection('[', ']', func() error {
 				item := r.object.DeepCopyObject()
+				var target any = item
 				if raw, ok := item.(*unstructured.Unstructured); ok {
-					err = dec.Decode(&raw.Object)
-				} else {
-					err = dec.Decode(item)
+					target = &raw.Object
 				}
-				if err != nil {
-					return nil, err
+				if err := dec.decode(target); err != nil {
+					return err
 				}
 				objects = append(objects, item)
-			}
-			err = expect(dec, ']')
+				return nil
+			})
 		default:
-			var unknown json.RawMessage
-			err = dec.Decode(&unknown)
+			return dec.decode(nil)
 		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := expect(dec, '}'); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.next(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("unexpected content after Kubernetes list")
 	}
 	kind, isList := strings.CutSuffix(header.Kind, "List")
@@ -145,13 +143,84 @@ func (r resource) decodeList(body io.Reader) (runtime.Object, error) {
 	return list, nil
 }
 
-func expect(dec kjson.Decoder, delim json.Delim) error {
-	t, err := dec.Token()
+// listReader handles only the two levels of list framing. The standard
+// decoder reads a single JSON value, and Kubernetes decodes its fields
+// with case-sensitive names and integer preservation.
+type listReader struct {
+	src   *yaml.StreamReader
+	value *jsontext.Decoder
+}
+
+func (d *listReader) decode(target any) error {
+	d.value.Reset(d.src, json.DefaultOptionsV1())
+	data, err := d.value.ReadValue()
 	if err != nil {
 		return err
 	}
-	if t != delim {
-		return fmt.Errorf("expected %q in Kubernetes list", delim)
+	// Return any read-ahead to the stream for the delimiter or next value.
+	d.src.Consume(int(d.value.InputOffset()))
+	d.src.Rewind()
+	if target == nil {
+		return nil
 	}
+	return kjson.Unmarshal(data, target)
+}
+
+func (d *listReader) next() (byte, error) {
+	var buf [1]byte
+	for {
+		if _, err := io.ReadFull(d.src, buf[:]); err != nil {
+			return 0, err
+		}
+		switch buf[0] {
+		case ' ', '\t', '\n', '\r':
+			d.src.Consume(1)
+		default:
+			return buf[0], nil
+		}
+	}
+}
+
+func (d *listReader) expect(want byte) error {
+	got, err := d.next()
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("expected %q in Kubernetes list", want)
+	}
+	d.src.Consume(1)
 	return nil
+}
+
+func (d *listReader) collection(open, close byte, read func() error) error {
+	if err := d.expect(open); err != nil {
+		return err
+	}
+	first, err := d.next()
+	if err != nil {
+		return err
+	}
+	if first == close {
+		d.src.Consume(1)
+		return nil
+	}
+	d.src.Rewind()
+	for {
+		if err := read(); err != nil {
+			return err
+		}
+		sep, err := d.next()
+		if err != nil {
+			return err
+		}
+		d.src.Consume(1)
+		switch sep {
+		case close:
+			return nil
+		case ',':
+		default:
+			return fmt.Errorf("expected comma or %q in Kubernetes list", close)
+		}
+	}
 }

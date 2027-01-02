@@ -15,13 +15,16 @@
 package informer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -113,6 +116,91 @@ func TestDecodeListIsAtomic(t *testing.T) {
 		got, err := r.decodeList(strings.NewReader(bad))
 		assert.Error(t, err)
 		assert.Nil(t, got)
+	}
+}
+
+func TestDecodeListBoundaries(t *testing.T) {
+	target := resource{gvr: testGVR, object: &unstructured.Unstructured{}, list: &unstructured.UnstructuredList{}}
+	const prefix = `{"apiVersion":"apps/v1","metadata":{"resourceVersion":"10"},"items":`
+	const suffix = `,"kind":"DeploymentList"}`
+	const item = `{"metadata":{"namespace":"tenant-b","name":"job"},"message":"escaped \"},]","counter":9007199254740993}`
+	for _, size := range []int{0, 1, 3} {
+		items := make([]string, size)
+		for i := range items {
+			items[i] = strings.Replace(item, "job", fmt.Sprintf("job-%d", i), 1)
+		}
+		payload := prefix + "[ \t\r\n" + strings.Join(items, " , \n") + " ]" + suffix + "\n"
+		list, err := target.decodeList(iotest.OneByteReader(strings.NewReader(payload)))
+		require.NoError(t, err)
+		got := list.(*unstructured.UnstructuredList)
+		require.Len(t, got.Items, size)
+		for i, obj := range got.Items {
+			require.Equal(t, fmt.Sprintf("job-%d", i), obj.GetName())
+			require.Equal(t, int64(9007199254740993), obj.Object["counter"])
+		}
+	}
+	// Exercise read-ahead across a large first item and the short item after it.
+	longMessage := strings.Repeat("record ", 1024)
+	first := strings.Replace(item, "escaped", longMessage, 1)
+	last := strings.Replace(item, "job", "second", 1)
+	page := prefix + "[" + first + "," + last + "]" + suffix
+	list, err := target.decodeList(iotest.DataErrReader(strings.NewReader(page)))
+	require.NoError(t, err)
+	got := list.(*unstructured.UnstructuredList)
+	require.Len(t, got.Items, 2)
+	require.Equal(t, longMessage+` "},]`, got.Items[0].Object["message"])
+	require.Equal(t, "second", got.Items[1].GetName())
+
+	interrupted := io.MultiReader(strings.NewReader(prefix+"["+item+","), iotest.ErrReader(io.ErrUnexpectedEOF))
+	list, err = target.decodeList(interrupted)
+	require.Error(t, err)
+	require.Nil(t, list)
+
+	for _, invalid := range []string{"[" + item + ",]", "[" + item + item + "]", "[," + item + "]", "[}", "{}", "null"} {
+		list, err := target.decodeList(strings.NewReader(prefix + invalid + suffix))
+		require.Error(t, err)
+		require.Nil(t, list)
+	}
+	for _, invalid := range []string{
+		prefix + "[],null:42" + suffix,
+		prefix + "[],]" + suffix,
+		prefix + "[]," + suffix,
+		prefix + "[]" + suffix + " true",
+		strings.Replace(prefix, `"items":`, `"items"`, 1) + "[]" + suffix,
+	} {
+		list, err := target.decodeList(strings.NewReader(invalid))
+		require.Error(t, err, invalid)
+		require.Nil(t, list)
+	}
+}
+
+// Compare the normal client decoder and recovery on the same readable page.
+// Neither measurement includes a network request or cache insertion.
+func BenchmarkInformerListDecode(b *testing.B) {
+	target := resource{gvr: testGVR, object: &unstructured.Unstructured{}, list: &unstructured.UnstructuredList{}}
+	for _, size := range []int{1, 100} {
+		items := make([]string, size)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"metadata":{"namespace":"tenant-b","name":"job-%d","resourceVersion":"9"},"spec":{"replicas":3}}`, i)
+		}
+		page := []byte(`{"apiVersion":"apps/v1","kind":"DeploymentList","metadata":{"resourceVersion":"10"},"items":[` + strings.Join(items, ",") + `]}`)
+		b.Run(fmt.Sprintf("normal/%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var list unstructured.UnstructuredList
+				if err := list.UnmarshalJSON(page); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("recovery/%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := target.decodeList(bytes.NewReader(page)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
