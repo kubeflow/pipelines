@@ -20,6 +20,7 @@ import uuid
 import warnings
 from typing import Any, Dict, Tuple
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from google.protobuf import json_format
 
@@ -152,7 +153,9 @@ def run_importer(
                 % uri
             )
         else:
-            source_path = parsed_uri.path if scheme == 'file' else uri
+            source_path = (
+                url2pathname(parsed_uri.path) if scheme == 'file' else uri
+            )
             try:
                 workspace_root = _get_workspace_root()
                 workspace_artifacts_root = os.path.join(
