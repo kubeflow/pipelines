@@ -68,6 +68,9 @@
 
 ## Breaking changes
 
+* `PipelineTask.set_display_name` no longer accepts pipeline parameters, loop
+  items or task outputs, including inside f-strings. Use a static name.
+
 * `PipelineTask.set_env_variable` no longer accepts f-strings containing pipeline
   parameters, loop items or task outputs. Pass these as component inputs instead.
 
@@ -140,6 +143,9 @@
 ## Deprecations
 
 ## Bug fixes and other changes
+
+* `PipelineTask.set_display_name` now raises a `ValueError` for pipeline
+  channels instead of writing a raw placeholder into the compiled spec.
 
 * `PipelineTask.set_env_variable` now raises a `ValueError` for pipeline
   parameters, loop items and task outputs, including inside f-strings, instead

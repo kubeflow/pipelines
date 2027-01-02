@@ -1045,11 +1045,17 @@ class PipelineTask:
         """Sets display name for the task.
 
         Args:
-            name: Display name.
+            name: Display name. Must be static: pipeline parameters, loop
+                items and task outputs are not supported, including inside
+                f-strings.
 
         Returns:
             Self return to allow chained setting calls.
+
+        Raises:
+            ValueError: If name references a pipeline channel.
         """
+        _validate_static_value(name, 'set_display_name')
         self._task_spec.display_name = name
         return self
 
