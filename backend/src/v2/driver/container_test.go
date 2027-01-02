@@ -682,6 +682,33 @@ func workspaceFlags(list *pipelinespec.ArtifactList) []bool {
 	return flags
 }
 
+func TestEmptyMetricsScalarAndStaticList(t *testing.T) {
+	empty := fromTaskOutput("empty", "metrics")
+	f := newResolutionFixture(map[string]*pipelinespec.PipelineTaskSpec{
+		"consume": fixtureTask("comp-consume", map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			"single": empty,
+			"both":   staticArtifactList(empty, fromTaskOutput("scored", "metrics")),
+		}),
+	}, map[string]*pipelinespec.ComponentSpec{
+		"comp-consume": fixtureComponent(nil, map[string]bool{"single": false, "both": true}),
+	})
+	addArtifactOutput(f.addTask("empty", apiV2.PipelineTask_RUNTIME, f.root(), ""), "metrics", nil, &apiV2.Artifact{
+		ArtifactId: "empty", Name: "metrics", Type: apiV2.Artifact_Artifact,
+		Metadata: map[string]*structpb.Value{"_kfp_schema_title": structpb.NewStringValue("system.Metrics")},
+	})
+	addArtifactOutput(f.addTask("scored", apiV2.PipelineTask_RUNTIME, f.root(), ""), "metrics", nil,
+		fixtureMetric("accuracy", "accuracy", 0.9), fixtureMetric("loss", "loss", 0.1))
+
+	inputs := f.executorInput(t, f.root(), "root.consume", -1).GetInputs().GetArtifacts()
+	assert.Equal(t, []map[string]float64{{}}, metricValues(inputs["single"]))
+	assert.Equal(t, []map[string]float64{{}, {"accuracy": 0.9, "loss": 0.1}}, metricValues(inputs["both"]))
+	for _, key := range []string{"single", "both"} {
+		for _, artifact := range inputs[key].GetArtifacts() {
+			assert.Equal(t, "system.Metrics", artifact.GetType().GetSchemaTitle())
+		}
+	}
+}
+
 func TestArtifactIteratorDeliversWholeMetricsMembers(t *testing.T) {
 	memberA := map[string]float64{"accuracy": 0.9, "loss": 0.1}
 	memberB := map[string]float64{"accuracy": 0.8}

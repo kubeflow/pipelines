@@ -1142,6 +1142,18 @@ func (l *LauncherV2) uploadOutputArtifacts(
 
 			// Metric artifacts don't have a URI, only a numberValue
 			if artifactType == apiV2.Artifact_Metric {
+				// A native Metric requires a number. Keep an empty output addressable
+				// by its producer key without inventing a measurement.
+				if len(outputArtifact.GetMetadata().GetFields()) == 0 {
+					artifactsMap[artifactKey] = append(artifactsMap[artifactKey], &apiV2.Artifact{
+						Name:      artifactKey,
+						Type:      apiV2.Artifact_Artifact,
+						Metadata:  preserveArtifactSchema(nil, "system.Metrics", outputArtifact.GetType().GetSchemaVersion()),
+						CreatedAt: timestamppb.Now(),
+						Namespace: l.options.Namespace,
+					})
+					continue
+				}
 				// Each key/value pair in `metadata` equates to a new Artifact
 				for key, value := range outputArtifact.GetMetadata().GetFields() {
 					numVal, ok := value.Kind.(*structpb.Value_NumberValue)

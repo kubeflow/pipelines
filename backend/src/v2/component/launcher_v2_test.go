@@ -2164,6 +2164,35 @@ func outputArtifactValues(task *apiv2.PipelineTask) []string {
 	return values
 }
 
+func TestLauncherV2_Execute_EmptyMetricsOutput(t *testing.T) {
+	launcher := newMetricsLauncherInDAG(t, `{
+        "artifacts": {"metrics": {"artifacts": [{"metadata": {}}]}},
+        "parameterValues": {"score": 0.5}
+    }`)
+	launcher.executorInput.Outputs.Artifacts["metrics"].Artifacts[0].Type.SchemaVersion = "0.0.1"
+	require.NoError(t, launcher.Execute(context.Background()))
+
+	for _, id := range []string{launcher.options.Task.GetTaskId(), launcher.options.ParentTask.GetTaskId()} {
+		task := getTaskForTest(t, launcher, id)
+		var metrics []*apiv2.Artifact
+		for _, output := range task.GetOutputs().GetArtifacts() {
+			if output.GetArtifactKey() == "metrics" {
+				metrics = append(metrics, output.GetArtifacts()...)
+			}
+		}
+		require.Len(t, metrics, 1, "expected the empty Metrics output on %s", id)
+		artifact := metrics[0]
+		assert.NotEmpty(t, artifact.GetName())
+		assert.Nil(t, artifact.NumberValue)
+		assert.Nil(t, artifact.Uri)
+		assert.Equal(t, apiv2.Artifact_Artifact, artifact.GetType())
+		schema, metadata := RuntimeArtifactSchemaAndMetadata(artifact.GetType(), artifact.GetMetadata())
+		assert.Equal(t, "system.Metrics", schema.GetSchemaTitle())
+		assert.Equal(t, "0.0.1", schema.GetSchemaVersion())
+		assert.Empty(t, metadata)
+	}
+}
+
 func TestLauncherV2_Execute_NonNumericMetricFailsTaskButKeepsValidOutputs(t *testing.T) {
 	launcher := newMetricsLauncherInDAG(t, mixedMetricsOutput)
 	stageArgoTemplate(t, launcher, `{"retryStrategy": {"limit": "2", "retryPolicy": "OnError"}}`)
