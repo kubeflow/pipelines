@@ -526,7 +526,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) (
 	nowEpoch := c.time.Now().Unix()
 
 	// Get active workflows for this ScheduledWorkflow.
-	startTime = time.Time{}
+	startTime = time.Now()
 	active, err := c.workflowClient.List(
 		swf.Namespace,
 		swf.Name,
@@ -561,7 +561,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) (
 	if err != nil {
 		processNextItemOperationDuration.WithLabelValues("swfsubmit", "error").Observe(time.Since(startTime).Seconds())
 		return false, true, swf,
-			wraperror.Wrapf(err, "Syncing ScheduledWorkflow (%v): transient failure, can't fetch completed workflows: %v", name, err)
+			wraperror.Wrapf(err, "Syncing ScheduledWorkflow (%v): transient failure, can't submit next workflow: %v", name, err)
 	} else {
 		processNextItemOperationDuration.WithLabelValues("swfsubmit", "ok").Observe(time.Since(startTime).Seconds())
 	}
