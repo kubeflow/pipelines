@@ -239,8 +239,16 @@ def maybe_strip_optional_from_annotation(annotation: T) -> T:
 
 
 def maybe_strip_optional_from_annotation_string(annotation: str) -> str:
-    if annotation.startswith('Optional[') and annotation.endswith(']'):
-        return annotation.removeprefix('Optional[').removesuffix(']')
+    for prefix in ('Optional[', 'typing.Optional['):
+        if annotation.startswith(prefix) and annotation.endswith(']'):
+            return annotation[len(prefix) : -1]
+    match = re.fullmatch(
+        r'(?:(?P<type>.+?)\s*\|\s*None|None\s*\|\s*(?P<other>.+))',
+        annotation,
+        re.DOTALL,
+    )
+    if match:
+        return (match.group('type') or match.group('other')).strip()
     return annotation
 
 
@@ -262,7 +270,9 @@ def get_short_type_name(type_name: str) -> str:
     Returns:
       The short form type name or the original name if pattern doesn't match.
     """
-    match = re.match(r'(typing\.)?(?P<type>\w+)(?:\[.+\])?', type_name)
+    match = re.fullmatch(
+        r'(typing\.)?(?P<type>\w+)(?:\[.+\])?', type_name, re.DOTALL
+    )
     return match['type'] if match else type_name
 
 
