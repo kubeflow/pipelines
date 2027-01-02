@@ -235,12 +235,16 @@ func TestSubmitNewWorkflowIfNotAlreadySubmitted_EnableCaching(t *testing.T) {
 type fakeRunClient struct {
 	api.RunServiceClient
 	createRunRequest *api.CreateRunRequest
+	createRunErr     error
 }
 
 func (f *fakeRunClient) CreateRun(ctx context.Context, in *api.CreateRunRequest,
 	opts ...grpc.CallOption,
 ) (*api.Run, error) {
 	f.createRunRequest = in
+	if f.createRunErr != nil {
+		return nil, f.createRunErr
+	}
 	return &api.Run{DisplayName: in.GetRun().GetDisplayName()}, nil
 }
 
@@ -295,7 +299,9 @@ func (f *fakeExecutionInterface) Patch(ctx context.Context, name string, pt type
 	return nil, nil
 }
 
-type fakeExecutionInformer struct{}
+type fakeExecutionInformer struct {
+	listErr error
+}
 
 func (f *fakeExecutionInformer) AddEventHandler(funcs cache.ResourceEventHandler) (
 	cache.ResourceEventHandlerRegistration, error) {
@@ -311,6 +317,9 @@ func (f *fakeExecutionInformer) Get(namespace string, name string) (commonutil.E
 }
 
 func (f *fakeExecutionInformer) List(namespace string, labels *labels.Selector) (commonutil.ExecutionSpecList, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return commonutil.ExecutionSpecList{}, nil
 }
 
@@ -765,42 +774,117 @@ func TestSyncHandlerUpdatesObservedGenerationAcrossModeAndOneOffChanges(t *testi
 }
 
 func TestSyncHandlerRecordsValidSwflistDuration(t *testing.T) {
-	histogram, ok := processNextItemOperationDuration.WithLabelValues("swflist", "ok").(prometheus.Histogram)
-	require.True(t, ok)
+	const maxExpectedSeconds = 3600.0
 
-	var before dto.Metric
-	require.NoError(t, histogram.Write(&before))
+	t.Run("ok observation", func(t *testing.T) {
+		histogram, ok := processNextItemOperationDuration.WithLabelValues("swflist", "ok").(prometheus.Histogram)
+		require.True(t, ok)
 
-	swf := &swfapi.ScheduledWorkflow{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "sched-metric",
-			Namespace:  "tenant-a",
-			Generation: 1,
-		},
-		Spec: swfapi.ScheduledWorkflowSpec{Enabled: false},
-	}
-	fakeSWF := swffake.NewSimpleClientset()
-	fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
-		return true, action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy(), nil
+		var before dto.Metric
+		require.NoError(t, histogram.Write(&before))
+
+		swf := &swfapi.ScheduledWorkflow{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "sched-metric-ok",
+				Namespace:  "tenant-a",
+				Generation: 1,
+			},
+			Spec: swfapi.ScheduledWorkflowSpec{Enabled: false},
+		}
+		fakeSWF := swffake.NewSimpleClientset()
+		fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
+			return true, action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy(), nil
+		})
+		informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
+		require.NoError(t, informer.Informer().GetStore().Add(swf))
+		controller := &Controller{
+			swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
+			workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
+			runClient:      &fakeRunClient{},
+			multiUser:      true,
+			location:       time.UTC,
+			time:           commonutil.NewFakeTimeForEpoch(),
+		}
+
+		_, _, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+		require.NoError(t, err)
+
+		var after dto.Metric
+		require.NoError(t, histogram.Write(&after))
+		require.Equal(t, before.GetHistogram().GetSampleCount()+1, after.GetHistogram().GetSampleCount())
+		deltaSeconds := after.GetHistogram().GetSampleSum() - before.GetHistogram().GetSampleSum()
+		assert.GreaterOrEqual(t, deltaSeconds, 0.0)
+		assert.Less(t, deltaSeconds, maxExpectedSeconds, "swflist ok duration must be measured from time.Now(), not zero time.Time{}")
 	})
+
+	t.Run("error observation", func(t *testing.T) {
+		histogram, ok := processNextItemOperationDuration.WithLabelValues("swflist", "error").(prometheus.Histogram)
+		require.True(t, ok)
+
+		var before dto.Metric
+		require.NoError(t, histogram.Write(&before))
+
+		listErr := errors.New("list active workflows boom")
+		swf := &swfapi.ScheduledWorkflow{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "sched-metric-err",
+				Namespace:  "tenant-a",
+				Generation: 1,
+			},
+			Spec: swfapi.ScheduledWorkflowSpec{Enabled: false},
+		}
+		fakeSWF := swffake.NewSimpleClientset()
+		informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
+		require.NoError(t, informer.Informer().GetStore().Add(swf))
+		controller := &Controller{
+			swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
+			workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{listErr: listErr}),
+			runClient:      &fakeRunClient{},
+			multiUser:      true,
+			location:       time.UTC,
+			time:           commonutil.NewFakeTimeForEpoch(),
+		}
+
+		_, retry, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+		require.Error(t, err)
+		assert.True(t, retry)
+		assert.Contains(t, err.Error(), "can't fetch active workflows")
+		assert.ErrorIs(t, err, listErr)
+
+		var after dto.Metric
+		require.NoError(t, histogram.Write(&after))
+		require.Equal(t, before.GetHistogram().GetSampleCount()+1, after.GetHistogram().GetSampleCount())
+		deltaSeconds := after.GetHistogram().GetSampleSum() - before.GetHistogram().GetSampleSum()
+		assert.GreaterOrEqual(t, deltaSeconds, 0.0)
+		assert.Less(t, deltaSeconds, maxExpectedSeconds, "swflist error duration must be measured from time.Now(), not zero time.Time{}")
+	})
+}
+
+func TestSyncHandlerSubmitErrorMessagePreservesCause(t *testing.T) {
+	submitErr := errors.New("api create run failed")
+	swf := newTestSWFForAPIPath().Get()
+	swf.Name = "sched-submit-err"
+	swf.Namespace = "tenant-a"
+	swf.Spec.Enabled = true
+	swf.Spec.MaxConcurrency = commonutil.Int64Pointer(1)
+	swf.CreationTimestamp = metav1.NewTime(time.Unix(100, 0))
+	swf.Spec.PeriodicSchedule = &swfapi.PeriodicSchedule{IntervalSecond: 60}
+	fakeSWF := swffake.NewSimpleClientset()
 	informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
 	require.NoError(t, informer.Informer().GetStore().Add(swf))
 	controller := &Controller{
 		swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
 		workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
-		runClient:      &fakeRunClient{},
+		runClient:      &fakeRunClient{createRunErr: submitErr},
 		multiUser:      true,
 		location:       time.UTC,
-		time:           commonutil.NewFakeTimeForEpoch(),
+		time:           commonutil.NewRealTime(),
 	}
 
-	_, _, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
-	require.NoError(t, err)
-
-	var after dto.Metric
-	require.NoError(t, histogram.Write(&after))
-	require.Equal(t, before.GetHistogram().GetSampleCount()+1, after.GetHistogram().GetSampleCount())
-	deltaSeconds := after.GetHistogram().GetSampleSum() - before.GetHistogram().GetSampleSum()
-	assert.GreaterOrEqual(t, deltaSeconds, 0.0)
-	assert.Less(t, deltaSeconds, 10.0, "swflist duration must be measured from time.Now(), not zero time.Time{}")
+	_, retry, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+	require.Error(t, err)
+	assert.True(t, retry)
+	assert.Contains(t, err.Error(), "can't submit next workflow")
+	assert.NotContains(t, err.Error(), "can't fetch completed workflows")
+	assert.ErrorIs(t, err, submitErr)
 }
