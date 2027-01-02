@@ -156,6 +156,7 @@ def _context(
     security_exceptions: Optional[Path] = None,
     image_qualification: Optional[str] = None,
     landed_ci_run: Optional[int] = None,
+    step_id: Optional[str] = None,
 ) -> ReleaseContext:
     state = _load_state_for_update(state_file)
     _set_answer(state, 'release_type', release_type)
@@ -168,6 +169,12 @@ def _context(
     _set_answer(state, 'patch_prs', patch_prs)
     _set_answer(state, 'include_backend', include_backend)
     _set_answer(state, 'include_sdk', include_sdk)
+    if step_id is not None:
+        # Standalone defaults must not overwrite checkpoint scope or patch PRs.
+        state.answers.setdefault('include_backend', True)
+        state.answers.setdefault('include_sdk', True)
+        if step_id != 'cherry-pick-prs':
+            state.answers.setdefault('patch_prs', 'not-needed')
     if skip_local_review:
         state.answers['skip_local_review'] = True
     _set_answer(state, 'previous_release', previous_release)
@@ -969,12 +976,6 @@ def _make_step_command(step_id: str):
             help='Qualification scans run in upstream CI; local scanning is unsupported.',
         ),
     ) -> None:
-        if step_id != 'cherry-pick-prs' and patch_prs is None:
-            patch_prs = 'not-needed'
-        if include_backend is None:
-            include_backend = True
-        if include_sdk is None:
-            include_sdk = True
         context = _context(
             state_file,
             dry_run,
@@ -993,6 +994,7 @@ def _make_step_command(step_id: str):
             security_exceptions=security_exceptions,
             landed_ci_run=landed_ci_run,
             image_qualification=image_qualification,
+            step_id=step_id,
             save_state=done,
             require_previous_release=step_id
             in ('update-version-tags', 'sync-master'),
