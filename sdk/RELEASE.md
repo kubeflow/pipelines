@@ -166,6 +166,11 @@
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
 
+* `set_retry` and `RetryPolicy` now reject duration units other than seconds,
+  minutes, hours, days and weeks with a `ValueError`. Previously only the first
+  letter of the unit was read, so `'500 ms'` compiled as 500 minutes and
+  `'1 month'` as 1 minute.
+
 * `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
   interpreting them as 0 or 1.
 
