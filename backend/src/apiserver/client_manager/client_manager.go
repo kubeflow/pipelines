@@ -54,6 +54,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/dbcreds"
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
@@ -65,6 +66,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -281,15 +283,25 @@ func (c *ClientManager) init(options *Options) error {
 		}
 
 		var cacheConfig map[string]cache.Config
+		var cacheNamespace string
 
 		if !common.IsMultiUserMode() && common.GetPodNamespace() != "" && !options.GlobalKubernetesWebhookMode {
-			cacheConfig = map[string]cache.Config{common.GetPodNamespace(): {}}
+			cacheNamespace = common.GetPodNamespace()
+			cacheConfig = map[string]cache.Config{cacheNamespace: {}}
+		}
+		newInformer, err := informer.NewInformerFunc(restConfig, cacheNamespace, scheme, map[schema.GroupVersionKind]string{
+			k8sapi.GroupVersion.WithKind("Pipeline"):        "pipelines",
+			k8sapi.GroupVersion.WithKind("PipelineVersion"): "pipelineversions",
+		})
+		if err != nil {
+			return fmt.Errorf("failed to initialize pipeline informers: %w", err)
 		}
 
 		k8sAPICache, err := cache.New(restConfig,
 			cache.Options{
 				DefaultNamespaces: cacheConfig,
 				Scheme:            scheme,
+				NewInformer:       newInformer,
 			},
 		)
 		if err != nil {

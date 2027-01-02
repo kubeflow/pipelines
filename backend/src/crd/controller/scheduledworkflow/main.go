@@ -27,6 +27,7 @@ import (
 	"time"
 
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/common/informer"
 	commonutil "github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/crd/controller/scheduledworkflow/util"
 	swfclientset "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned"
@@ -34,7 +35,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	"k8s.io/client-go/tools/clientcmd"
@@ -130,7 +130,11 @@ func main() {
 	} else {
 		scheduleInformerFactory = swfinformers.NewFilteredSharedInformerFactory(scheduleClient, defaultResync, namespace, nil)
 	}
-	if err := commonutil.RegisterScheduledWorkflowInformer(scheduleInformerFactory, dynamic.NewForConfigOrDie(cfg), namespace); err != nil {
+	watcher, err := informer.NewDynamicClient(cfg)
+	if err != nil {
+		log.Fatalf("Failed to create the ScheduledWorkflow informer client: %v", err)
+	}
+	if err := commonutil.RegisterScheduledWorkflowInformer(scheduleInformerFactory, watcher, namespace); err != nil {
 		log.Fatalf("Error registering the ScheduledWorkflow informer: %v", err)
 	}
 

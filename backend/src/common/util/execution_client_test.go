@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,12 +51,15 @@ func TestNewExecutionInformerOrFatal_UndecodableWorkflow(t *testing.T) {
 		// Whether the API server sends the initial list on the watch, which
 		// is what client-go asks for first.
 		streamingList bool
+		interrupted   bool
 	}{
 		{name: "list", streamingList: false},
 		{name: "streaming list", streamingList: true},
+		{name: "interrupted streaming list", streamingList: true, interrupted: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			var initialWatches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				query := r.URL.Query()
@@ -69,6 +73,15 @@ func TestNewExecutionInformerOrFatal_UndecodableWorkflow(t *testing.T) {
 				case !test.streamingList:
 					w.WriteHeader(http.StatusUnprocessableEntity)
 					fmt.Fprint(w, `{"apiVersion": "v1", "kind": "Status", "status": "Failure", "reason": "Invalid", "code": 422}`)
+					return
+				case test.interrupted:
+					// No initial-events-end bookmark. Discard this partial
+					// snapshot and fall back to a regular list.
+					if initialWatches.Add(1) > 1 {
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprintf(w, `{"type":"ADDED","object":%s}`, undecodableWorkflow)
 					return
 				default:
 					fmt.Fprintf(w, `{"type": "ADDED", "object": %s}
