@@ -626,6 +626,75 @@ class PipelineTaskTest(parameterized.TestCase):
         task.set_display_name('test_name')
         self.assertEqual('test_name', task._task_spec.display_name)
 
+    def test_set_display_name_rejects_pipeline_channels(self):
+
+        @dsl.component
+        def emit() -> str:
+            return 'x'
+
+        @dsl.component
+        def show():
+            pass
+
+        cases = {
+            'direct parameter': lambda stage, item, out: stage,
+            'direct loop item': lambda stage, item, out: item,
+            'direct task output': lambda stage, item, out: out,
+            'f-string parameter': lambda stage, item, out: f'run {stage}',
+            'f-string loop item': lambda stage, item, out: f'train {item}',
+            'f-string task output': lambda stage, item, out: f'step {out}',
+        }
+        for case, make_name in cases.items():
+            with self.subTest(case):
+                with self.assertRaisesRegex(
+                    ValueError, 'set_display_name only supports static values'
+                ):
+
+                    @dsl.pipeline
+                    def my_pipeline(stage: str = 'dev'):
+                        upstream = emit()
+                        with dsl.ParallelFor(['a', 'b']) as item:
+                            show().set_display_name(
+                                make_name(stage, item, upstream.output)
+                            )
+
+        with self.subTest('direct OneOf'):
+            with self.assertRaisesRegex(
+                ValueError, 'set_display_name only supports static values'
+            ):
+
+                @dsl.pipeline
+                def oneof_pipeline(flag: bool = True):
+                    with dsl.If(flag == True):
+                        a = emit()
+                    with dsl.Else():
+                        b = emit()
+                    show().set_display_name(dsl.OneOf(a.output, b.output))
+
+    def test_set_display_name_keeps_static_values(self):
+        import tempfile
+
+        import yaml
+
+        from kfp import compiler
+
+        @dsl.component
+        def show():
+            pass
+
+        for name in ['train', 'train {{literal}}']:
+            with self.subTest(name=name):
+
+                @dsl.pipeline
+                def my_pipeline():
+                    show().set_display_name(name)
+
+                with tempfile.NamedTemporaryFile(suffix='.yaml') as f:
+                    compiler.Compiler().compile(my_pipeline, f.name)
+                    spec = yaml.safe_load(open(f.name))
+                task_info = spec['root']['dag']['tasks']['show']['taskInfo']
+                self.assertEqual(task_info['name'], name)
+
     def test_set_cpu_limit_on_pipeline_should_raise(self):
 
         @dsl.component

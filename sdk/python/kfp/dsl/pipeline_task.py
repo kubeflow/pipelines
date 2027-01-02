@@ -296,6 +296,32 @@ def _static_list_upstream_task_name(
     return None
 
 
+def _validate_static_value(value: Any, method_name: str) -> None:
+    """Rejects pipeline channels where only a static value is supported.
+
+    Args:
+        value: The value passed to the task setter.
+        method_name: Name of the setter, used in the error message.
+
+    Raises:
+        ValueError: If value is a pipeline channel or a string with an
+            embedded channel reference.
+    """
+    if isinstance(
+        value, pipeline_channel.PipelineChannel
+    ) or pipeline_channel.extract_pipeline_channels_from_any(value):
+        value_desc = (
+            type(value).__name__
+            if isinstance(value, pipeline_channel.PipelineChannel)
+            else repr(value)
+        )
+        raise ValueError(
+            f'{method_name} only supports static values, but got {value_desc}, '
+            'which references a pipeline parameter, loop item or task output. '
+            'Pass a static value instead.'
+        )
+
+
 def block_if_final(custom_message: Optional[str] = None):
 
     def actual_decorator(method):
@@ -1024,11 +1050,17 @@ class PipelineTask:
         """Sets display name for the task.
 
         Args:
-            name: Display name.
+            name: Display name. Must be static: pipeline parameters, loop
+                items and task outputs are not supported, including inside
+                f-strings.
 
         Returns:
             Self return to allow chained setting calls.
+
+        Raises:
+            ValueError: If name references a pipeline channel.
         """
+        _validate_static_value(name, 'set_display_name')
         self._task_spec.display_name = name
         return self
 
