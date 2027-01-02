@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import collections
+import enum
 import json
 import os
 import re
@@ -10610,6 +10611,243 @@ class TestConditionNonFiniteFloat(parameterized.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
+
+
+class TestContainerParameterOverrides(parameterized.TestCase):
+    """Check compiler overrides against the declared container type."""
+
+    class ListSubclass(list):
+        """Exercise list subclasses alongside OrderedDict."""
+
+    class Color(str, enum.Enum):
+        """A string subclass accepted by the protobuf serializer."""
+
+        RED = 'red'
+
+    def setUp(self) -> None:
+        super().setUp()
+
+        @dsl.component(base_image='python:3.11')
+        def consume(items: list, config: dict) -> None:
+            print(items, config)
+
+        @dsl.pipeline
+        def process(items: list, config: dict) -> None:
+            consume(items=items, config=config)
+
+        assert isinstance(process, graph_component.GraphComponent)
+        self.pipeline = process
+
+    def test_component_default_error_names_component_input(self) -> None:
+        @dsl.container_component
+        def consume(items: list = [{'red'}]):
+            return dsl.ContainerSpec(image='alpine', command=['echo', items])
+
+        with self.assertRaisesRegex(
+            ValueError, "Component input 'items': Value must be"
+        ):
+
+            @dsl.pipeline
+            def process():
+                consume()
+
+    def test_signature_default_checked_unless_overridden(self) -> None:
+        @dsl.pipeline
+        def with_default(items: list = {}):  # type: ignore[assignment]
+            self.pipeline(items=items, config={})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            for parameters in (None, {'items': None}):
+                with (
+                    self.subTest(parameters=parameters),
+                    self.assertRaisesRegex(
+                        type_utils.InconsistentTypeException,
+                        "Pipeline parameter 'items': got STRUCT, expected LIST",
+                    ),
+                ):
+                    compiler.Compiler().compile(
+                        with_default, path, pipeline_parameters=parameters
+                    )
+                self.assertFalse(os.path.exists(path))
+
+            compiler.Compiler().compile(
+                with_default, path, pipeline_parameters={'items': []}
+            )
+            inputs = components.load_component_from_file(
+                path
+            ).component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs['items'].default, [])
+
+    def test_signature_default_warns_at_caller(self) -> None:
+        @dsl.pipeline
+        def with_default(config: dict = []):  # type: ignore[assignment]
+            self.pipeline(items=[], config=config)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertWarnsRegex(
+                type_utils.InconsistentTypeWarning,
+                "Pipeline parameter 'config': got LIST, expected STRUCT",
+            ) as warning:
+                compiler.Compiler().compile(
+                    with_default, path, type_check=False
+                )
+            self.assertEqual(warning.filename, __file__)
+            self.assertTrue(os.path.exists(path))
+
+    @parameterized.parameters(
+        ('items', [{'red'}]),
+        ('config', {'colors': [('red',)]}),
+    )
+    def test_nested_serialization_error_names_parameter(
+        self, name: str, value: object
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            for enabled in (True, False):
+                with (
+                    self.subTest(type_check=enabled),
+                    self.assertRaisesRegex(
+                        ValueError,
+                        f"Pipeline parameter '{name}': Value must be",
+                    ),
+                ):
+                    compiler.Compiler().compile(
+                        self.pipeline,
+                        path,
+                        pipeline_parameters={name: value},
+                        type_check=enabled,
+                    )
+                self.assertFalse(os.path.exists(path))
+
+    def test_override_uses_call_local_type_check(self) -> None:
+        # Simulate another compile changing the shared flag before validation.
+        other_mode = type_utils.TypeCheckManager(enable=False)
+        with (
+            mock.patch.object(
+                type_utils, 'TypeCheckManager', return_value=other_mode
+            ),
+            tempfile.TemporaryDirectory() as tmpdir,
+        ):
+            with self.assertRaises(type_utils.InconsistentTypeException):
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    os.path.join(tmpdir, 'pipeline.yaml'),
+                    pipeline_parameters={'items': {}},
+                    type_check=True,
+                )
+
+    @parameterized.parameters(
+        ('items', {'color': 'red'}, 'STRUCT', 'LIST'),
+        ('config', ['red'], 'LIST', 'STRUCT'),
+        ('items', collections.OrderedDict(color='red'), 'STRUCT', 'LIST'),
+        ('config', ListSubclass(['red']), 'LIST', 'STRUCT'),
+        ('items', Color.RED, 'STRING', 'LIST'),
+        ('config', True, 'BOOLEAN', 'STRUCT'),
+        ('items', {}, 'STRUCT', 'LIST'),
+        ('config', [], 'LIST', 'STRUCT'),
+        ('items', ('red',), 'tuple', 'LIST'),
+        ('config', (), 'tuple', 'STRUCT'),
+        ('items', {'red'}, 'set', 'LIST'),
+        ('config', set(), 'set', 'STRUCT'),
+    )
+    def test_rejects_mismatched_override(
+        self,
+        name: str,
+        value: object,
+        actual: str,
+        expected: str,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertRaisesRegex(
+                type_utils.InconsistentTypeException,
+                f"Pipeline parameter '{name}': got {actual}, expected {expected}",
+            ):
+                compiler.Compiler().compile(
+                    self.pipeline, path, pipeline_parameters={name: value}
+                )
+            self.assertFalse(os.path.exists(path))
+
+    @parameterized.parameters(
+        ('items', ('red',), 'LIST'),
+        ('config', ('red',), 'STRUCT'),
+        ('items', {'red'}, 'LIST'),
+        ('config', set(), 'STRUCT'),
+    )
+    def test_unsupported_override_warns_before_serialization_fails(
+        self, name: str, value: object, expected: str
+    ) -> None:
+        actual = type(value).__name__
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with (
+                self.assertWarnsRegex(
+                    type_utils.InconsistentTypeWarning,
+                    f"Pipeline parameter '{name}': got {actual}, expected {expected}",
+                ) as warning,
+                self.assertRaisesRegex(ValueError, f'Value must be .*{actual}'),
+            ):
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    path,
+                    pipeline_parameters={name: value},
+                    type_check=False,
+                )
+            self.assertEqual(warning.filename, __file__)
+            self.assertFalse(os.path.exists(path))
+
+    @parameterized.parameters(
+        ('items', {'color': 'red'}, 'LIST'),
+        ('config', ['red'], 'STRUCT'),
+        ('items', collections.OrderedDict(color='red'), 'LIST'),
+        ('config', ListSubclass(['red']), 'STRUCT'),
+        ('items', Color.RED, 'LIST'),
+        ('config', Color.RED, 'STRUCT'),
+    )
+    def test_warns_and_compiles_without_type_check(
+        self, name: str, value: type_utils.PARAMETER_TYPES, expected: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            with self.assertWarnsRegex(
+                type_utils.InconsistentTypeWarning, f'{name}.*{expected}'
+            ) as warning:
+                compiler.Compiler().compile(
+                    self.pipeline,
+                    path,
+                    pipeline_parameters={name: value},
+                    type_check=False,
+                )
+            self.assertEqual(warning.filename, __file__)
+            loaded = components.load_component_from_file(path)
+            inputs = loaded.component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs[name].default, value)
+
+    @parameterized.parameters(
+        ([], {}),
+        (ListSubclass([{}]), collections.OrderedDict(items=[])),
+        ([{}], {'items': []}),
+        ([{'colors': ['red']}, {}], {'groups': [{'items': []}]}),
+    )
+    def test_valid_overrides_round_trip(
+        self, items: list, config: dict
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'pipeline.yaml')
+            compiler.Compiler().compile(
+                self.pipeline,
+                path,
+                pipeline_parameters={'items': items, 'config': config},
+            )
+            loaded = components.load_component_from_file(path)
+            inputs = loaded.component_spec.inputs
+            assert inputs is not None
+            self.assertEqual(inputs['items'].default, items)
+            self.assertEqual(inputs['config'].default, config)
 
 
 class TestLiteralCompilerOverrideValidation(unittest.TestCase):

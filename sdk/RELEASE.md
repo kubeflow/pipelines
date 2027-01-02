@@ -134,6 +134,15 @@
   `kfp_server_api`. The `kfp.pipeline_spec` and `kfp.kubernetes` imports remain
   unchanged, and `kfp[kubernetes]` remains a supported compatibility extra.
 
+* By default, `Compiler.compile` and `kfp dsl compile` now reject signature
+  defaults and overrides that do not match a list or dictionary input,
+  including JSON-encoded strings, numbers and booleans. A non-`None`
+  override replaces the declared default before validation.
+  For example, use `{"items": ["a"]}` instead of `{"items": "[\"a\"]"}`.
+  With `type_check=False`, serializable mismatches warn at the call site.
+  Unsupported nested values still raise `ValueError`, now naming the parameter
+  ([#16872](https://github.com/kubeflow/pipelines/pull/16872)).
+
 ## Deprecations
 
 ## Bug fixes and other changes

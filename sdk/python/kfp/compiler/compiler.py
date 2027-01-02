@@ -68,7 +68,7 @@ class Compiler:
             pipeline_name: Name of the pipeline.
             pipeline_display_name: Display name of the pipeline
             pipeline_parameters: Map of parameter names to argument values.
-            type_check: Whether to enable type checking of component interfaces during compilation.
+            type_check: Whether to check component interfaces and the outer type of list and dictionary defaults and overrides. Incompatible container values warn when disabled. Serialization errors still raise.
             kubernetes_manifest_options: KubernetesManifestOptions object for Kubernetes manifest output during pipeline compilation.
             kubernetes_manifest_format: Output the compiled pipeline as a Kubernetes manifest.
         """
@@ -87,6 +87,8 @@ class Compiler:
                 pipeline_name=pipeline_name,
                 pipeline_parameters=pipeline_parameters,
                 pipeline_display_name=pipeline_display_name,
+                type_check=type_check,
+                pipeline_inputs=pipeline_func.component_spec.inputs,
             )
 
             builder.write_pipeline_spec_to_file(
