@@ -86,7 +86,7 @@ func qualifyTransferTable(ctx context.Context, db transferSQL, table, key, keyTy
 
 // needsTransferIdentityUpgrade detects the 2.18 installation identity layout.
 // This table is reconciled only during the MLMD maintenance cutover.
-func needsTransferIdentityUpgrade(ctx context.Context, db *sql.DB) (bool, error) {
+func needsTransferIdentityUpgrade(ctx context.Context, db transferSQL) (bool, error) {
 	complete, err := transferTableExists(ctx, db, "mlmd_migration_complete")
 	if err != nil || !complete {
 		return false, err

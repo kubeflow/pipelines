@@ -138,11 +138,22 @@ func reconcileNativeCacheColumn(db *gorm.DB) error {
 	}
 
 	if db.Name() == "mysql" {
-		return db.Connection(func(conn *gorm.DB) error {
-			// Dispose of the pinned connection even when a lock acquisition or
-			// timeout is ambiguous. This also restores the pool's session defaults.
+		_, callerOwnsConnection := db.Statement.ConnPool.(*sql.Conn)
+		return onPinnedConnection(db, func(conn *gorm.DB) error {
 			physical := conn.Statement.ConnPool.(*sql.Conn)
-			defer physical.Raw(func(any) error { return driver.ErrBadConn })
+			if callerOwnsConnection {
+				// The caller's connection holds the startup migration lock, so
+				// restore it instead of disposing of it.
+				var previousLockWait int
+				if err := conn.Raw("SELECT @@SESSION.lock_wait_timeout").Row().Scan(&previousLockWait); err != nil {
+					return err
+				}
+				defer restoreCacheColumnSession(physical, previousLockWait)
+			} else {
+				// Dispose of the pinned connection even when a lock acquisition or
+				// timeout is ambiguous. This also restores the pool's session defaults.
+				defer physical.Raw(func(any) error { return driver.ErrBadConn })
+			}
 			var acquired bool
 			if err := conn.Raw("SELECT GET_LOCK(CONCAT('kfp:cache-column:', LEFT(SHA2(DATABASE(), 256), 40)), 0)").Row().Scan(&acquired); err != nil {
 				return err
@@ -175,4 +186,17 @@ func reconcileNativeCacheColumn(db *gorm.DB) error {
 		}
 		return tx.Exec("ALTER TABLE " + q("tasks") + " ADD COLUMN " + q(cachedTaskColumn) + " varchar(191) NULL").Error
 	})
+}
+
+// restoreCacheColumnSession undoes the MySQL session changes of the cached task
+// column upgrade. It discards the connection if it cannot restore them.
+func restoreCacheColumnSession(connection *sql.Conn, previousLockWait int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, restoreError := connection.ExecContext(ctx, fmt.Sprintf("SET SESSION lock_wait_timeout = %d", previousLockWait))
+	var released sql.NullInt64
+	releaseError := connection.QueryRowContext(ctx, "SELECT RELEASE_LOCK(CONCAT('kfp:cache-column:', LEFT(SHA2(DATABASE(), 256), 40)))").Scan(&released)
+	if restoreError != nil || releaseError != nil {
+		_ = connection.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }

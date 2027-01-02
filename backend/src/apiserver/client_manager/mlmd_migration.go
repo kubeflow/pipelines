@@ -35,8 +35,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allowCutover bool) error {
-	state, err := mlmd.ClassifyStartup(ctx, db, dialect)
+// migrateMLMDOnStartup reads the startup state on connection, which holds the
+// startup migration lock. The cutover takes its own lock on connections from db.
+func migrateMLMDOnStartup(ctx context.Context, connection *sql.Conn, db *sql.DB, dialect string, allowCutover bool) error {
+	state, err := mlmd.ClassifyStartupOnConnection(ctx, connection, dialect)
 	if err != nil {
 		return err
 	}
@@ -44,12 +46,12 @@ func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allow
 		return nil
 	}
 	migrationPending := state == mlmd.MigrationRequired || state == mlmd.CleanupPending
-	transferPending, err := needsTransferIdentityUpgrade(ctx, db)
+	transferPending, err := needsTransferIdentityUpgrade(ctx, connection)
 	if err != nil {
 		return err
 	}
 	if !migrationPending && !transferPending {
-		pending, err := pendingCutoverCachingColumns(ctx, db)
+		pending, err := pendingCutoverCachingColumns(ctx, connection)
 		if err != nil || len(pending) == 0 {
 			return err
 		}

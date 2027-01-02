@@ -682,9 +682,6 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	dbDialect := sqldrv.NewDBDialect(driverName)
 
 	util.TerminateIfError(migrateDatabaseOnStartup(ctx, db, driverName, dbDialect, allowCutover, common.IsMultiUserMode()))
-	if common.UsesKFPRuntime() {
-		util.TerminateIfError(migrateRuntimeTables(db))
-	}
 
 	// gcIndexChecker re-reads the catalog on demand; the gorm handle shares
 	// the connection pool with the returned *sql.DB. The GC loop calls
@@ -712,48 +709,69 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 
 // Check the upgrade source before any schema or data migration, including
 // the native bootstrap and MLMD cutover. A failed check must leave SQL intact.
+// The check only reads, so it runs before taking the startup migration lock.
 func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName string, dbDialect sqldrv.DBDialect, allowCutover, multiUser bool) error {
 	if multiUser {
 		if err := requireCompletedRecurringRunAdoption(db.WithContext(ctx)); err != nil {
 			return err
 		}
 	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return err
-	}
-	bootstrapped := false
 	if driverName == sqliteDriverName {
-		// SQLite databases have no legacy schema, and the steps below need a
-		// server's advisory lock and information_schema.
+		// SQLite databases have no legacy schema, and the lock and the steps
+		// under it need a server's session locks and information_schema.
 		if err := migrateSQLiteSchema(db); err != nil {
 			return err
 		}
-		bootstrapped = true
-	} else {
-		bootstrapped, err = bootstrapNativeSchema(ctx, db, driverName)
-		if err != nil {
-			return err
-		}
+		return finishStartupMigrations(db, dbDialect)
+	}
+	connectionPool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return withStartupMigrationLock(db, dbDialect, startupMigrationLockWaitTimeout, func(lockedSession *gorm.DB) error {
+		return runStartupMigrations(ctx, lockedSession, connectionPool, driverName, dbDialect, allowCutover)
+	})
+}
+
+// runStartupMigrations brings the schema up to date on lockedSession, which
+// holds the startup migration lock. Only the MLMD cutover, which has its own
+// lock, uses connectionPool.
+func runStartupMigrations(ctx context.Context, lockedSession *gorm.DB, connectionPool *sql.DB, driverName string, dbDialect sqldrv.DBDialect, allowCutover bool) error {
+	bootstrapped, err := bootstrapNativeSchema(ctx, lockedSession, driverName)
+	if err != nil {
+		return err
 	}
 	if !bootstrapped {
-		if err := migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover); err != nil {
+		lockedConnection, pinned := lockedSession.Statement.ConnPool.(*sql.Conn)
+		if !pinned {
+			return fmt.Errorf("startup migrations require the session that holds the startup migration lock")
+		}
+		if err := migrateMLMDOnStartup(ctx, lockedConnection, connectionPool, driverName, allowCutover); err != nil {
 			return err
 		}
-		legacy, err := isLegacySchema(db)
+		legacy, err := isLegacySchema(lockedSession)
 		if err != nil {
 			return fmt.Errorf("failed to detect schema version: %w", err)
 		}
 		if legacy {
-			err = runLegacyUpgradeFlow(db, dbDialect)
+			err = runLegacyUpgradeFlow(lockedSession, dbDialect)
 		} else {
-			err = autoMigrate(db)
+			err = autoMigrate(lockedSession)
 		}
 		if err != nil {
 			return err
 		}
 	}
+	return finishStartupMigrations(lockedSession, dbDialect)
+}
+
+// finishStartupMigrations runs the migrations that every database needs once
+// its schema is current.
+func finishStartupMigrations(db *gorm.DB, dbDialect sqldrv.DBDialect) error {
 	createExpressionIndexes(db, dbDialect)
+	if common.UsesKFPRuntime() {
+		return migrateRuntimeTables(db)
+	}
 	return nil
 }
 
@@ -1627,13 +1645,11 @@ func createExpressionIndexes(db *gorm.DB, dialect sqldrv.DBDialect) {
 // gap in place; it does not attempt to detect or clean up the duplicate
 // data.
 //
-// Known limitation: if multiple API-server replicas start at the same time,
-// one replica's in-progress CONCURRENTLY build looks identical to an invalid
-// index to another replica until the build finishes, so a replica can drop
-// and restart a build another replica already had underway. This does not
-// affect correctness (only how soon the index becomes available) and
-// converges on the next restart; autoMigrate/runLegacyUpgradeFlow have the
-// same lack of cross-replica coordination.
+// An in-progress CONCURRENTLY build looks identical to an invalid index until
+// it finishes. API server replicas run this under the startup migration lock,
+// so they do not drop each other's builds; a process that does not take the
+// lock, such as an older API server, still can. This does not affect
+// correctness, only how soon the index becomes available.
 func ensureExpressionIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec expressionIndexSpec) {
 	const maxAttempts = 2
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -2107,16 +2123,13 @@ func claimMigration(tx *gorm.DB, name string) (bool, error) {
 }
 
 func backfillExperimentIDToRunTable(db *gorm.DB, dialect sqldrv.DBDialect) error {
-	// check if there is any row in the run table has experiment ID being empty
-	sqlDB, err := db.DB()
-	if err != nil {
-		return err
-	}
-	// Double quotes would be a string literal on MySQL, and the check would
-	// never find a row.
+	// check if there is any row in the run table has experiment ID being empty.
+	// Statements go through db, not db.DB(): db is bound to the connection that
+	// holds the startup migration lock. Double quotes would be a string literal
+	// on MySQL, and the check would never find a row.
 	quote := dialect.QuoteIdentifier
-	rows, err := sqlDB.Query(fmt.Sprintf(
-		"SELECT %s FROM run_details WHERE %s = '' LIMIT 1", quote("ExperimentUUID"), quote("ExperimentUUID")))
+	rows, err := db.Raw(fmt.Sprintf(
+		"SELECT %s FROM run_details WHERE %s = '' LIMIT 1", quote("ExperimentUUID"), quote("ExperimentUUID"))).Rows()
 	if err != nil {
 		return err
 	}
@@ -2129,8 +2142,11 @@ func backfillExperimentIDToRunTable(db *gorm.DB, dialect sqldrv.DBDialect) error
 		}
 		return nil
 	}
+	// Close before the UPDATE: the locked session has one connection, and an
+	// open result set would block the next statement.
+	rows.Close()
 
-	_, err = sqlDB.Exec(`
+	err = db.Exec(`
 		UPDATE
 			run_details, resource_references
 		SET
@@ -2140,7 +2156,7 @@ func backfillExperimentIDToRunTable(db *gorm.DB, dialect sqldrv.DBDialect) error
 			AND resource_references.ResourceType = 'Run'
 			AND resource_references.ReferenceType = 'Experiment'
 			AND run_details.ExperimentUUID = ''
-	`)
+	`).Error
 	return err
 }
 

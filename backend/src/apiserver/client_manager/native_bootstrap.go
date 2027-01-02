@@ -35,7 +35,7 @@ const nativeBootstrapMarker = "kfp_native_bootstrap_pending"
 
 func bootstrapNativeSchema(ctx context.Context, database *gorm.DB, dialect string) (bool, error) {
 	bootstrapped := false
-	err := database.WithContext(ctx).Connection(func(db *gorm.DB) error {
+	err := onPinnedConnection(database.WithContext(ctx), func(db *gorm.DB) error {
 		connection := db.Statement.ConnPool.(*sql.Conn)
 		models := model.AllModels()
 		ownedTables := make(map[string]bool, len(models))
@@ -142,6 +142,16 @@ func bootstrapNativeSchema(ctx context.Context, database *gorm.DB, dialect strin
 		return false, fmt.Errorf("KFP native bootstrap timed out acquiring a PostgreSQL lock; release the blocking transaction and retry startup: %w", err)
 	}
 	return bootstrapped, err
+}
+
+// onPinnedConnection runs migrate on the connection database is already bound
+// to, such as the one holding the startup migration lock, or on one connection
+// from the pool. Gorm's Connection method fails on a bound session.
+func onPinnedConnection(database *gorm.DB, migrate func(db *gorm.DB) error) error {
+	if _, pinned := database.Statement.ConnPool.(*sql.Conn); pinned {
+		return migrate(database)
+	}
+	return database.Connection(migrate)
 }
 
 func boundPostgreSQLBootstrapLockWait(ctx context.Context, connection *sql.Conn) (func(), error) {
