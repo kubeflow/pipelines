@@ -81,18 +81,15 @@ func main() {
 
 	// Create a controller that is in charge of Viewer types, and also responds to
 	// changes to any deployment and services that is owned by any Viewer instance.
-	newInformer, err := informer.NewInformerFunc(cfg, *namespace, scheme.Scheme, map[schema.GroupVersionKind]string{
+	newCache := informer.NewCacheFunc(map[schema.GroupVersionKind]string{
 		viewerV1beta1.SchemeGroupVersion.WithKind("Viewer"): "viewers",
 	})
-	if err != nil {
-		log.Fatalf("Failed to initialize the Viewer informer: %v", err)
-	}
 	cacheOpts := cache.Options{
-		NewInformer: newInformer,
 		DefaultNamespaces: map[string]cache.Config{
 			*namespace: {},
-		}}
-	mgr, err := manager.New(cfg, manager.Options{Cache: cacheOpts})
+		},
+	}
+	mgr, err := manager.New(cfg, manager.Options{Cache: cacheOpts, NewCache: newCache})
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -25,7 +25,6 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,12 +32,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
 )
 
 var testGVR = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
@@ -202,51 +198,4 @@ func BenchmarkInformerListDecode(b *testing.B) {
 			}
 		})
 	}
-}
-
-func TestControllerCacheListRecovery(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/apis/apps/v1/namespaces/tenant-b/deployments", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, strings.Replace(deploymentPage, `"continue":"next","remainingItemCount":2`, `"continue":""`, 1))
-	}))
-	defer server.Close()
-	scheme := runtime.NewScheme()
-	require.NoError(t, appsv1.AddToScheme(scheme))
-	newInformer, err := NewInformerFunc(&rest.Config{Host: server.URL}, "tenant-b", scheme, map[schema.GroupVersionKind]string{
-		appsv1.SchemeGroupVersion.WithKind("Deployment"): "deployments",
-	})
-	require.NoError(t, err)
-	events := watch.NewRaceFreeFake()
-	lw := &cache.ListWatch{
-		ListWithContextFunc: func(context.Context, metav1.ListOptions) (runtime.Object, error) {
-			return nil, errors.New(depthError)
-		},
-		WatchFuncWithContext: func(_ context.Context, opts metav1.ListOptions) (watch.Interface, error) {
-			if opts.SendInitialEvents != nil && *opts.SendInitialEvents {
-				return nil, apierrors.NewBadRequest("streaming lists unavailable")
-			}
-			assert.Equal(t, "10", opts.ResourceVersion)
-			return events, nil
-		},
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	index := newInformer(lw, &appsv1.Deployment{}, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		index.RunWithContext(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	require.Eventually(t, index.HasSynced, 5*time.Second, 10*time.Millisecond)
-	items, err := index.GetIndexer().ByIndex(cache.NamespaceIndex, "tenant-b")
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	item := items[0].(*appsv1.Deployment)
-	assert.Equal(t, "job", item.Name)
-	events.Delete(item.DeepCopy())
-	require.Eventually(t, func() bool { return len(index.GetStore().List()) == 0 }, 5*time.Second, 10*time.Millisecond)
 }

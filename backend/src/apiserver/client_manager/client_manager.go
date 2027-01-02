@@ -283,25 +283,20 @@ func (c *ClientManager) init(options *Options) error {
 		}
 
 		var cacheConfig map[string]cache.Config
-		var cacheNamespace string
 
 		if !common.IsMultiUserMode() && common.GetPodNamespace() != "" && !options.GlobalKubernetesWebhookMode {
-			cacheNamespace = common.GetPodNamespace()
-			cacheConfig = map[string]cache.Config{cacheNamespace: {}}
+			cacheConfig = map[string]cache.Config{common.GetPodNamespace(): {}}
 		}
-		newInformer, err := informer.NewInformerFunc(restConfig, cacheNamespace, scheme, map[schema.GroupVersionKind]string{
+
+		newCache := informer.NewCacheFunc(map[schema.GroupVersionKind]string{
 			k8sapi.GroupVersion.WithKind("Pipeline"):        "pipelines",
 			k8sapi.GroupVersion.WithKind("PipelineVersion"): "pipelineversions",
 		})
-		if err != nil {
-			return fmt.Errorf("failed to initialize pipeline informers: %w", err)
-		}
 
-		k8sAPICache, err := cache.New(restConfig,
+		k8sAPICache, err := newCache(restConfig,
 			cache.Options{
 				DefaultNamespaces: cacheConfig,
 				Scheme:            scheme,
-				NewInformer:       newInformer,
 			},
 		)
 		if err != nil {
