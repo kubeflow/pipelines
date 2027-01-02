@@ -30,6 +30,12 @@ const (
 	NoNamespace string = "-"
 )
 
+// PipelineListOptions scopes tag filtering and consumer visibility to pipeline lists.
+type PipelineListOptions struct {
+	TagFilters                 map[string]string
+	IncludeSharedWithNamespace bool
+}
+
 type Pipeline struct {
 	UUID           string `gorm:"column:UUID; not null; primaryKey;type:varchar(64);"`
 	CreatedAtInSec int64  `gorm:"column:CreatedAtInSec; not null;"`
@@ -55,6 +61,10 @@ type Pipeline struct {
 	// Tags holds user-defined key-value pairs. Stored in a separate
 	// pipeline_tags table, not in the pipelines table itself.
 	Tags map[string]string `gorm:"-"`
+	// SharedNamespaces lists consumer namespaces with read access. Stored in the
+	// pipeline_shared_namespaces table. Nil means "not loaded / unchanged" in
+	// updates; an empty non-nil slice means "shared with no namespaces".
+	SharedNamespaces []string `gorm:"-" json:"-"`
 }
 
 func (p Pipeline) GetValueOfPrimaryKey() string {

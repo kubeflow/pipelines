@@ -638,8 +638,9 @@ class Client:
         Args:
             name: Pipeline name.
             namespace: Kubernetes namespace of a private (namespaced) pipeline.
-                If not set, only shared pipelines are searched. This does not
-                inherit the client default namespace.
+                Only pipelines owned by this namespace are searched, even if
+                other pipelines are shared with it. If omitted, only global
+                pipelines are searched. The client default is not inherited.
 
         Returns:
             The pipeline ID if a pipeline with the name exists.
@@ -811,6 +812,7 @@ class Client:
         sort_by: str = '',
         filter: Optional[str] = None,
         namespace: Optional[str] = None,
+        include_shared_with_namespace: bool = False,
     ) -> kfp.server_api.V2ListPipelinesResponse:
         """Lists pipelines.
 
@@ -831,15 +833,25 @@ class Client:
                         }]
                     })
 
+            namespace: Owner namespace to search. Omit for global pipelines.
+            include_shared_with_namespace: Also list private pipelines shared
+                with this namespace. Set on each page. This does not add global
+                pipelines. It is ignored in single-user mode and without a
+                namespace. Only callers with owner access see grants.
+
         Returns:
             ``V2ListPipelinesResponse`` object.
         """
+        options = {}
+        if include_shared_with_namespace:
+            options['include_shared_with_namespace'] = True
         return self._pipelines_api.pipeline_service_list_pipelines(
             namespace=namespace,
             page_token=page_token,
             page_size=page_size,
             sort_by=sort_by,
             filter=filter,
+            **options,
         )
 
     # TODO: provide default namespace, similar to kubectl default namespaces.
@@ -1702,6 +1714,7 @@ class Client:
         pipeline_name: Optional[str] = None,
         description: Optional[str] = None,
         namespace: Optional[str] = None,
+        shared_namespaces: Optional[List[str]] = None,
     ) -> kfp.server_api.V2Pipeline:
         """Uploads a pipeline.
 
@@ -1712,13 +1725,24 @@ class Client:
             namespace: Optional. Kubernetes namespace where the pipeline should
                 be uploaded. In multi-user mode, pass this explicitly for a
                 private pipeline; the client default namespace is not used.
-                None requests a shared upload and requires pipeline creation
-                permission in the KFP installation namespace. In single-user
-                mode, leave it as None.
+                None requests a global (shared with all namespaces) upload
+                and requires pipeline creation permission in the KFP
+                installation namespace. In single-user mode, leave it as None.
+            shared_namespaces: Consumer namespaces for a private pipeline in
+                the SQL store. None omits this option. Consumers have read-only
+                pipeline access and can start runs and recurring runs that may
+                follow the latest version. Only callers authorized in the owner
+                namespace see the grant list. Older servers ignore this;
+                check ``sharing`` on the returned pipeline.
 
         Returns:
             ``V2Pipeline`` object.
+
+        Raises:
+            TypeError: If shared_namespaces is neither a list nor None.
         """
+        if shared_namespaces is not None:
+            _validate_shared_namespaces_type(shared_namespaces)
         if pipeline_name is None:
             pipeline_doc = _extract_pipeline_yaml(pipeline_package_path)
             pipeline_name = pipeline_doc.pipeline_spec.pipeline_info.name
@@ -1728,6 +1752,7 @@ class Client:
             name=pipeline_name,
             description=description,
             namespace=namespace,
+            shared_namespaces=shared_namespaces,
         )
         link = f'{self._get_url_prefix()}/#/pipelines/details/{response.pipeline_id}'
         if auth.is_ipython():
@@ -1746,6 +1771,7 @@ class Client:
         pipeline_name: Optional[str] = None,
         description: Optional[str] = None,
         namespace: Optional[str] = None,
+        shared_namespaces: Optional[List[str]] = None,
     ) -> kfp.server_api.V2Pipeline:
         """Uploads a pipeline from a pipeline_func.
 
@@ -1756,13 +1782,24 @@ class Client:
             namespace: Optional. Kubernetes namespace where the pipeline should
                 be uploaded. In multi-user mode, pass this explicitly for a
                 private pipeline; the client default namespace is not used.
-                None requests a shared upload and requires pipeline creation
-                permission in the KFP installation namespace. In single-user
-                mode, leave it as None.
+                None requests a global (shared with all namespaces) upload
+                and requires pipeline creation permission in the KFP
+                installation namespace. In single-user mode, leave it as None.
+            shared_namespaces: Consumer namespaces for a private pipeline in
+                the SQL store. None omits this option. Consumers have read-only
+                pipeline access and can start runs and recurring runs that may
+                follow the latest version. Only callers authorized in the owner
+                namespace see the grant list. Older servers ignore this;
+                check ``sharing`` on the returned pipeline.
 
         Returns:
             ``V2Pipeline`` object.
+
+        Raises:
+            TypeError: If shared_namespaces is neither a list nor None.
         """
+        if shared_namespaces is not None:
+            _validate_shared_namespaces_type(shared_namespaces)
         with tempfile.TemporaryDirectory() as tmpdir:
             pipeline_package_path = os.path.join(tmpdir, 'pipeline.yaml')
             compiler.Compiler().compile(
@@ -1775,7 +1812,38 @@ class Client:
                 pipeline_name=pipeline_name,
                 description=description,
                 namespace=namespace,
+                shared_namespaces=shared_namespaces,
             )
+
+    def update_pipeline_sharing(
+        self, pipeline_id: str, shared_namespaces: List[str]
+    ) -> kfp.server_api.V2Pipeline:
+        """Replaces the consumer namespaces of a private SQL-backed pipeline.
+
+        Only callers authorized in the owner namespace can view or change
+        grants. Consumers have read-only access to the pipeline and can
+        create runs and recurring runs that may follow the latest version.
+
+        Args:
+            pipeline_id: ID of the pipeline to update.
+            shared_namespaces: Complete list of consumer namespaces. Only
+                ``[]`` clears all grants. Passing None raises TypeError.
+
+        Returns:
+            The updated ``V2Pipeline`` object.
+
+        Raises:
+            TypeError: If shared_namespaces is not a list.
+        """
+        _validate_shared_namespaces_type(shared_namespaces)
+        return self._pipelines_api.pipeline_service_update_pipeline(
+            pipeline_pipeline_id=pipeline_id,
+            pipeline=kfp.server_api.V2Pipeline(
+                sharing=kfp.server_api.V2PipelineSharing(
+                    namespaces=shared_namespaces
+                )
+            ),
+        )
 
     def upload_pipeline_version(
         self,
@@ -2046,6 +2114,19 @@ def _add_generated_apis(
                 getattr(api_module.models, member_name),
             )
     target_struct.api_models = models_struct
+
+
+def _validate_shared_namespaces_type(shared_namespaces: object) -> None:
+    """Raises TypeError unless the namespace grants are supplied as a list."""
+    if shared_namespaces is None:
+        raise TypeError(
+            'shared_namespaces cannot be None. Pass [] to clear grants.'
+        )
+    if not isinstance(shared_namespaces, list):
+        raise TypeError(
+            'shared_namespaces must be a list of namespace names, '
+            f'not a {type(shared_namespaces).__name__}'
+        )
 
 
 def validate_pipeline_display_name(name: str) -> None:

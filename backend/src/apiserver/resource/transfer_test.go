@@ -6,6 +6,7 @@ package resource
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	swffake "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned/fake"
 	swfclient "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned/typed/scheduledworkflow/v1beta1"
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/clause"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -544,4 +546,128 @@ func TestTransferEnforcesRunLimitWhileReading(t *testing.T) {
 	r, _ := transferTestManager(t)
 	_, err := r.ImportTransfer(context.Background(), "team", data, transfer.ImportOptions{DryRun: true})
 	require.ErrorContains(t, err, "completed runs")
+}
+
+func TestTransferConsumerSharing(t *testing.T) {
+	old := viper.Get("MULTIUSER")
+	viper.Set("MULTIUSER", true)
+	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	r, _ := transferTestManager(t)
+	db, err := r.transferDB()
+	require.NoError(t, err)
+	spec := model.PipelineSpec{PipelineId: "foreign", PipelineVersionId: "v1", PipelineSpecManifest: model.LargeText(v2SpecHelloWorld)}
+	interval := int64(3600)
+	for _, row := range []any{
+		&model.Experiment{UUID: "exp", Name: "exp", Namespace: "team"},
+		&model.Pipeline{UUID: "foreign", Name: "training", Namespace: "other", Status: model.PipelineReady},
+		&model.PipelineVersion{UUID: "v1", Name: "v1", PipelineId: "foreign", PipelineSpec: model.LargeText(v2SpecHelloWorld), Status: model.PipelineVersionReady},
+		&model.PipelineSharedNamespace{PipelineID: "foreign", Namespace: "team"},
+		&model.Run{UUID: "history", Namespace: "team", ExperimentId: "exp", PipelineSpec: spec, RunDetails: model.RunDetails{FinishedAtInSec: 10, State: model.RuntimeStateSucceeded}},
+		&model.Job{UUID: "job", DisplayName: "nightly", Namespace: "team", ExperimentId: "exp", MaxConcurrency: 1, PipelineSpec: spec, Trigger: model.Trigger{PeriodicSchedule: model.PeriodicSchedule{IntervalSecond: &interval}}},
+	} {
+		require.NoError(t, db.Omit(clause.Associations).Create(row).Error)
+	}
+	data, err := r.ExportTransfer(context.Background(), "team", transfer.ExportOptions{})
+	require.NoError(t, err)
+	var b history.NamespaceBundle
+	require.NoError(t, json.Unmarshal(data, &b))
+	require.Empty(t, b.Pipelines)
+	require.Empty(t, b.Versions)
+	require.Len(t, b.Schedules, 1)
+	require.Len(t, b.Entries, 1)
+	for _, p := range []model.PipelineSpec{b.Schedules[0].PipelineSpec, b.Entries[0].Run.PipelineSpec} {
+		require.Empty(t, p.PipelineId)
+		require.Empty(t, p.PipelineVersionId)
+		require.Equal(t, spec.PipelineSpecManifest, p.PipelineSpecManifest)
+	}
+	require.NoError(t, db.Model(&model.Job{}).Where("UUID = ?", "job").Updates(map[string]any{"PipelineVersionId": "", "PipelineSpecManifest": ""}).Error)
+	_, err = r.ExportTransfer(context.Background(), "team", transfer.ExportOptions{})
+	require.ErrorContains(t, err, "nightly")
+	assert.ErrorContains(t, err, "is not part of this namespace's catalog. Pin it to a pipeline version, or recreate it from a pipeline in this namespace, and export again")
+}
+
+func TestSharingKubernetesRejectsBeforeUpdate(t *testing.T) {
+	old := viper.Get("MULTIUSER")
+	viper.Set("MULTIUSER", true)
+	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	scheme := runtime.NewScheme()
+	require.NoError(t, kubernetesmodel.AddToScheme(scheme))
+	p := &kubernetesmodel.Pipeline{ObjectMeta: metav1.ObjectMeta{UID: "pipeline", Name: "training", Namespace: "team"}}
+	writes := 0
+	catalog := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(p).WithInterceptorFuncs(interceptor.Funcs{Update: func(context.Context, ctrlclient.WithWatch, ctrlclient.Object, ...ctrlclient.UpdateOption) error {
+		writes++
+		return errors.New("unexpected write")
+	}}).Build()
+	r := &ResourceManager{pipelineStore: storage.NewPipelineStoreKubernetes(catalog, catalog)}
+	_, err := r.UpdatePipeline("pipeline", "changed", nil, []string{"prod"})
+	require.ErrorIs(t, err, storage.ErrUnsupportedField)
+	require.Zero(t, writes)
+}
+
+func TestTransferOmitsPipelineGrants(t *testing.T) {
+	old := viper.Get("MULTIUSER")
+	viper.Set("MULTIUSER", true)
+	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	src, _ := transferTestManager(t)
+	db, err := src.transferDB()
+	require.NoError(t, err)
+	for _, row := range []any{
+		&model.Pipeline{UUID: "owned", Name: "training", Namespace: "team", Status: model.PipelineReady},
+		&model.PipelineVersion{UUID: "v1", Name: "v1", PipelineId: "owned", Status: model.PipelineVersionReady, PipelineSpec: model.LargeText(v2SpecHelloWorld)},
+		&model.PipelineSharedNamespace{PipelineID: "owned", Namespace: "consumer"},
+	} {
+		require.NoError(t, db.Omit(clause.Associations).Create(row).Error)
+	}
+	ctx := context.Background()
+	data, err := src.ExportTransfer(ctx, "team", transfer.ExportOptions{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "consumer")
+	dest, _ := transferTestManager(t)
+	_, err = dest.ImportTransfer(ctx, "team", data, transfer.ImportOptions{})
+	require.NoError(t, err)
+	_, err = dest.GetPipelineByNameAndNamespace("training", "team")
+	require.NoError(t, err)
+	target, err := dest.transferDB()
+	require.NoError(t, err)
+	var count int64
+	require.NoError(t, target.Model(&model.PipelineSharedNamespace{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestTransferRevokedSharing(t *testing.T) {
+	old := viper.Get("MULTIUSER")
+	viper.Set("MULTIUSER", true)
+	t.Cleanup(func() { viper.Set("MULTIUSER", old) })
+	r, _ := transferTestManager(t)
+	db, err := r.transferDB()
+	require.NoError(t, err)
+	for _, row := range []any{
+		&model.Pipeline{UUID: "foreign", Name: "private", Namespace: "other", Status: model.PipelineReady},
+		&model.PipelineVersion{UUID: "v", Name: "v1", PipelineId: "foreign", Status: model.PipelineVersionReady},
+		&model.PipelineSharedNamespace{PipelineID: "foreign", Namespace: "team"},
+		&model.Pipeline{UUID: "global", Name: "global", Namespace: "", Status: model.PipelineReady},
+	} {
+		require.NoError(t, db.Omit(clause.Associations).Create(row).Error)
+	}
+	bundle := func(id string) *history.NamespaceBundle {
+		b := &history.NamespaceBundle{Namespace: "team"}
+		b.Schedules = []model.Job{{UUID: "job", DisplayName: "nightly", PipelineSpec: model.PipelineSpec{PipelineId: id}}}
+		return b
+	}
+	assert.ErrorContains(t, r.normalizeTransferReferences(bundle("foreign")), `Recurring run "nightly" (job) follows the latest version of shared pipeline "private"`)
+	require.NoError(t, db.Where("PipelineId = ?", "foreign").Delete(&model.PipelineSharedNamespace{}).Error)
+	b := bundle("foreign")
+	b.Schedules[0].PipelineVersionId = "v"
+	b.Schedules[0].PipelineSpecManifest = "inline"
+	require.NoError(t, r.normalizeTransferReferences(b))
+	assert.Equal(t, model.PipelineSpec{PipelineSpecManifest: "inline"}, b.Schedules[0].PipelineSpec)
+	err = r.normalizeTransferReferences(bundle("foreign"))
+	require.ErrorContains(t, err, `Recurring run "nightly" (job)`)
+	assert.ErrorContains(t, err, "is not shared with this namespace")
+	assert.ErrorContains(t, err, "recreate")
+	assert.NotContains(t, err.Error(), "private")
+	err = r.normalizeTransferReferences(bundle("missing"))
+	require.ErrorContains(t, err, "deleted pipeline")
+	assert.NotContains(t, err.Error(), "Pin")
+	require.ErrorContains(t, r.normalizeTransferReferences(bundle("global")), "outside the selected catalog")
 }

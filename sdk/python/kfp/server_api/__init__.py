@@ -96,6 +96,7 @@ from kfp.server_api.models.v2_list_tasks_response import V2ListTasksResponse
 from kfp.server_api.models.v2_metadata_value import V2MetadataValue
 from kfp.server_api.models.v2_periodic_schedule import V2PeriodicSchedule
 from kfp.server_api.models.v2_pipeline import V2Pipeline
+from kfp.server_api.models.v2_pipeline_sharing import V2PipelineSharing
 from kfp.server_api.models.v2_pipeline_task import V2PipelineTask
 from kfp.server_api.models.v2_pipeline_version import V2PipelineVersion
 from kfp.server_api.models.v2_pipeline_version_reference import V2PipelineVersionReference
@@ -148,6 +149,7 @@ from kfp.server_api.models.v2_list_tasks_response import V2ListTasksResponse as 
 from kfp.server_api.models.v2_metadata_value import V2MetadataValue as V2beta1MetadataValue
 from kfp.server_api.models.v2_periodic_schedule import V2PeriodicSchedule as V2beta1PeriodicSchedule
 from kfp.server_api.models.v2_pipeline import V2Pipeline as V2beta1Pipeline
+from kfp.server_api.models.v2_pipeline_sharing import V2PipelineSharing as V2beta1PipelineSharing
 from kfp.server_api.models.v2_pipeline_task import V2PipelineTask as V2beta1PipelineTask
 from kfp.server_api.models.v2_pipeline_version import V2PipelineVersion as V2beta1PipelineVersion
 from kfp.server_api.models.v2_pipeline_version_reference import V2PipelineVersionReference as V2beta1PipelineVersionReference

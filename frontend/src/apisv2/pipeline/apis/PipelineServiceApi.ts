@@ -93,6 +93,7 @@ export interface ListPipelinesRequest {
   page_size?: number;
   sort_by?: string;
   filter?: string;
+  include_shared_with_namespace?: boolean;
 }
 
 export interface UpdatePipelineRequest {
@@ -697,6 +698,11 @@ export class PipelineServiceApi extends runtime.BaseAPI {
       queryParameters['filter'] = requestParameters['filter'];
     }
 
+    if (requestParameters['include_shared_with_namespace'] != null) {
+      queryParameters['include_shared_with_namespace'] =
+        requestParameters['include_shared_with_namespace'];
+    }
+
     const headerParameters: runtime.HTTPHeaders = {};
 
     if (this.configuration && this.configuration.apiKey) {
@@ -729,6 +735,7 @@ export class PipelineServiceApi extends runtime.BaseAPI {
     page_size?: number,
     sort_by?: string,
     filter?: string,
+    include_shared_with_namespace?: boolean,
     initOverrides?: RequestInit | runtime.InitOverrideFunction,
   ): Promise<V2ListPipelinesResponse> {
     const response = await this.listPipelinesRaw(
@@ -738,6 +745,7 @@ export class PipelineServiceApi extends runtime.BaseAPI {
         page_size: page_size,
         sort_by: sort_by,
         filter: filter,
+        include_shared_with_namespace: include_shared_with_namespace,
       },
       initOverrides,
     );

@@ -190,6 +190,24 @@ message Pipeline {
   // with keys prefixed by "tags."
   // (e.g., filter predicate key "tags.team" with string_value "ml-ops").
   map<string, string> tags = 8;
+
+  // Optional. Additional namespaces that can read and run this pipeline.
+  // The pipeline's own namespace remains its owner: only principals authorized
+  // in that namespace can create versions, update, delete, or change sharing.
+  // Only callers authorized in the owner namespace see the grant list.
+  // Consumers can read versions and create runs and recurring runs.
+  // Only private (namespaced) pipelines can be shared this way. In UpdatePipeline,
+  // omit this field to keep sharing unchanged; set it (even with no namespaces)
+  // to replace the consumer list.
+  PipelineSharing sharing = 9;
+}
+
+// Consumer namespaces that a private pipeline is shared with.
+message PipelineSharing {
+  // Namespaces that can read and run the pipeline. Must be valid Kubernetes
+  // namespace names, must not include the owner namespace, and are limited to
+  // 20 entries.
+  repeated string namespaces = 1;
 }
 
 message PipelineVersion {
@@ -279,6 +297,11 @@ message ListPipelinesRequest {
   // A url-encoded, JSON-serialized filter protocol buffer (see
   // [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)).
   string filter = 5;
+
+  // Include pipelines explicitly shared with the requested namespace alongside
+  // its own. This does not add global (namespace-less) pipelines. Ignored for
+  // namespace="" and in single-user mode. Repeat this option on each page.
+  bool include_shared_with_namespace = 6;
 }
 
 message ListPipelinesResponse {
@@ -380,7 +403,7 @@ message DeletePipelineVersionRequest {
 message UpdatePipelineRequest {
   // Required input. Pipeline object with updated fields.
   // pipeline_id is required to identify the pipeline.
-  // Mutable fields: display_name, tags.
+  // Mutable fields: display_name, tags, sharing.
   Pipeline pipeline = 1;
 }
 

@@ -33,6 +33,46 @@ from kfp.client import local_installation
 from kfp.dsl import pipeline_context
 
 
+class TestPipelineCreate(parameterized.TestCase):
+    """Checks owner and consumer namespace forwarding on pipeline creation."""
+
+    @parameterized.parameters(
+        ([], None, None),
+        (
+            [
+                '--pipeline-namespace',
+                'dev',
+                '--shared-namespace',
+                'analytics',
+                '--shared-namespace',
+                'prod',
+            ],
+            'dev',
+            ['analytics', 'prod'],
+        ),
+    )
+    def test_namespace_sharing_create(
+        self, options, namespace, shared_namespaces
+    ):
+        with (
+            mock.patch('kfp.cli.cli.client.Client') as client,
+            mock.patch('kfp.cli.output.print_output'),
+        ):
+            result = testing.CliRunner().invoke(
+                cli.cli,
+                ['pipeline', 'create', 'pipeline.yaml', *options],
+                obj={},
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        client.return_value.upload_pipeline.assert_called_once_with(
+            'pipeline.yaml',
+            None,
+            None,
+            namespace=namespace,
+            shared_namespaces=shared_namespaces,
+        )
+
+
 class TestPipelineLookupScope(parameterized.TestCase):
     def setUp(self) -> None:
         super().setUp()

@@ -1240,6 +1240,8 @@ class PipelineServiceApi(object):
         :type sort_by: str
         :param filter: A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)).
         :type filter: str
+        :param include_shared_with_namespace: Include pipelines explicitly shared with the requested namespace alongside its own. This does not add global (namespace-less) pipelines. Ignored for namespace=\"\" and in single-user mode. Repeat this option on each page.
+        :type include_shared_with_namespace: bool
         :param async_req: Whether to execute the request asynchronously.
         :type async_req: bool, optional
         :param _preload_content: if False, the urllib3.HTTPResponse object will
@@ -1276,6 +1278,8 @@ class PipelineServiceApi(object):
         :type sort_by: str
         :param filter: A url-encoded, JSON-serialized filter protocol buffer (see [filter.proto](https://github.com/kubeflow/pipelines/blob/master/backend/api/filter.proto)).
         :type filter: str
+        :param include_shared_with_namespace: Include pipelines explicitly shared with the requested namespace alongside its own. This does not add global (namespace-less) pipelines. Ignored for namespace=\"\" and in single-user mode. Repeat this option on each page.
+        :type include_shared_with_namespace: bool
         :param async_req: Whether to execute the request asynchronously.
         :type async_req: bool, optional
         :param _return_http_data_only: response data without head status code
@@ -1302,7 +1306,8 @@ class PipelineServiceApi(object):
             'page_token',
             'page_size',
             'sort_by',
-            'filter'
+            'filter',
+            'include_shared_with_namespace'
         ]
         all_params.extend(
             [
@@ -1337,6 +1342,8 @@ class PipelineServiceApi(object):
             query_params.append(('sort_by', local_var_params['sort_by']))  # noqa: E501
         if 'filter' in local_var_params and local_var_params['filter'] is not None:  # noqa: E501
             query_params.append(('filter', local_var_params['filter']))  # noqa: E501
+        if 'include_shared_with_namespace' in local_var_params and local_var_params['include_shared_with_namespace'] is not None:  # noqa: E501
+            query_params.append(('include_shared_with_namespace', local_var_params['include_shared_with_namespace']))  # noqa: E501
 
         header_params = {}
 

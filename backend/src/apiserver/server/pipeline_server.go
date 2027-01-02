@@ -121,10 +121,19 @@ type PipelineServer struct {
 	apiv2.UnimplementedPipelineServiceServer
 }
 
+func normalizePipelineCreate(r *resource.ResourceManager, p *model.Pipeline) error {
+	p.Namespace = r.ReplaceNamespace(p.Namespace)
+	if err := validation.ValidateNamespaceRequired(p.Namespace); err != nil {
+		return err
+	}
+	var err error
+	p.SharedNamespaces, err = model.NormalizeSharedNamespaces(p.Namespace, p.SharedNamespaces)
+	return err
+}
+
 // Creates a pipeline. Not exported.
 func (s *BasePipelineServer) createPipeline(ctx context.Context, pipeline *model.Pipeline) (*model.Pipeline, error) {
-	pipeline.Namespace = s.resourceManager.ReplaceNamespace(pipeline.Namespace)
-	err := validation.ValidateNamespaceRequired(pipeline.Namespace)
+	err := normalizePipelineCreate(s.resourceManager, pipeline)
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +172,7 @@ func (s *BasePipelineServer) createPipelineAndPipelineVersion(ctx context.Contex
 		pipeline.DisplayName = pipeline.Name
 	}
 
-	pipeline.Namespace = s.resourceManager.ReplaceNamespace(pipeline.Namespace)
-	err = validation.ValidateNamespaceRequired(pipeline.Namespace)
+	err = normalizePipelineCreate(s.resourceManager, pipeline)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -293,11 +301,14 @@ func (s *BasePipelineServer) getPipeline(ctx context.Context, pipelineId string)
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
 	}
-	pipeline, err := authorizePipelineAccessAndGet(ctx, s.resourceManager, pipelineId, resourceAttributes)
+	pipeline, access, err := authorizePipelineAccessAndGet(ctx, s.resourceManager, pipelineId, resourceAttributes)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to get a pipeline due authorization error for pipeline id %v", pipelineId)
 	}
 	if pipeline != nil {
+		if access == consumerAccess {
+			pipeline.SharedNamespaces = nil
+		}
 		return pipeline, nil
 	}
 
@@ -332,7 +343,11 @@ func (s *BasePipelineServer) getPipelineByName(ctx context.Context, name string,
 	if err := s.canAccessPipeline(ctx, "", resourceAttributes); err != nil {
 		return nil, util.Wrapf(err, "Failed to fetch a pipeline due to authorization error. Check if you have read permission to namespace %v", namespace)
 	}
-	return s.resourceManager.GetPipelineByNameAndNamespace(name, namespace)
+	pipeline, err := s.resourceManager.GetPipelineByNameAndNamespace(name, namespace)
+	if err == nil && len(pipeline.SharedNamespaces) > 0 && common.IsMultiUserSharedReadMode() && s.resourceManager.IsAuthorizedWithoutSharedRead(ctx, resourceAttributes) != nil {
+		pipeline.SharedNamespaces = nil
+	}
+	return pipeline, err
 }
 
 // Returns a pipeline given name and namespace.
@@ -353,7 +368,7 @@ func (s *PipelineServer) GetPipelineByName(ctx context.Context, request *apiv2.G
 }
 
 // Fetches pipelines for the given search query parameters.
-func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string, opts *list.Options, tagFilters map[string]string) ([]*model.Pipeline, int, string, error) {
+func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string, includeSharedWithNamespace bool, opts *list.Options, tagFilters map[string]string) ([]*model.Pipeline, int, string, error) {
 	// Fill in the default namespace
 	namespace = s.resourceManager.ReplaceNamespace(namespace)
 	if err := validation.ValidateNamespaceRequired(namespace); err != nil {
@@ -366,11 +381,24 @@ func (s *BasePipelineServer) listPipelines(ctx context.Context, namespace string
 	if err := s.canAccessPipeline(ctx, "", resourceAttributes); err != nil {
 		return nil, 0, "", util.Wrapf(err, "Failed to list pipelines due to authorization error. Check if you have read permission to namespace %v", namespace)
 	}
-	filterContext := &model.FilterContext{
-		ReferenceKey: &model.ReferenceKey{Type: model.NamespaceResourceType, ID: namespace},
+	filterContext := &model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.NamespaceResourceType, ID: namespace}}
+	rows, total, next, err := s.resourceManager.ListPipelines(filterContext, opts, &model.PipelineListOptions{TagFilters: tagFilters, IncludeSharedWithNamespace: includeSharedWithNamespace})
+	// Deployment-wide reads do not grant access to the owner's sharing policy.
+	ownerChecked := !common.IsMultiUserSharedReadMode()
+	ownerAllowed := ownerChecked
+	for _, p := range rows {
+		if len(p.SharedNamespaces) == 0 {
+			continue
+		}
+		if p.Namespace == namespace && !ownerChecked {
+			ownerAllowed = s.resourceManager.IsAuthorizedWithoutSharedRead(ctx, resourceAttributes) == nil
+			ownerChecked = true
+		}
+		if p.Namespace != namespace || !ownerAllowed {
+			p.SharedNamespaces = nil
+		}
 	}
-
-	return s.resourceManager.ListPipelines(filterContext, opts, tagFilters)
+	return rows, total, next, err
 }
 
 // Returns pipelines for a given query.
@@ -405,7 +433,7 @@ func (s *PipelineServer) ListPipelines(ctx context.Context, request *apiv2.ListP
 		return nil, util.Wrapf(err, "Failed to list pipelines due invalid list options")
 	}
 
-	pipelines, totalSize, nextPageToken, err := s.listPipelines(ctx, namespace, opts, tagFilters)
+	pipelines, totalSize, nextPageToken, err := s.listPipelines(ctx, namespace, request.GetIncludeSharedWithNamespace(), opts, tagFilters)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to list pipelines in namespace %s. Check error stack", namespace)
 	}
@@ -613,7 +641,7 @@ func (s *PipelineServer) CreatePipelineAndVersion(ctx context.Context, request *
 	return toAPIPipeline(newPipeline), nil
 }
 
-// Creates a pipeline version from. Not exported.
+// Creates a pipeline version from a package URL.
 func (s *BasePipelineServer) createPipelineVersion(ctx context.Context, pv *model.PipelineVersion) (*model.PipelineVersion, error) {
 	// Fail if pipeline URL is missing
 	if pv.PipelineSpecURI == "" {
@@ -735,15 +763,8 @@ func (s *BasePipelineServer) listPipelineVersions(ctx context.Context, pipelineI
 	}
 
 	// Check authorization
-	namespace, err := s.resourceManager.FetchNamespaceFromPipelineId(pipelineID)
-	if err != nil {
-		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions due to error fetching the namespace for pipeline %v", pipelineID)
-	}
-	resourceAttributes := &authorizationv1.ResourceAttributes{
-		Namespace: namespace,
-		Verb:      common.RbacResourceVerbList,
-	}
-	if err := s.canAccessPipelineVersion(ctx, "", resourceAttributes); err != nil {
+	attrs := &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbList}
+	if err := s.canAccessPipeline(ctx, pipelineID, attrs); err != nil {
 		return nil, 0, "", util.Wrapf(err, "Failed to list pipeline versions. Check if you have read permission for pipeline %s", pipelineID)
 	}
 
@@ -862,7 +883,7 @@ func recoverClearTagsIntent(ctx context.Context, tags map[string]string) map[str
 	return nil
 }
 
-// UpdatePipeline updates a pipeline's mutable fields (display_name, tags).
+// UpdatePipeline updates a pipeline's mutable fields (display_name, tags, sharing).
 // Supports v2 behavior.
 func (s *PipelineServer) UpdatePipeline(ctx context.Context, request *apiv2.UpdatePipelineRequest) (*apiv2.Pipeline, error) {
 	if s.options.CollectMetrics {
@@ -883,8 +904,16 @@ func (s *PipelineServer) UpdatePipeline(ctx context.Context, request *apiv2.Upda
 		return nil, util.Wrapf(err, "Failed to update pipeline %v due to authorization error", pipelineID)
 	}
 
+	// Sharing is a write on the owner namespace, authorized above. Consumer
+	// namespaces only ever get read access, so they cannot change it. A present
+	// sharing message replaces the consumer list, even when it is empty.
+	var sharedNamespaces []string
+	if sharing := pipeline.GetSharing(); sharing != nil {
+		sharedNamespaces = append([]string{}, sharing.GetNamespaces()...)
+	}
+
 	tags := recoverClearTagsIntent(ctx, pipeline.GetTags())
-	updatedPipeline, err := s.resourceManager.UpdatePipeline(pipelineID, pipeline.GetDisplayName(), tags)
+	updatedPipeline, err := s.resourceManager.UpdatePipeline(pipelineID, pipeline.GetDisplayName(), tags, sharedNamespaces)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to update pipeline %v. Check error stack", pipelineID)
 	}
@@ -969,54 +998,83 @@ func (s *BasePipelineServer) canAccessPipeline(ctx context.Context, pipelineId s
 }
 
 func authorizePipelineAccess(ctx context.Context, resourceManager *resource.ResourceManager, pipelineID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
-	_, err := authorizePipelineAccessAndGet(ctx, resourceManager, pipelineID, resourceAttributes)
+	_, _, err := authorizePipelineAccessAndGet(ctx, resourceManager, pipelineID, resourceAttributes)
 	return err
 }
 
-// authorizePipelineAccessAndGet applies pipeline authorization and returns the
-// pipeline loaded to derive its authorization attributes. Callers that also
-// need pipeline ownership can reuse the row instead of reading it twice.
-func authorizePipelineAccessAndGet(ctx context.Context, resourceManager *resource.ResourceManager, pipelineID string, resourceAttributes *authorizationv1.ResourceAttributes) (*model.Pipeline, error) {
+type pipelineAccess int
+
+const (
+	consumerAccess pipelineAccess = iota
+	ownerAccess
+)
+
+func authorizePipelineAccessAndGet(ctx context.Context, rm *resource.ResourceManager, id string, attrs *authorizationv1.ResourceAttributes) (*model.Pipeline, pipelineAccess, error) {
 	if !common.IsMultiUserMode() {
-		// Skip authorization if not multi-user mode.
-		return nil, nil
+		return nil, ownerAccess, nil
 	}
-	var pipeline *model.Pipeline
-	if pipelineID != "" {
+	var p *model.Pipeline
+	if id != "" {
 		var err error
-		pipeline, err = resourceManager.GetPipeline(pipelineID)
+		p, err = rm.GetPipeline(id)
 		if err != nil {
-			return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if it exists and have a namespace assigned", pipelineID)
+			return nil, consumerAccess, util.Wrapf(err, "Failed to access pipeline %s. Check if it exists and have a namespace assigned", id)
 		}
 		// A version's name may differ from the name of the pipeline being authorized.
-		resourceAttributes.Namespace = pipeline.Namespace
-		resourceAttributes.Name = pipeline.Name
+		attrs.Namespace = p.Namespace
+		attrs.Name = p.Name
 	}
-	// Skip authorization for read-only operations on shared pipelines in multi-user mode.
-	// Write operations (create, update, delete) on shared pipelines must still be authorized
-	// against the KFP system namespace, since shared pipelines have no namespace of their own.
-	if resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
-		if resourceAttributes.Verb == common.RbacResourceVerbGet || resourceAttributes.Verb == common.RbacResourceVerbList {
-			return pipeline, nil
+	attrs.Group = common.RbacPipelinesGroup
+	attrs.Version = common.RbacPipelinesVersion
+	attrs.Resource = common.RbacResourceTypePipelines
+	if rm.IsEmptyNamespace(attrs.Namespace) {
+		if isPipelineReadVerb(attrs.Verb) {
+			return p, consumerAccess, nil
 		}
-		resourceAttributes.Namespace = common.GetPodNamespace()
-		resourceAttributes.Group = common.RbacPipelinesGroup
-		resourceAttributes.Version = common.RbacPipelinesVersion
-		resourceAttributes.Resource = common.RbacResourceTypePipelines
-		err := resourceManager.IsAuthorized(ctx, resourceAttributes)
-		if err != nil {
-			return nil, util.Wrapf(err, "Failed to access shared pipeline %s. Check if you have permission to %s shared pipelines", pipelineID, resourceAttributes.Verb)
+		attrs.Namespace = common.GetPodNamespace()
+		if err := rm.IsAuthorized(ctx, attrs); err != nil {
+			return nil, consumerAccess, util.Wrapf(err, "Failed to access shared pipeline %s. Check if you have permission to %s shared pipelines", id, attrs.Verb)
 		}
-		return pipeline, nil
+		return p, ownerAccess, nil
 	}
-	resourceAttributes.Group = common.RbacPipelinesGroup
-	resourceAttributes.Version = common.RbacPipelinesVersion
-	resourceAttributes.Resource = common.RbacResourceTypePipelines
-	err := resourceManager.IsAuthorized(ctx, resourceAttributes)
-	if err != nil {
-		return nil, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to the pipeline's namespace", pipelineID)
+	if common.IsMultiUserSharedReadMode() && isPipelineReadVerb(attrs.Verb) {
+		if p == nil || len(p.SharedNamespaces) == 0 || rm.IsAuthorizedWithoutSharedRead(ctx, attrs) != nil {
+			return p, consumerAccess, nil
+		}
+		return p, ownerAccess, nil
 	}
-	return pipeline, nil
+	err := rm.IsAuthorized(ctx, attrs)
+	if err == nil {
+		return p, ownerAccess, nil
+	}
+	if p != nil && isPipelineReadVerb(attrs.Verb) && util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
+		if consumerErr := authorizeConsumerNamespaceRead(ctx, rm, p, attrs); consumerErr == nil {
+			return p, consumerAccess, nil
+		} else if !util.IsUserErrorCodeMatch(consumerErr, codes.PermissionDenied) {
+			err = consumerErr
+		}
+	}
+	return nil, consumerAccess, util.Wrapf(err, "Failed to access pipeline %s. Check if you have access to the pipeline's namespace", id)
+}
+
+func isPipelineReadVerb(verb string) bool {
+	return verb == common.RbacResourceVerbGet || verb == common.RbacResourceVerbList
+}
+
+// Only permission denials allow trying another consumer namespace.
+func authorizeConsumerNamespaceRead(ctx context.Context, resourceManager *resource.ResourceManager, pipeline *model.Pipeline, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	consumerAttributes := *resourceAttributes
+	for i, namespace := range pipeline.SharedNamespaces {
+		if i >= model.MaxSharedNamespacesPerPipeline {
+			break
+		}
+		consumerAttributes.Namespace = namespace
+		err := resourceManager.IsAuthorized(ctx, &consumerAttributes)
+		if err == nil || !util.IsUserErrorCodeMatch(err, codes.PermissionDenied) {
+			return err
+		}
+	}
+	return util.NewPermissionDeniedError(errors.New("pipeline is not shared with the caller"), "Failed to access pipeline %s", pipeline.UUID)
 }
 
 // buildPipelineName extracts the common logic of naming the pipeline.

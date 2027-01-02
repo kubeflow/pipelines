@@ -38,7 +38,7 @@ func TestListK8sPipelines(t *testing.T) {
 	fc := &model.FilterContext{}
 	options := list.EmptyOptions()
 
-	_, size, _, err := store.ListPipelines(fc, options)
+	_, size, _, err := store.ListPipelines(fc, options, nil)
 	require.Nil(t, err, "Failed to list all pipelines: %v")
 	require.Equalf(t, size, 1, "List size is not zero")
 
@@ -51,7 +51,7 @@ func TestListK8sPipelines(t *testing.T) {
 	_, err = store.CreatePipeline(pipeline)
 	require.Nil(t, err, "Failed to create Pipeline: %v", err)
 
-	_, size, _, err = store.ListPipelines(fc, options)
+	_, size, _, err = store.ListPipelines(fc, options, nil)
 	require.Nil(t, err, "Failed to list all pipelines: %v", err)
 	require.Equalf(t, size, 2, "List size should not be zero")
 }
@@ -84,7 +84,7 @@ func TestListK8sPipelines_WithFilter(t *testing.T) {
 	options, err1 := list.NewOptions(&model.Pipeline{}, 10, "id", newFilter)
 	require.Nil(t, err1, "Failed to create list options: %v")
 
-	pipelines, _, _, err2 := store.ListPipelines(&model.FilterContext{}, options)
+	pipelines, _, _, err2 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err2, "Failed to list pipelines: %v")
 	require.Equalf(t, len(pipelines), 2, "List size should return 2")
 }
@@ -115,14 +115,14 @@ func TestListK8sPipelines_Pagination(t *testing.T) {
 	options, err1 := list.NewOptions(&model.Pipeline{}, 1, "", nil)
 	require.Nil(t, err1, "Failed to create list options: %v")
 
-	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options)
+	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err2, "Failed to list pipelines: %v")
 	require.NotNil(t, npt)
 	require.Equalf(t, pageSize, 3, "List size should not be zero")
 
 	options, err1 = list.NewOptionsFromToken(npt, 1)
 	require.Nil(t, err1, "Failed to create list options: %v")
-	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options)
+	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err3, "Failed to list pipelines: %v")
 	require.Equalf(t, pipelines[0].Name, "test-pipeline-1", "Pagination failed")
 }
@@ -153,14 +153,14 @@ func TestListK8sPipelines_Pagination_Descend(t *testing.T) {
 	options, err1 := list.NewOptions(&model.Pipeline{}, 1, "name desc", nil)
 	require.Nil(t, err1, "Failed to create list options: %v")
 
-	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options)
+	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err2, "Failed to list pipelines: %v")
 	require.NotNil(t, npt)
 	require.Equalf(t, pageSize, 3, "List size should not be zero")
 
 	options, err1 = list.NewOptionsFromToken(npt, 1)
 	require.NoError(t, err1)
-	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options)
+	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err3, "Failed to list pipelines: %v")
 	require.Equalf(t, pipelines[0].Name, "test-pipeline-2", "Pagination failed")
 }
@@ -191,14 +191,14 @@ func TestListK8sPipelinesV1_Pagination_NameAsc(t *testing.T) {
 	options, err1 := list.NewOptions(&model.Pipeline{}, 1, "name", nil)
 	require.Nil(t, err1, "Failed to create list options: %v")
 
-	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options)
+	_, pageSize, npt, err2 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err2, "Failed to list pipelines: %v")
 	require.NotNil(t, npt)
 	require.Equalf(t, pageSize, 3, "List size should not be zero")
 
 	options, err1 = list.NewOptionsFromToken(npt, 1)
 	require.NoError(t, err1)
-	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options)
+	pipelines, _, _, err3 := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err3, "Failed to list pipelines: %v")
 	require.Equalf(t, pipelines[0].Name, "test-pipeline-2", "Pagination failed")
 }
@@ -213,7 +213,7 @@ func TestListK8sPipelines_Pagination_LessThanPageSize(t *testing.T) {
 	options, err1 := list.NewOptions(&model.Pipeline{}, 10, "", nil)
 	require.Nil(t, err1, "Failed to create list options: %v")
 
-	pipelines, pageSize, _, err := store.ListPipelines(&model.FilterContext{}, options)
+	pipelines, pageSize, _, err := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.Nil(t, err, "Failed to list pipelines: %v")
 	require.Equalf(t, pageSize, 1, "Page size should be 1")
 	require.Equalf(t, len(pipelines), 1, "List size should be 1")
@@ -1332,7 +1332,7 @@ func listAllPages(t *testing.T, store *PipelineStoreKubernetes, sortBy string, p
 	require.NoError(t, err)
 	for calls < maxCalls {
 		calls++
-		page, _, npt, err := store.ListPipelines(&model.FilterContext{}, options)
+		page, _, npt, err := store.ListPipelines(&model.FilterContext{}, options, nil)
 		require.NoError(t, err)
 		for _, p := range page {
 			names = append(names, p.Name)
@@ -1353,7 +1353,7 @@ func TestListK8sPipelines_Pagination_AnchorDeleted(t *testing.T) {
 
 	options, err := list.NewOptions(&model.Pipeline{}, 2, "name asc", nil)
 	require.NoError(t, err)
-	page1, _, npt, err := store.ListPipelines(&model.FilterContext{}, options)
+	page1, _, npt, err := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"p1", "p2"}, []string{page1[0].Name, page1[1].Name})
 
@@ -1364,7 +1364,7 @@ func TestListK8sPipelines_Pagination_AnchorDeleted(t *testing.T) {
 
 	options, err = list.NewOptionsFromToken(npt, 2)
 	require.NoError(t, err)
-	page2, _, _, err := store.ListPipelines(&model.FilterContext{}, options)
+	page2, _, _, err := store.ListPipelines(&model.FilterContext{}, options, nil)
 	require.NoError(t, err)
 	got := []string{}
 	for _, p := range page2 {
@@ -1650,7 +1650,7 @@ func TestListK8sPipelines_FilterParity(t *testing.T) {
 	t.Run("empty tag matches only explicitly empty value", func(t *testing.T) {
 		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", nil)
 		require.NoError(t, err)
-		got, total, _, err := store.ListPipelines(nsCtx, opts, map[string]string{"env": ""})
+		got, total, _, err := store.ListPipelines(nsCtx, opts, &model.PipelineListOptions{TagFilters: map[string]string{"env": ""}})
 		require.NoError(t, err)
 		require.Equal(t, 1, total)
 		require.Len(t, got, 1)
@@ -1660,7 +1660,7 @@ func TestListK8sPipelines_FilterParity(t *testing.T) {
 	t.Run("non-empty tag matches exact value", func(t *testing.T) {
 		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", nil)
 		require.NoError(t, err)
-		got, total, _, err := store.ListPipelines(nsCtx, opts, map[string]string{"team": "ml"})
+		got, total, _, err := store.ListPipelines(nsCtx, opts, &model.PipelineListOptions{TagFilters: map[string]string{"team": "ml"}})
 		require.NoError(t, err)
 		require.Equal(t, 1, total)
 		assert.Equal(t, "beta-pipeline", got[0].Name)
@@ -1673,7 +1673,7 @@ func TestListK8sPipelines_FilterParity(t *testing.T) {
 		require.NoError(t, err)
 		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", f)
 		require.NoError(t, err)
-		got, total, _, err := store.ListPipelines(nsCtx, opts)
+		got, total, _, err := store.ListPipelines(nsCtx, opts, nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, total)
 		assert.Equal(t, "alpha-pipeline", got[0].Name)
@@ -1687,7 +1687,7 @@ func TestListK8sPipelines_FilterParity(t *testing.T) {
 		require.NoError(t, err)
 		opts, err := list.NewOptions(&model.Pipeline{}, 10, "", f)
 		require.NoError(t, err)
-		got, total, _, err := store.ListPipelines(nsCtx, opts)
+		got, total, _, err := store.ListPipelines(nsCtx, opts, nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, total)
 		assert.Equal(t, "beta-pipeline", got[0].Name)

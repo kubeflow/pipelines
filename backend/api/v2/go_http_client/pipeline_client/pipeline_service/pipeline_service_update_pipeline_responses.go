@@ -187,7 +187,7 @@ func (o *PipelineServiceUpdatePipelineDefault) readResponse(response runtime.Cli
 
 // PipelineServiceUpdatePipelineBody Required input. Pipeline object with updated fields.
 // pipeline_id is required to identify the pipeline.
-// Mutable fields: display_name, tags.
+// Mutable fields: display_name, tags, sharing.
 //
 // swagger:model PipelineServiceUpdatePipelineBody
 type PipelineServiceUpdatePipelineBody struct {
@@ -215,6 +215,16 @@ type PipelineServiceUpdatePipelineBody struct {
 	// If not specified in CreatePipeline, default namespace is used.
 	Namespace string `json:"namespace,omitempty"`
 
+	// Optional. Additional namespaces that can read and run this pipeline.
+	// The pipeline's own namespace remains its owner: only principals authorized
+	// in that namespace can create versions, update, delete, or change sharing.
+	// Only callers authorized in the owner namespace see the grant list.
+	// Consumers can read versions and create runs and recurring runs.
+	// Only private (namespaced) pipelines can be shared this way. In UpdatePipeline,
+	// omit this field to keep sharing unchanged; set it (even with no namespaces)
+	// to replace the consumer list.
+	Sharing *pipeline_model.V2PipelineSharing `json:"sharing,omitempty"`
+
 	// Optional. User-defined tags as key-value pairs associated with the pipeline.
 	// Tags can be used to label and categorize pipelines.
 	// Constraints:
@@ -236,6 +246,10 @@ func (o *PipelineServiceUpdatePipelineBody) Validate(formats strfmt.Registry) er
 	}
 
 	if err := o.validateError(formats); err != nil {
+		res = append(res, err)
+	}
+
+	if err := o.validateSharing(formats); err != nil {
 		res = append(res, err)
 	}
 
@@ -280,11 +294,38 @@ func (o *PipelineServiceUpdatePipelineBody) validateError(formats strfmt.Registr
 	return nil
 }
 
+func (o *PipelineServiceUpdatePipelineBody) validateSharing(formats strfmt.Registry) error {
+	if typeutils.IsZero(o.Sharing) { // not required
+		return nil
+	}
+
+	if o.Sharing != nil {
+		if err := o.Sharing.Validate(formats); err != nil {
+			ve := new(errors.Validation)
+			if stderrors.As(err, &ve) {
+				return ve.ValidateName("pipeline" + "." + "sharing")
+			}
+			ce := new(errors.CompositeError)
+			if stderrors.As(err, &ce) {
+				return ce.ValidateName("pipeline" + "." + "sharing")
+			}
+
+			return err
+		}
+	}
+
+	return nil
+}
+
 // ContextValidate validate this pipeline service update pipeline body based on the context it is used
 func (o *PipelineServiceUpdatePipelineBody) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
 	var res []error
 
 	if err := o.contextValidateError(ctx, formats); err != nil {
+		res = append(res, err)
+	}
+
+	if err := o.contextValidateSharing(ctx, formats); err != nil {
 		res = append(res, err)
 	}
 
@@ -310,6 +351,31 @@ func (o *PipelineServiceUpdatePipelineBody) contextValidateError(ctx context.Con
 			ce := new(errors.CompositeError)
 			if stderrors.As(err, &ce) {
 				return ce.ValidateName("pipeline" + "." + "error")
+			}
+
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (o *PipelineServiceUpdatePipelineBody) contextValidateSharing(ctx context.Context, formats strfmt.Registry) error {
+
+	if o.Sharing != nil {
+
+		if typeutils.IsZero(o.Sharing) { // not required
+			return nil
+		}
+
+		if err := o.Sharing.ContextValidate(ctx, formats); err != nil {
+			ve := new(errors.Validation)
+			if stderrors.As(err, &ve) {
+				return ve.ValidateName("pipeline" + "." + "sharing")
+			}
+			ce := new(errors.CompositeError)
+			if stderrors.As(err, &ce) {
+				return ce.ValidateName("pipeline" + "." + "sharing")
 			}
 
 			return err

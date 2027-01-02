@@ -9,7 +9,7 @@ Method | HTTP request | Description
 
 
 # **upload_pipeline**
-> V2Pipeline upload_pipeline(uploadfile, name=name, display_name=display_name, description=description, namespace=namespace, tags=tags, code_source_url=code_source_url)
+> V2Pipeline upload_pipeline(uploadfile, name=name, display_name=display_name, description=description, namespace=namespace, tags=tags, shared_namespaces=shared_namespaces, code_source_url=code_source_url)
 
 
 
@@ -53,10 +53,11 @@ display_name = 'display_name_example' # str |  (optional)
 description = 'description_example' # str |  (optional)
 namespace = 'namespace_example' # str |  (optional)
 tags = 'tags_example' # str | JSON-encoded map of key-value pairs for pipeline tags. (optional)
+shared_namespaces = ['shared_namespaces_example'] # list[str] | Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing. (optional)
 code_source_url = 'code_source_url_example' # str | Optional URL to the pipeline source code. (optional)
 
     try:
-        api_response = api_instance.upload_pipeline(uploadfile, name=name, display_name=display_name, description=description, namespace=namespace, tags=tags, code_source_url=code_source_url)
+        api_response = api_instance.upload_pipeline(uploadfile, name=name, display_name=display_name, description=description, namespace=namespace, tags=tags, shared_namespaces=shared_namespaces, code_source_url=code_source_url)
         pprint(api_response)
     except ApiException as e:
         print("Exception when calling PipelineUploadServiceApi->upload_pipeline: %s\n" % e)
@@ -72,6 +73,7 @@ Name | Type | Description  | Notes
  **description** | **str**|  | [optional] 
  **namespace** | **str**|  | [optional] 
  **tags** | **str**| JSON-encoded map of key-value pairs for pipeline tags. | [optional] 
+ **shared_namespaces** | [**list[str]**](str.md)| Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing. | [optional] 
  **code_source_url** | **str**| Optional URL to the pipeline source code. | [optional] 
 
 ### Return type

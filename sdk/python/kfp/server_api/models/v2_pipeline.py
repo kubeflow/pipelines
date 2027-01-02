@@ -40,7 +40,8 @@ class V2Pipeline(object):
         'created_at': 'datetime',
         'namespace': 'str',
         'error': 'GoogleRpcStatus',
-        'tags': 'dict(str, str)'
+        'tags': 'dict(str, str)',
+        'sharing': 'V2PipelineSharing'
     }
 
     attribute_map = {
@@ -51,10 +52,11 @@ class V2Pipeline(object):
         'created_at': 'created_at',
         'namespace': 'namespace',
         'error': 'error',
-        'tags': 'tags'
+        'tags': 'tags',
+        'sharing': 'sharing'
     }
 
-    def __init__(self, pipeline_id=None, display_name=None, name=None, description=None, created_at=None, namespace=None, error=None, tags=None, local_vars_configuration=None):  # noqa: E501
+    def __init__(self, pipeline_id=None, display_name=None, name=None, description=None, created_at=None, namespace=None, error=None, tags=None, sharing=None, local_vars_configuration=None):  # noqa: E501
         """V2Pipeline - a model defined in OpenAPI"""  # noqa: E501
         if local_vars_configuration is None:
             local_vars_configuration = Configuration()
@@ -68,6 +70,7 @@ class V2Pipeline(object):
         self._namespace = None
         self._error = None
         self._tags = None
+        self._sharing = None
         self.discriminator = None
 
         if pipeline_id is not None:
@@ -86,6 +89,8 @@ class V2Pipeline(object):
             self.error = error
         if tags is not None:
             self.tags = tags
+        if sharing is not None:
+            self.sharing = sharing
 
     @property
     def pipeline_id(self):
@@ -268,6 +273,27 @@ class V2Pipeline(object):
         """
 
         self._tags = tags
+
+    @property
+    def sharing(self):
+        """Gets the sharing of this V2Pipeline.  # noqa: E501
+
+
+        :return: The sharing of this V2Pipeline.  # noqa: E501
+        :rtype: V2PipelineSharing
+        """
+        return self._sharing
+
+    @sharing.setter
+    def sharing(self, sharing):
+        """Sets the sharing of this V2Pipeline.
+
+
+        :param sharing: The sharing of this V2Pipeline.  # noqa: E501
+        :type sharing: V2PipelineSharing
+        """
+
+        self._sharing = sharing
 
     def to_dict(self):
         """Returns the model properties as a dict"""

@@ -43,20 +43,37 @@ def pipeline():
     '--description',
     help=parsing.get_param_descr(client.Client.upload_pipeline, 'description'),
 )
+@click.option(
+    '--pipeline-namespace',
+    help='Owner namespace for a private pipeline. Omit for a global pipeline.',
+)
+@click.option(
+    '--shared-namespace',
+    multiple=True,
+    help='Allow this namespace to read and run the private pipeline. '
+    'Repeat for multiple namespaces.',
+)
 @click.argument('package-file')
 @click.pass_context
 def create(
     ctx: click.Context,
     pipeline_name: str,
     package_file: str,
-    description: str = None,
+    description: Optional[str] = None,
+    pipeline_namespace: Optional[str] = None,
+    shared_namespace: tuple[str, ...] = (),
 ):
     """Upload a pipeline."""
     client_obj: client.Client = ctx.obj['client']
     output_format = ctx.obj['output']
 
     pipeline = client_obj.upload_pipeline(
-        package_file, pipeline_name, description
+        package_file,
+        pipeline_name,
+        description,
+        namespace=pipeline_namespace,
+        # The list command shadows the list builtin.
+        shared_namespaces=[*shared_namespace] or None,
     )
     output.print_output(
         pipeline,
