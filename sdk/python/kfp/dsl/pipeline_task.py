@@ -586,7 +586,9 @@ class PipelineTask:
 
         Used when a task has exactly one output parameter.
         """
-        if len(self._outputs) != 1:
+        if not self._outputs:
+            raise AttributeError('The task has no outputs.')
+        if len(self._outputs) > 1:
             raise AttributeError(
                 'The task has multiple outputs. Please reference the output by its name.'
             )
